@@ -1,90 +1,41 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
-import com.ayoshiko.productivebeesgenesis.mek.BatchProbabilitySampler;
 import com.ayoshiko.productivebeesgenesis.mek.SampleUniformSum;
-import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
+import com.ayoshiko.productivebeesgenesis.util.ExactBinomialSampler;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.random.RandomGenerator;
 
-/**
-	 * 机械蜂箱批量概率采样器
-	 * <br/>
-	 * SRP：专门负责机械蜂箱批量概率采样，与离心机路径 {@link com.ayoshiko.productivebeesgenesis.mek.PbRecipeCompleter}
-	 * 保持算法一致。原 {@code BeeInfoHelper.getBeeProduce} 使用 {@code chancedOutput.max()} 忽略 chance 字段，
-	 * 导致概率产物变必产物。本类将概率判定统一到采样阶段，批量场景下用 Binomial/Poisson/CLT 替代 N 次 Bernoulli。
-	 * <p>
-	 * 算法参考：
-	 * <ul>
-	 *   <li>{@link BatchProbabilitySampler#sampleBinomial} — 自适应 Binomial/Poisson/CLT 采样</li>
-	 *   <li>{@link SampleUniformSum#sample} — 均匀分布求和 CLT 近似</li>
-	 *   <li>{@code PbRecipeCompleter.accumulatePbRecipeOutputsBatch} — 离心机批量聚合参考实现</li>
-	 * </ul>
-	 * <p>
-	 * 线程安全：无状态静态方法，仅依赖 {@link ThreadLocalRandom}，可并发调用。
-	 */
+/** 蜂箱批量概率采样；每个成功产物仍应用 PB 的逐栈生产力基因公式。 */
 public final class BeeProduceBatchSampler {
 
 	private BeeProduceBatchSampler() {
-		// 工具类禁止实例化
 	}
 
-	/**
-	 * 批量采样产出
-	 * <br/>
-	 * 对每个 ChancedOutput 执行概率判定和数量采样：
-	 * <ul>
-	 *   <li>batchCount=1：单次路径，与原版 Bernoulli 概率检查完全等价</li>
-	 *   <li>batchCount&gt;1 且 adjustedChance≥1.0：必定通过，CLT 近似 N 次 [min,max] 之和</li>
-	 *   <li>batchCount&gt;1 且 adjustedChance&lt;1.0：Binomial 采样成功次数，再 CLT 近似</li>
-	 * </ul>
-	 * 蜂箱生产力升级先转换为额外采样轮数，再对每个成功产出的原始栈应用 PB 生产力基因公式。
-	 *
-	 * @param recipeOutputs  配方输出表（ItemStack -> ChancedOutput），不执行概率检查的原始数据
-	 * @param batchCount     累积产出次数（同组蜜蜂的 pendingCount 之和）
-	 * @param multiplier     蜂箱生产力升级倍率
-	 * @param stabilityBonus 稳定性加成（提升非保底产物概率，机械蜂箱当前为 0.0）
-	 * @return 已应用概率+数量的产物列表
-	 */
-	public static List<ItemStack> sample(
-			Map<ItemStack, ChancedOutput> recipeOutputs,
-			int batchCount, float multiplier, float stabilityBonus) {
-		if (recipeOutputs == null || recipeOutputs.isEmpty() || batchCount <= 0) {
-			return List.of();
-		}
+	public static List<ItemStack> sample(Map<ItemStack, ChancedOutput> recipeOutputs,
+			long batchCount, float multiplier, float stabilityBonus) {
+		if (recipeOutputs == null || recipeOutputs.isEmpty() || batchCount <= 0) return List.of();
 		List<ItemStack> result = new ArrayList<>(recipeOutputs.size());
 		sampleInto(result, recipeOutputs, batchCount, multiplier, stabilityBonus, BeeProductivityGene.NORMAL);
 		return result;
 	}
 
-	/** Writes sampled stacks into a caller-owned buffer to avoid an intermediate list per bee group. */
-	public static void sampleInto(List<ItemStack> output,
-			Map<ItemStack, ChancedOutput> recipeOutputs,
-			int batchCount, float multiplier, float stabilityBonus) {
+	public static void sampleInto(List<ItemStack> output, Map<ItemStack, ChancedOutput> recipeOutputs,
+			long batchCount, float multiplier, float stabilityBonus) {
 		sampleInto(output, recipeOutputs, batchCount, multiplier, stabilityBonus, BeeProductivityGene.NORMAL);
 	}
 
-	/**
-	 * 将指定生产力基因等级应用到批量配方产出，并写入调用方持有的缓冲区。
-	 *
-	 * @param output            产物缓冲区
-	 * @param recipeOutputs     原始配方输出表
-	 * @param batchCount        生产次数
-	 * @param multiplier        蜂箱生产力升级倍率
-	 * @param stabilityBonus    稳定性概率加成
-	 * @param productivityLevel PB 生产力基因等级 0 到 3
-	 */
-	public static void sampleInto(List<ItemStack> output,
-			Map<ItemStack, ChancedOutput> recipeOutputs,
-			int batchCount, float multiplier, float stabilityBonus, int productivityLevel) {
+	public static void sampleInto(List<ItemStack> output, Map<ItemStack, ChancedOutput> recipeOutputs,
+			long batchCount, float multiplier, float stabilityBonus, int productivityLevel) {
 		if (output == null || recipeOutputs == null || recipeOutputs.isEmpty() || batchCount <= 0
 				|| !Float.isFinite(multiplier) || multiplier <= 0.0f) return;
 		ThreadLocalRandom random = ThreadLocalRandom.current();
-		int rollCount = sampleRollCount(random, batchCount, multiplier);
+		long rollCount = sampleRollCount(random, batchCount, multiplier);
 		if (rollCount <= 0) return;
 
 		for (Map.Entry<ItemStack, ChancedOutput> entry : recipeOutputs.entrySet()) {
@@ -94,158 +45,221 @@ public final class BeeProduceBatchSampler {
 			float safeStabilityBonus = Float.isFinite(stabilityBonus)
 					? Math.max(0.0f, stabilityBonus)
 					: (stabilityBonus > 0.0f ? 1.0f : 0.0f);
-			// stability bonus 提升非保底产物概率，截断到 1.0（与 PbRecipeCompleter 一致）
 			float adjustedChance = chance >= 1.0f ? 1.0f : Math.min(1.0f, chance + safeStabilityBonus);
 			if (adjustedChance <= 0.0f) continue;
 
 			int min = Math.max(0, chanced.min());
 			int max = Math.max(chanced.max(), min);
-
-			// PB 在每个成功生成的原始 ItemStack 上应用生产力基因，不能对混合等级取平均。
-			long successCount;
-			if (rollCount == 1) {
-				// 单次路径 — 与 PbRecipeCompleter.accumulatePbRecipeOutputs 完全等价
-				if (adjustedChance < 1.0f && random.nextFloat() >= adjustedChance) continue;
-				successCount = 1L;
-			} else if (adjustedChance >= 1.0f) {
-				successCount = rollCount;
-			} else {
-				// PB 对每个升级轮次独立判定配方概率；批量路径使用自适应二项采样。
-				successCount = BatchProbabilitySampler.sampleBinomial(
-						random, rollCount, adjustedChance);
-			}
-
-			if (successCount <= 0) continue;
-			long geneAdjustedSum = sampleGeneAdjustedSum(
-					random, min, max, successCount, productivityLevel);
-			if (geneAdjustedSum <= 0) continue;
-			// 最终 clamp 到 Integer.MAX_VALUE（ItemStack count 上限）
-			long totalCount = Math.min(geneAdjustedSum, Integer.MAX_VALUE);
-			if (totalCount <= 0) continue;
-			output.add(entry.getKey().copyWithCount((int) totalCount));
+			if (max == 0) continue;
+			ItemStackMergeHelper.checkBulkCount(output.size(),
+					Math.multiplyExact(BeeProductivityGene.adjustCount(max, productivityLevel), rollCount));
+			// PB 的 nextFloat <= chance 在 24 位均匀网格上包含阈值对应的端点。
+			double probability = Math.min(1.0, (Math.floor((double) adjustedChance * 0x1.0p24) + 1) * 0x1.0p-24);
+			long successes = ExactBinomialSampler.sample(random, rollCount, probability);
+			long count = sampleGeneAdjustedSum(random, min, max, successes, productivityLevel);
+			ItemStackMergeHelper.appendBulkCount(output, entry.getKey(), count);
 		}
 	}
 
-	/**
-	 * Samples a guaranteed one-item output without constructing a synthetic recipe map.
-	 * Used by feeder-dependent bees whose output item is selected once per production batch.
-	 */
+	/** 喂食台产物先按生产事件确定升级后的栈大小，再应用 PB 基因公式。 */
 	public static void sampleGuaranteedInto(List<ItemStack> output, ItemStack template,
-			int batchCount, float multiplier) {
+			long batchCount, float multiplier) {
 		sampleGuaranteedInto(output, template, batchCount, multiplier, BeeProductivityGene.NORMAL);
 	}
 
-	/** Writes a guaranteed feeder-dependent output with the PB productivity-gene formula applied. */
 	public static void sampleGuaranteedInto(List<ItemStack> output, ItemStack template,
-			int batchCount, float multiplier, int productivityLevel) {
+			long batchCount, float multiplier, int productivityLevel) {
 		if (output == null || template == null || template.isEmpty() || batchCount <= 0
 				|| !Float.isFinite(multiplier) || multiplier <= 0.0f) return;
-		if (multiplier >= Integer.MAX_VALUE) {
-			output.add(template.copyWithCount(Integer.MAX_VALUE));
-			return;
-		}
 		ThreadLocalRandom random = ThreadLocalRandom.current();
+		if (multiplier >= Integer.MAX_VALUE) throw new ArithmeticException("Per-event bee multiplier exceeds int");
 		int lowerRolls = (int) Math.floor(multiplier);
-		float fractionalRoll = multiplier - lowerRolls;
-		long upperEvents = fractionalRoll > 0.0F
-				? BatchProbabilitySampler.sampleBinomial(random, batchCount, fractionalRoll)
-				: 0L;
+		double fraction = multiplier - lowerRolls;
+		long upperEvents = ExactBinomialSampler.sample(random, batchCount, fraction);
 		long lowerEvents = batchCount - upperEvents;
-		long totalCount = SaturatingMath.saturatingMultiply(
-				BeeProductivityGene.adjustStackCount(lowerRolls, productivityLevel), lowerEvents);
-		if (upperEvents > 0L && lowerRolls < Integer.MAX_VALUE) {
-			totalCount = SaturatingMath.saturatingAdd(totalCount,
-					SaturatingMath.saturatingMultiply(
-							BeeProductivityGene.adjustStackCount(lowerRolls + 1, productivityLevel),
-							upperEvents));
+		long count = Math.multiplyExact(
+				BeeProductivityGene.adjustCount(lowerRolls, productivityLevel), lowerEvents);
+		if (upperEvents > 0) {
+			count = Math.addExact(count, Math.multiplyExact(
+					BeeProductivityGene.adjustCount(lowerRolls + 1, productivityLevel), upperEvents));
 		}
-		totalCount = Math.min(totalCount, Integer.MAX_VALUE);
-		if (totalCount > 0) {
-			output.add(template.copyWithCount((int) totalCount));
-		}
+		ItemStackMergeHelper.appendBulkCount(output, template, count);
 	}
 
-	/**
-	 * 批量采样 PB 的升级轮数。
-	 * <p>
-	 * 原版每次生产使用 {@code floor(multiplier)} 个固定轮次，并按小数部分决定是否增加一个轮次。
-	 * N 次生产的额外轮次等价于一次 {@code Binomial(N, fractionalPart)} 采样。
-	 *
-	 * @param random      线程局部随机数
-	 * @param batchCount  生产次数
-	 * @param multiplier  蜂箱生产力升级倍率
-	 * @return 聚合轮数，溢出时截断到 {@link Integer#MAX_VALUE}
-	 */
-	public static int sampleRollCount(ThreadLocalRandom random, int batchCount, float multiplier) {
-		if (random == null || batchCount <= 0 || !Float.isFinite(multiplier) || multiplier <= 0.0F) {
-			return 0;
-		}
+	/** 固定轮次与小数额外轮次均以 long 聚合；不能把已付生产次数截成 int。 */
+	public static long sampleRollCount(RandomGenerator random, long batchCount, float multiplier) {
+		if (random == null || batchCount <= 0 || !Float.isFinite(multiplier) || multiplier <= 0.0F) return 0;
+		if (multiplier >= Long.MAX_VALUE) throw new ArithmeticException("Bee production rolls exceed long");
 		long fixedRolls = (long) Math.floor(multiplier);
-		if (fixedRolls >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
-		long totalRolls = SaturatingMath.saturatingMultiply(fixedRolls, batchCount);
-		if (totalRolls >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
-
-		double fractionalRoll = multiplier - fixedRolls;
-		if (fractionalRoll > 0.0D) {
-			totalRolls = SaturatingMath.saturatingAdd(totalRolls,
-					BatchProbabilitySampler.sampleBinomial(random, batchCount, fractionalRoll));
-		}
-		return totalRolls >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) totalRolls;
+		long totalRolls = Math.multiplyExact(fixedRolls, batchCount);
+		double fraction = multiplier - fixedRolls;
+		return Math.addExact(totalRolls, ExactBinomialSampler.sample(random, batchCount, fraction));
 	}
 
 	/**
-	 * 对 N 次均匀数量采样逐栈应用 PB 生产力公式。
-	 * <p>
-	 * 小批次精确采样；大批次使用转换后离散分布的均值和方差做 O(1) 正态近似。
+	 * 同余类内保留 Java 两次 float 舍入，按精确等差分布聚合；工作量不随成功轮数线性增长。
+	 * float 倍率比 4/3、7/4、11/5 的理想斜率非小，因此扣除等差项后的修正单调不减。
 	 */
-	static long sampleGeneAdjustedSum(ThreadLocalRandom random, int min, int max,
+	static long sampleGeneAdjustedSum(RandomGenerator random, int min, int max,
 			long sampleCount, int productivityLevel) {
-		if (sampleCount <= 0 || min < 0 || max < min) return 0L;
+		if (sampleCount <= 0 || min < 0 || max < min) return 0;
 		int level = Math.max(BeeProductivityGene.NORMAL,
 				Math.min(BeeProductivityGene.VERY_HIGH, productivityLevel));
-		if (level == BeeProductivityGene.NORMAL) {
-			return SampleUniformSum.sample(random, min, max, sampleCount, 1);
-		}
-		if (sampleCount <= 32L) {
-			long sum = 0L;
-			for (long i = 0L; i < sampleCount; i++) {
-				int sampled = SampleUniformSum.sampleSingle(random, min, max);
-				sum = SaturatingMath.saturatingAdd(
-						sum, BeeProductivityGene.adjustStackCount(sampled, level));
-			}
-			return sum;
-		}
+		long maximum = BeeProductivityGene.adjustCount(max, level);
+		Math.multiplyExact(maximum, sampleCount);
 		if (min == max) {
-			return SaturatingMath.saturatingMultiply(
-					BeeProductivityGene.adjustStackCount(min, level), sampleCount);
+			return Math.multiplyExact(maximum, sampleCount);
 		}
+		if (sampleCount <= 32) {
+			return sampleSingleTotals(random, min, max, sampleCount, level);
+		}
+		if (level == BeeProductivityGene.NORMAL) {
+			return Math.addExact(Math.multiplyExact((long) min, sampleCount),
+					sampleUniformOffsets(random, (long) max - min + 1, sampleCount));
+		}
+		int numerator = switch (level) {
+			case 1 -> 4;
+			case 2 -> 7;
+			default -> 11;
+		};
+		int denominator = switch (level) {
+			case 1 -> 3;
+			case 2 -> 4;
+			default -> 5;
+		};
+		float coefficient = 1.0F / (level + 2.0F) + (level + 1.0F) / 2.0F;
+		long total = 0;
+		long remainingSamples = sampleCount;
+		long start = min;
+		while (start <= max && remainingSamples > 0) {
+			int first = (int) start;
+			int last = first < 2 ? first : quantizationEnd(first, max, coefficient);
+			long values = (long) last - first + 1;
+			long remainingValues = (long) max - first + 1;
+			long selected = values == remainingValues ? remainingSamples
+					: ExactBinomialSampler.sample(random, remainingSamples, (double) values / remainingValues);
+			if (selected > 0) {
+				long subtotal = first < 2
+						? Math.multiplyExact(BeeProductivityGene.adjustCount(first, level), selected)
+						: sampleQuantizedRange(random, first, last, selected, level, coefficient, numerator, denominator);
+				total = Math.addExact(total, subtotal);
+			}
+			remainingSamples -= selected;
+			start = (long) last + 1;
+		}
+		return total;
+	}
 
-		long range = (long) max - min + 1L;
-		if (range > 4_096L) {
-			long baseSum = SampleUniformSum.sample(random, min, max, sampleCount, 1);
-			double baseMean = ((double) min + max) / 2.0D;
-			int representative = (int) Math.round(baseMean);
-			double ratio = baseMean <= 0.0D ? 1.0D
-					: BeeProductivityGene.adjustStackCount(representative, level) / baseMean;
-			return SaturatingMath.saturatingRoundToLong(baseSum * ratio);
+	private static long sampleSingleTotals(RandomGenerator random, int min, int max, long samples, int level) {
+		long total = 0;
+		for (long i = 0; i < samples; i++) {
+			int sampled = SampleUniformSum.sampleSingle(random, min, max);
+			total = Math.addExact(total, BeeProductivityGene.adjustCount(sampled, level));
 		}
+		return total;
+	}
 
-		double mean = 0.0D;
-		double squareSum = 0.0D;
-		for (long rawValue = min; rawValue <= max; rawValue++) {
-			int value = (int) rawValue;
-			int adjusted = BeeProductivityGene.adjustStackCount(value, level);
-			mean += adjusted;
-			squareSum += (double) adjusted * adjusted;
+	private static int quantizationEnd(int min, int max, float coefficient) {
+		long key = quantizationKey(min, coefficient);
+		int low = min;
+		int high = max;
+		while (low < high) {
+			int middle = low + (int) (((long) high - low + 1) / 2);
+			if (quantizationKey(middle, coefficient) == key) low = middle;
+			else high = middle - 1;
 		}
-		mean /= range;
-		double variance = Math.max(0.0D, squareSum / range - mean * mean);
-		double sampled = mean * sampleCount
-				+ random.nextGaussian() * Math.sqrt(variance * sampleCount);
-		long lower = SaturatingMath.saturatingMultiply(
-				BeeProductivityGene.adjustStackCount(min, level), sampleCount);
-		long upper = SaturatingMath.saturatingMultiply(
-				BeeProductivityGene.adjustStackCount(max, level), sampleCount);
-		return Math.max(lower, Math.min(upper, SaturatingMath.saturatingRoundToLong(sampled)));
+		return low;
+	}
+
+	private static long quantizationKey(int count, float coefficient) {
+		float product = coefficient * count;
+		// ULP < 1 时输入整数精确，最终整数舍入的阈值随 ULP 增大单调降低。
+		if (Math.ulp(product) < 1.0F) return 0;
+		return ((long) Math.getExponent((float) count) << Integer.SIZE) | Math.getExponent(product);
+	}
+
+	private static long sampleQuantizedRange(RandomGenerator random, int min, int max, long samples,
+			int level, float coefficient, int numerator, int denominator) {
+		// 周期是输入、乘积两种量化网格的偶数倍，ties-to-even 在平移后保持相同方向。
+		int period = 2 * denominator * (int) Math.max(1.0F, Math.ulp(coefficient * min));
+		long values = (long) max - min + 1;
+		int families = (int) Math.min(period, values);
+		if (samples <= families) return sampleSingleTotals(random, min, max, samples, level);
+		long step = period + (long) period * numerator / denominator;
+		long total = 0;
+		long remainingSamples = samples;
+		long remainingValues = values;
+		for (int residue = 0; residue < families && remainingSamples > 0; residue++) {
+			int first = min + residue;
+			long familyValues = ((long) max - first) / period + 1;
+			long selected = familyValues == remainingValues ? remainingSamples
+					: ExactBinomialSampler.sample(random, remainingSamples, (double) familyValues / remainingValues);
+			total = Math.addExact(total,
+					sampleProgression(random, first, period, step, familyValues, selected, level));
+			remainingSamples -= selected;
+			remainingValues -= familyValues;
+		}
+		return total;
+	}
+
+	static long sampleProgression(RandomGenerator random, int first, int period, long step,
+			long values, long samples, int level) {
+		long total = 0;
+		long index = 0;
+		long remainingSamples = samples;
+		while (index < values && remainingSamples > 0) {
+			long correction = progressionCorrection(first, period, step, index, level);
+			long low = index;
+			long high = values - 1;
+			while (low < high) {
+				long middle = low + (high - low + 1) / 2;
+				if (progressionCorrection(first, period, step, middle, level) == correction) low = middle;
+				else high = middle - 1;
+			}
+			long plateauValues = low - index + 1;
+			long remainingValues = values - index;
+			long selected = plateauValues == remainingValues ? remainingSamples
+					: ExactBinomialSampler.sample(random, remainingSamples, (double) plateauValues / remainingValues);
+			long base = correction + step * index;
+			long subtotal = Math.addExact(Math.multiplyExact(base, selected),
+					Math.multiplyExact(step, sampleUniformOffsets(random, plateauValues, selected)));
+			total = Math.addExact(total, subtotal);
+			remainingSamples -= selected;
+			index = low + 1;
+		}
+		return total;
+	}
+
+	private static long progressionCorrection(int first, int period, long step, long index, int level) {
+		int count = (int) (first + period * index);
+		return BeeProductivityGene.adjustCount(count, level) - step * index;
+	}
+
+	/** 每个 dyadic 块内各二进制位独立，N 次索引之和等于各位 Binomial(N, 1/2) 的加权和。 */
+	private static long sampleUniformOffsets(RandomGenerator random, long values, long samples) {
+		if (samples == 0 || values == 1) return 0;
+		if (samples <= 32) {
+			long total = 0;
+			for (long i = 0; i < samples; i++) {
+				total = Math.addExact(total, random.nextLong(values));
+			}
+			return total;
+		}
+		long total = 0;
+		long remainingValues = values;
+		long remainingSamples = samples;
+		while (remainingValues > 0 && remainingSamples > 0) {
+			long block = Long.highestOneBit(remainingValues);
+			long selected = block == remainingValues ? remainingSamples
+					: ExactBinomialSampler.sample(random, remainingSamples, (double) block / remainingValues);
+			total = Math.addExact(total, Math.multiplyExact(values - remainingValues, selected));
+			for (long bit = 1; bit < block; bit <<= 1) {
+				long ones = ExactBinomialSampler.sample(random, selected, 0.5);
+				total = Math.addExact(total, Math.multiplyExact(bit, ones));
+			}
+			remainingSamples -= selected;
+			remainingValues -= block;
+		}
+		return total;
 	}
 }

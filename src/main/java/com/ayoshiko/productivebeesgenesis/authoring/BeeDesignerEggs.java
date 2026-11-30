@@ -1,11 +1,12 @@
 package com.ayoshiko.productivebeesgenesis.authoring;
 
 import com.ayoshiko.productivebeesgenesis.apiary.BeeSpawnEggHelper;
+import com.ayoshiko.productivebeesgenesis.port.CustomData;
+import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
 import cy.jdkdigital.productivebees.common.item.SpawnEgg;
 import cy.jdkdigital.productivebees.setup.BeeReloadListener;
-import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -14,7 +15,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import com.ayoshiko.productivebeesgenesis.port.CustomData;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -36,6 +36,7 @@ public final class BeeDesignerEggs {
 				ids.add(id.toString());
 			}
 		}
+		ids.removeIf(id -> BeeDesignerIdentity.isAlias(new ResourceLocation(id)));
 		return List.copyOf(ids);
 	}
 

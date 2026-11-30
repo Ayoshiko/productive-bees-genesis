@@ -28,6 +28,11 @@ final class DesignerMachineRecipeScreen extends DesignerFormScreen {
 	}
 
 	@Override
+	protected boolean showsInventory() {
+		return true;
+	}
+
+	@Override
 	protected void init() {
 		begin();
 		scope("recipes/" + id);
@@ -93,7 +98,7 @@ final class DesignerMachineRecipeScreen extends DesignerFormScreen {
 			rows.add(new Row("advanced", (x, y, w) -> button(x, y, w, tr("edit_json"), () ->
 					minecraft.setScreen(new DesignerJsonScreen(this, recipe, id)))));
 			rows.add(new Row("conditions", (x, y, w) -> button(x, y, w, tr("edit_conditions"), () ->
-					minecraft.setScreen(new DesignerConditionsScreen(this, recipe, "neoforge:conditions")))));
+					minecraft.setScreen(new DesignerConditionsScreen(this, recipe, "conditions")))));
 		});
 		note("", tr("machine_apply_help"));
 		finishRows();

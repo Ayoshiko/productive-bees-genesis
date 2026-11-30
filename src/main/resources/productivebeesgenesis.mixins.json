@@ -42,10 +42,6 @@
     "mek.CentrifugeUselessByproductMixin",
     "mek.HeatedCentrifugeBlockEntityMixin",
     "mek.HeatedCentrifugeLegacyCanOperateMixin",
-    "mek.EMExtraFactoryMixin",
-    "mek.ExtraFactoryMixin",
-    "mek.ExtraFactoryForEMEMixin",
-    "mek.FactoryForMEMixin",
     "mek.BasicInventorySlotMixin",
     "mek.EMExtraFactoryInputInventorySlotMixin",
     "mek.EMExtraFactoryOutputInventorySlotMixin",
@@ -68,7 +64,22 @@
     "beehive.ResourceArsSourceMixin",
     "beehive.ResourceChunkSaveMixin",
     "recipe.ForgeConditionalResourcesMixin",
-    "recipe.UselessPbRecipeAdapterMixin"
+    "recipe.UselessPbRecipeAdapterMixin",
+    "PbBeeIdentityMixin",
+    "PbBeeIngredientIdentityMixin",
+    "accessor.BeeIngredientIdentityAccessor",
+    "PbBeeIdentityDefinitionMixin",
+    "accessor.BasicEnergyContainerAccessor",
+    "compat.sophisticated.SophisticatedSimpleInserterSimulationMixin",
+    "compat.sophisticated.SophisticatedCachedInsertSimulationMixin",
+    "mek.SmeltingRecipeMonitorMixin",
+    "mek.SmeltingInputSortingMixin",
+    "mek.ExtraSmeltingInputSortingMixin",
+    "mek.EMExtraSmeltingInputSortingMixin",
+    "recipe.MyriadDisabledRecipeMixin",
+    "recipe.MyriadDisabledFishingMixin",
+    "recipe.MyriadDisabledNestMixin",
+    "MyriadDisabledBeeMixin"
   ],
   "client": [
     "client.DesignerFontAccess",
@@ -85,7 +96,14 @@
     "client.CosmicItemRendererMixin",
     "mek.GuiUpgradeWindowMixin",
     "SelectedWindowDataMixin",
-    "client.DesignerEditBoxAccess"
+    "client.DesignerEditBoxAccess",
+    "client.DesignerLanguageAccess",
+    "client.PbMyriadBeehiveJeiMixin",
+    "client.JeiLanguageIndexMixin",
+    "client.JeiBeeSearchNamesMixin",
+    "client.JeiDesignerAliasMixin",
+    "client.PbBeeIngredientNameMixin",
+    "client.NativeBeeGlowLayerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

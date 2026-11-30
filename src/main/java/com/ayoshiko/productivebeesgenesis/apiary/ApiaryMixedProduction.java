@@ -2,12 +2,11 @@ package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.resource.PbResourceCatalog;
 import com.ayoshiko.productivebeesgenesis.util.BeeFluidOutputResolver;
-import com.ayoshiko.productivebeesgenesis.util.EssenceConversionUpgradeHelper;
 import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
+import com.ayoshiko.productivebeesgenesis.util.EssenceConversionUpgradeHelper;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraftforge.fluids.FluidStack;
 
 import java.util.ArrayList;
@@ -57,8 +56,7 @@ final class ApiaryMixedProduction {
 		for (var entry : spec.items()) {
 			if (entry.chance() == 0 || entry.max() == 0) continue;
 			var template = entry.template();
-			int adjusted = BeeProductivityGene.adjustStackCount(entry.max(), gene);
-			if (adjusted == Integer.MAX_VALUE) throw new ArithmeticException("Mixed item count overflow");
+			long adjusted = BeeProductivityGene.adjustCount(entry.max(), gene);
 			long perCycle = Math.multiplyExact(rolls, adjusted);
 			if (perCycle > Integer.MAX_VALUE) throw new ArithmeticException("Mixed item cycle overflow");
 			maximum.add(template.copyWithCount((int) perCycle));
@@ -113,6 +111,7 @@ final class ApiaryMixedProduction {
 	ApiaryRoutedOutput sample(long cycles, long rolls, long seed, List<ItemStack> extra) {
 		var generated = tile.getProduceProcessor().prepareResourceBatch(slot, Math.toIntExact(cycles), type,
 				outputs, upgrades, rolls, conversion, sampling, seed, nativeProduction);
+		if (extra.isEmpty()) return new ApiaryRoutedOutput(tile, generated, upgrades);
 		var items = new ArrayList<>(generated.items());
 		items.addAll(extra);
 		return new ApiaryRoutedOutput(tile, new BeeProduceProcessor.Generated(items, generated.fluid(), generated.fluidAmount()), upgrades);

@@ -1,23 +1,36 @@
 package com.ayoshiko.productivebeesgenesis.authoring;
 
+import com.ayoshiko.productivebeesgenesis.port.ForgeIngredientCodecs;
+import com.ayoshiko.productivebeesgenesis.port.SizedFluidIngredient;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceProductionRecipe;
+import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
 import mekanism.api.chemical.ChemicalStack;
-import mekanism.api.MekanismAPI;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
-import com.ayoshiko.productivebeesgenesis.port.ForgeIngredientCodecs;
 import net.minecraftforge.fluids.FluidStack;
-import com.ayoshiko.productivebeesgenesis.port.SizedFluidIngredient;
 
 /** 背包、内置目录与 JEI 共用的选择转换；只读取副本，不提取库存或调用能力。 */
 public final class BeeDesignerSelections {
 	private BeeDesignerSelections() {
+	}
+
+	public static JsonObject selection(Object ingredient, HolderLookup.Provider registries) {
+		if (ingredient instanceof ItemStack stack) {
+			return item(stack, registries);
+		}
+		if (ingredient instanceof FluidStack stack) {
+			return fluid(stack, registries);
+		}
+		if (ingredient instanceof ChemicalStack stack) {
+			return chemical(stack);
+		}
+		throw new IllegalArgumentException("Unsupported selection");
 	}
 
 	public static JsonObject item(ItemStack stack, HolderLookup.Provider registries) {
@@ -38,7 +51,7 @@ public final class BeeDesignerSelections {
 		JsonObject selection = new JsonObject();
 		selection.addProperty("kind", "fluid");
 		selection.add("stack", FluidStack.CODEC.encodeStart(JsonOps.INSTANCE,
-				com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(stack, 1)).getOrThrow(false, message -> {}));
+				ForgeFluidStacks.copyWithAmount(stack, 1)).getOrThrow(false, message -> {}));
 		return selection;
 	}
 
@@ -61,6 +74,32 @@ public final class BeeDesignerSelections {
 	public static FluidStack fluid(JsonObject selection, HolderLookup.Provider registries) {
 		requireKind(selection, "fluid");
 		return com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(FluidStack.CODEC.parse(JsonOps.INSTANCE, selection.get("stack")).getOrThrow(false, message -> {}),1);
+	}
+
+	public static String plainItemId(ItemStack stack) {
+		if (stack.isEmpty() || !!stack.hasTag()) {
+			throw new IllegalArgumentException("designer.error.flower_components");
+		}
+		return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+	}
+
+	public static String plainFluidId(JsonObject selection, HolderLookup.Provider registries) {
+		FluidStack stack = fluid(selection, registries);
+		if (stack.isEmpty() || !!stack.hasTag()) {
+			throw new IllegalArgumentException("designer.error.flower_components");
+		}
+		return BuiltInRegistries.FLUID.getKey(stack.getFluid()).toString();
+	}
+
+	public static JsonObject bottlerFluid(JsonObject selection, JsonObject previous, HolderLookup.Provider registries) {
+		String id = plainFluidId(selection, registries);
+		JsonObject fluid = previous == null ? new JsonObject() : previous.deepCopy();
+		fluid.remove("tag");
+		fluid.addProperty("fluid", id);
+		if (!fluid.has("amount")) {
+			fluid.addProperty("amount", 250);
+		}
+		return fluid;
 	}
 
 	public static JsonElement ingredient(JsonObject selection, HolderLookup.Provider registries, boolean exact) {
@@ -94,7 +133,7 @@ public final class BeeDesignerSelections {
 			throw new IllegalArgumentException("PB fluid output does not preserve fluid components; use an exact AE fluid key");
 		}
 		return SizedFluidIngredient.FLAT_CODEC.encodeStart(JsonOps.INSTANCE,
-				SizedFluidIngredient.of(com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(stack, amount))).getOrThrow(false, message -> {});
+				SizedFluidIngredient.of(ForgeFluidStacks.copyWithAmount(stack, amount))).getOrThrow(false, message -> {});
 	}
 
 	public static JsonObject chemicalOutput(JsonObject selection, String amount, double chance) {

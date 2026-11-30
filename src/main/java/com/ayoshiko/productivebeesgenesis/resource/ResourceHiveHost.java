@@ -4,21 +4,18 @@ import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredInputSlot;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
-import mekanism.api.inventory.IInventorySlot;
-import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.BlockEntityType;
 import cy.jdkdigital.productivebees.common.block.entity.AdvancedBeehiveBlockEntity;
 import cy.jdkdigital.productivebees.common.block.entity.AdvancedBeehiveBlockEntityAbstract;
+import mekanism.api.inventory.IInventorySlot;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraftforge.common.util.INBTSerializable;
-import net.minecraftforge.registries.RegisterEvent;
+import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
 
 import java.util.UUID;
 import java.math.BigInteger;
@@ -28,8 +25,6 @@ import java.math.BigInteger;
 public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 	/** 每资源身份的基础额度；具体单位由资源种类决定，机械等级使用输出槽倍率。 */
 	public static final long DEFAULT_CAPACITY = 1_000_000;
-	/** 常驻附件类型，不依赖 AE2 或任何化学品桥接。 */
-
 	private ResourceAccount.Reference reference;
 	private ResourceAccount.Binding accountBinding;
 	private BlockEntityType<?> bindingType;
@@ -37,7 +32,7 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 	private long outputPosition;
 	private long capacity = DEFAULT_CAPACITY;
 	private boolean mechanicalCapacityResolved;
-	private CompoundTag preservedInvalid;
+	private Tag preservedInvalid;
 	private String status = "";
 	private boolean meOutputEnabled = true;
 	private UUID emcRecipient;
@@ -439,7 +434,7 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 				|| level.getBlockEntity(host.getBlockPos()) != host) return false;
 		var account = ResourceRuntime.accounts(level.getServer()).accounts().find(state.reference.sourceId());
 		return account != null && account.reference().equals(state.reference)
-				&& java.util.Objects.equals(account.binding(), binding(host)) && account.canExtract(state.reference);
+				&& java.util.Objects.equals(account.binding(), binding(host)) && account.canRelocate(state.reference);
 	}
 
 	/** 只准备引用；升级失败、尚未替换方块时不解绑原账户。 */
@@ -448,11 +443,17 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 		if (state == null) return null;
 		if (state.preservedInvalid != null) throw new IllegalStateException("Invalid resource host data");
 		if (state.reference == null) return new Upgrade(host, state);
-		if (!state.account(host).canExtract(state.reference)) {
+		if (!state.account(host).canRelocate(state.reference)) {
 			throw new IllegalStateException("Resolve unfinished resource requests before upgrading");
 		}
 		state.upgradePrepared = true;
 		return new Upgrade(host, state);
+	}
+
+	/** 升级失败且原机器尚未替换时取消准备，不改变账户引用、代际或资产。 */
+	public static void cancelUpgradePreparation(BlockEntity host) {
+		var state = existing(host);
+		if (state != null) state.upgradePrepared = false;
 	}
 
 	/** 仅由 LevelChunk 的真实移除／替换入口调用；正常卸载不进入这里。 */
@@ -466,11 +467,15 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 				&& before.reference != null && before.reference.equals(after.reference);
 	}
 
-	public static void removed(net.minecraft.world.level.block.entity.BlockEntity entity) {
-		if (!supports(entity) || !(entity.getLevel() instanceof ServerLevel level)) return;
+	/** 当前生产适配器已失效时仍按原附件退役绑定；不执行旧宿主的生产或消费。 */
+	public static void removed(BlockEntity entity) {
+		if (!(entity.getLevel() instanceof ServerLevel level)) return;
 		var hive = entity;
 		var state = existing(hive);
-		if (state != null) state.productionMonitor = null;
+		if (state != null) {
+			state.productionMonitor = null;
+			state.centrifugeProcessor = null;
+		}
 		if (state == null || state.reference == null || state.preservedInvalid != null) return;
 		var accounts = ResourceRuntime.accounts(level.getServer()).accounts();
 		var account = accounts.find(state.reference.sourceId());
@@ -575,7 +580,8 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 
 	@Override public CompoundTag serializeNBT() { return serializeNBT(net.minecraft.core.RegistryAccess.EMPTY); }
 	public CompoundTag serializeNBT(HolderLookup.Provider provider) {
-		if (preservedInvalid != null) return preservedInvalid.copy();
+		if (preservedInvalid instanceof CompoundTag invalid) return invalid.copy();
+		if (preservedInvalid != null) throw new IllegalStateException("Invalid resource host root requires attachment serialization");
 		if (outputAccess != null) meNodeData = outputAccess.savedMeNode();
 		var tag = new CompoundTag();
 		tag.putInt("version", 1);
@@ -598,6 +604,16 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 			tag.put("unresolved_references", list);
 		}
 		return tag;
+	}
+
+	public void readAttachment(HolderLookup.Provider provider, Tag raw) {
+		if (raw instanceof CompoundTag tag) {
+			deserializeNBT(provider, tag);
+			return;
+		}
+		deserializeNBT(provider, new CompoundTag());
+		preservedInvalid = raw.copy();
+		status = "invalid_host_data";
 	}
 
 	@Override public void deserializeNBT(CompoundTag tag) { deserializeNBT(net.minecraft.core.RegistryAccess.EMPTY, tag); }

@@ -1,5 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.authoring;
 
+import com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes;
+import com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
@@ -66,6 +68,9 @@ public final class BeeDesignerMachineRuntime {
 	}
 
 	public static String problem(Host host) {
+		if (host != Host.MBD2) {
+			return "designer.error.machine_type";
+		}
 		String version = version(host);
 		if (version.isEmpty()) {
 			return "Missing mod: " + host.mod;
@@ -135,8 +140,8 @@ public final class BeeDesignerMachineRuntime {
 			var definitions = (Iterable<?>) registry;
 			for (Object definition : definitions) {
 				Object settings = definition.getClass().getMethod("recipeLogicSettings").invoke(definition);
-				Object type = settings.getClass().getMethod("recipeType").invoke(settings);
-				if (id.equals(type)) {
+				Object type = settings.getClass().getMethod("getRecipeType").invoke(settings);
+				if (id.equals(BuiltInRegistries.RECIPE_TYPE.getKey((net.minecraft.world.item.crafting.RecipeType<?>) type))) {
 					return ((ItemStack) definition.getClass().getMethod("asStack").invoke(definition)).getHoverName();
 				}
 			}
@@ -209,23 +214,13 @@ public final class BeeDesignerMachineRuntime {
 			throw unavailable(host, failure);
 		}
 		BeeDesignerMachineRecipes.validateStructure(recipe, server.registryAccess());
-		var ops = JsonOps.INSTANCE;
-		Recipe<?> decoded = com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.CODEC.parse(ops, recipe).getOrThrow(false, message -> {});
-		JsonObject restored = com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.CODEC.encodeStart(ops, decoded).getOrThrow(false, message -> {}).getAsJsonObject();
-		// MBD2 的内容 codec 会把整组解析失败降为 Map.of()，必须显式拒绝这种数据丢失。
-		if (host == Host.MBD2) {
-			for (String direction : List.of("inputs", "outputs")) {
-				JsonObject expected = recipe.has(direction) ? recipe.getAsJsonObject(direction) : new JsonObject();
-				JsonObject actual = restored.has(direction) ? restored.getAsJsonObject(direction) : new JsonObject();
-				if (!expected.keySet().equals(actual.keySet())) {
-					throw new IllegalArgumentException(direction + ": host discarded recipe capabilities");
-				}
-				for (var group : expected.entrySet()) {
-					if (group.getValue().getAsJsonArray().size() != actual.getAsJsonArray(group.getKey()).size()) {
-						throw new IllegalArgumentException(direction + "/" + group.getKey() + ": host discarded contents");
-					}
-				}
-			}
+		Recipe<?> decoded = ForgeRecipeCodecs.decode(recipe);
+		JsonObject restored;
+		try {
+			var encoder = decoded.getSerializer().getClass().getMethod("toJson", decoded.getClass());
+			restored = ForgeJsonRecipes.toPortable((JsonObject) encoder.invoke(decoded.getSerializer(), decoded));
+		} catch (ReflectiveOperationException failure) {
+			throw unavailable(host, failure);
 		}
 		String output = outputBee(recipe);
 		if (!BeeDesignerMachineRecipes.belongs(restored, output)) {
@@ -338,7 +333,8 @@ public final class BeeDesignerMachineRuntime {
 			Set<?> values = (Set<?>)registry.getClass().getMethod("values").invoke(registry);
 			for (Object value : values) {
 				String name = value.getClass().getField("name").get(value).toString();
-				if (name.equals(BeeDesignerMachineRecipes.capability(kind))) {
+				if (name.equals(BeeDesignerMachineRecipes.capability(kind)) || kind.equals("chemical")
+						&& Set.of("mek_gas", "mek_infuse", "mek_slurry", "mek_pigment").contains(name)) {
 					return true;
 				}
 			}

@@ -1,7 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
 import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
-import cy.jdkdigital.productivebees.init.ModItems;
 import mekanism.api.inventory.IInventorySlot;
 import net.minecraft.world.item.ItemStack;
 
@@ -20,6 +19,9 @@ import net.minecraft.world.item.ItemStack;
 	 * 绕过 Ejector 节流和 Capability 系统开销，最大化直连弹出效率。
 	 */
 public interface IMekCentrifugeTile {
+
+	/** 完整已付状态可解释且可迁移时才允许安装器索取升级数据。 */
+	boolean productivebeesgenesis$canUpgradeProduction();
 
 	/** Invalidates recipe and validation caches after the per-machine smelting mode changes. */
 	void productivebeesgenesis$onSmeltingCompatChanged();
@@ -118,7 +120,7 @@ public interface IMekCentrifugeTile {
 	/**
 	 * 判断是否为 PB 蜜脾/蜜脾块输入
 	 * <br/>
-	 * Bug 2 修复：PB 蜜脾/蜜脾块必须走 PB 配方路径，避免 SMELTING（c:honeycombs 标签）误匹配。
+	 * Bug 2 修复：PB 蜜脾/蜜脾块必须走 PB 配方路径，避免 SMELTING（forge:honeycombs 标签）误匹配。
 	 * <ul>
 	 *   <li>PB 蜜脾块：CONFIGURABLE_COMB_BLOCK 物品</li>
 	 *   <li>PB 蜜脾：带 BEE_TYPE 组件的物品</li>

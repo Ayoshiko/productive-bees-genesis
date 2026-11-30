@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.mixin;
 
+import com.ayoshiko.productivebeesgenesis.compat.sophisticated.SophisticatedStorageMixinContract;
 import com.ayoshiko.productivebeesgenesis.resource.PbResourceMixinContract;
 import net.minecraftforge.fml.loading.FMLLoader;
 import org.objectweb.asm.ClassReader;
@@ -21,9 +22,9 @@ import java.util.Set;
 	 * <br/>
 	 * 受控的 Mixin（@Mixin 目标或类体 import 引用了可选 mod 的类）：
 	 * <ul>
-	 *   <li>ExtraFactoryMixin / FactoryForMEMixin / TileEntityExtraFactoryAccessor — 引用
+	 *   <li>TileEntityExtraFactoryAccessor — 引用
 	 * ME(mekanism_extras)的类，仅当 ME 加载时应用</li>
-	 *   <li>ExtraFactoryForEMEMixin / EMExtraFactoryMixin / TileEntityEMExtraFactoryAccessor — 引用
+	 *   <li>TileEntityEMExtraFactoryAccessor — 引用
 	 * EME(emextras)的类，仅当 EME 加载时应用</li>
 	 *   <li>Ae2ApiaryMixin / Ae2CentrifugeMixin / Ae2CentrifugeFactoryMixin — 引用 AE2 的 IAe2OutputHost 接口，仅当 AE2 加载时应用</li>
 	 *   <li>Ae2ExtraCentrifugeFactoryMixin / Ae2ExtraCentrifugeFactoryInputMixin — 引用 AE2 接口且目标类继承 ME
@@ -78,13 +79,12 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 	 * 拦截 ME 工厂输出槽的 getLimit 覆盖，用我们的输出槽配置倍率替代 ME 的 8&lt;&lt;tier.ordinal()。
 	 */
 	private static final Set<String> ME_MIXINS = Set.of(
-			"ExtraFactoryMixin",
-			"FactoryForMEMixin",
 			"TileEntityExtraFactoryAccessor",
 			"ExtraUpgradeStackMixin",
 			"GuiUpgradeWindowMixin",
 			"ExtraFactoryInputInventorySlotMixin",
-			"ExtraFactoryOutputInventorySlotMixin"
+			"ExtraFactoryOutputInventorySlotMixin",
+			"ExtraSmeltingInputSortingMixin"
 	);
 
 	/** 资源事务要求整组入口齐全；版本与字节码预检通过后使用严格注入。 */
@@ -124,15 +124,10 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 	 * EMExtraFactoryOutputInventorySlotMixin 引用 EMExtraFactoryOutputInventorySlot（EME 类），
 	 * 拦截 EME 工厂输出槽的 getLimit 覆盖，用我们的输出槽配置倍率替代 EME 的 8/16/32/64。 */
 	private static final Set<String> EME_MIXINS = Set.of(
-			"EMExtraFactoryMixin",
 			"TileEntityEMExtraFactoryAccessor",
 			"EMExtraFactoryInputInventorySlotMixin",
-			"EMExtraFactoryOutputInventorySlotMixin"
-	);
-
-	/** 同时引用 Mekanism Extras 与 Evolved Mekanism Extras 的 Mixin。 */
-	private static final Set<String> ME_EME_MIXINS = Set.of(
-			"ExtraFactoryForEMEMixin"
+			"EMExtraFactoryOutputInventorySlotMixin",
+			"EMExtraSmeltingInputSortingMixin"
 	);
 
 	/** AE2 接口注入 Mixin（目标类始终可加载，仅要求 AE2 已安装） */
@@ -158,6 +153,9 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 
 	private static final Set<String> AE2_CREATE_MIXINS = Set.of("CreateBottomlessBulkPullMixin");
 	private static final Set<String> AE2_INFINITY_CELL_MIXINS = Set.of("InfinityCellKeySupplierMixin");
+	private static final Set<String> SOPHISTICATED_SIMULATION_MIXINS = Set.of(
+			"SophisticatedSimpleInserterSimulationMixin",
+			"SophisticatedCachedInsertSimulationMixin");
 
 	/** 引用 mekenergistics 类的 Mixin 简单类名集合（目标类仅当该 mod 加载时存在） */
 	private static final Set<String> MEKENERGISTICS_MIXINS = Set.of(
@@ -175,11 +173,16 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 			"RenderBlockBeLoadFixMixin"
 	);
 
-	/** JEI 拖拽及 PB 配方布局修正，仅在 JEI 存在时加载。 */
+	/** JEI 拖拽、名称索引及 PB 配方布局修正，仅在 JEI 存在时加载。 */
 	private static final Set<String> JEI_MIXINS = Set.of(
 			"JeiGhostIngredientDragMixin",
+			"JeiLanguageIndexMixin",
+			"JeiBeeSearchNamesMixin",
+			"JeiDesignerAliasMixin",
+			"PbBeeIngredientNameMixin",
 			"PbContainerFlowerJeiMixin",
-			"PbCentrifugeJeiLayoutMixin"
+			"PbCentrifugeJeiLayoutMixin",
+			"PbMyriadBeehiveJeiMixin"
 	);
 
 	/**
@@ -197,6 +200,7 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 		static final boolean AE2_LOADED = isModLoaded(AE2_MOD_ID);
 		static final boolean CREATE_LOADED = isModLoaded("create");
 		static final boolean ME_INFINITY_CELL_LOADED = isModLoaded("meinfinitycell");
+		static final boolean SOPHISTICATED_CORE_LOADED = isModLoaded("sophisticatedcore");
 		/** Mek Energistics 是否加载（Mixin 阶段检测，仅计算一次） */
 		static final boolean MEKENERGISTICS_LOADED = isModLoaded(MEKENERGISTICS_MOD_ID);
 		/** Building Gadgets 2 是否加载（Mixin 阶段检测，仅计算一次） */
@@ -343,9 +347,6 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 		if (EME_MIXINS.contains(simpleName)) {
 			return Holder.EME_LOADED;
 		}
-		if (ME_EME_MIXINS.contains(simpleName)) {
-			return Holder.ME_LOADED && Holder.EME_LOADED;
-		}
 		// AE2 接口注入 Mixin — 仅在 AE2 已安装时应用
 		if (AE2_MIXINS.contains(simpleName)) {
 			return Holder.AE2_LOADED;
@@ -366,6 +367,9 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 		}
 		if (BUILDING_GADGETS_MIXINS.contains(simpleName)) {
 			return Holder.BUILDING_GADGETS_LOADED;
+		}
+		if (SOPHISTICATED_SIMULATION_MIXINS.contains(simpleName)) {
+			return Holder.SOPHISTICATED_CORE_LOADED && SophisticatedStorageMixinContract.supported();
 		}
 		if (JEI_MIXINS.contains(simpleName)) {
 			return Holder.JEI_LOADED;

@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.recipe;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraftforge.common.crafting.CraftingHelper;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
 import net.minecraftforge.registries.RegisterEvent;
@@ -28,6 +29,7 @@ public final class ApiaryRecipeSerializerRegistrar {
 	@SubscribeEvent
 	public static void register(RegisterEvent event) {
 		if (event.getRegistryKey().equals(Registries.RECIPE_SERIALIZER)) {
+			CraftingHelper.register(EmptyBeeCageIngredient.ID, EmptyBeeCageIngredient.SERIALIZER);
 			event.register(Registries.RECIPE_SERIALIZER,
 					new ResourceLocation(ProductiveBeesGenesis.MOD_ID, "apiary_shaped"),
 					() -> ApiaryShapedRecipe.SERIALIZER);

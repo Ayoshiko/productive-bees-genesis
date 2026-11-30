@@ -26,7 +26,7 @@ public final class BeeDesignerMachineRecipes {
 
 	public enum Host {
 		MI("modern_industrialization", Set.of("2.5.8", "2.5.10")),
-		MBD2("mbd2", Set.of("21.1.1.a", "21.1.2")),
+		MBD2("mbd2", Set.of("1.0.40")),
 		MMR("modular_machinery_reborn", Set.of("3.0.20", "3.0.22"));
 
 		public final String mod;
@@ -410,7 +410,7 @@ public final class BeeDesignerMachineRecipes {
 		JsonObject material = new JsonObject();
 		String id = BeeDesignerDocument.text(stack, "id", BeeDesignerDocument.text(stack, "item", ""));
 		if (stack.has("components") && stack.getAsJsonObject("components").size()!=0) {
-			material.addProperty("type", "neoforge:components");
+			material.addProperty("type", "forge:nbt");
 			material.addProperty("items", id);
 			material.add("components", stack.get("components").deepCopy());
 			material.addProperty("strict", true);

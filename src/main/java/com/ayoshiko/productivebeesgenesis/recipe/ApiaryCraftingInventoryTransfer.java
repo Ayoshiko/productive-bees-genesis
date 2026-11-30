@@ -1,8 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
-import java.util.List;
+import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
 import mekanism.api.inventory.IInventorySlot;
 import net.minecraft.world.item.ItemStack;
+
+import java.util.List;
 
 /** 工作台升级按蜂箱槽位用途重建库存，避免 MEK 通用插入把小食塞进蜂笼输出槽。 */
 final class ApiaryCraftingInventoryTransfer {
@@ -58,14 +60,14 @@ final class ApiaryCraftingInventoryTransfer {
 		ItemStack stored = slot.getStack();
 		if (stored.isEmpty()) {
 			// 与安装器/NBT 恢复一致，已有超堆叠库存不能被物品组件的默认 64 上限截断。
-			slot.setStack(stack.copy());
+			((BasicInventorySlotAccessor) slot).productivebeesgenesis$setStackUnchecked(stack.copy());
 			return ItemStack.EMPTY;
 		}
 		if (!ItemStack.isSameItemSameTags(stored, stack)) return stack;
 		int room = Math.max(0, slot.getLimit(stack) - stored.getCount());
 		int moved = Math.min(room, stack.getCount());
 		if (moved == 0) return stack;
-		slot.setStack(stored.copyWithCount(stored.getCount() + moved));
+		((BasicInventorySlotAccessor) slot).productivebeesgenesis$setStackUnchecked(stored.copyWithCount(stored.getCount() + moved));
 		return stack.copyWithCount(stack.getCount() - moved);
 	}
 }

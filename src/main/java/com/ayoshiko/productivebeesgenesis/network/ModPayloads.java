@@ -1,21 +1,19 @@
 package com.ayoshiko.productivebeesgenesis.network;
 
-import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
-import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerProtocol;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerServer;
+import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
+import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
+import com.ayoshiko.productivebeesgenesis.network.ForgePayloadContext;
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
-import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
-import com.ayoshiko.productivebeesgenesis.network.ForgePayloadContext;
-import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -178,7 +176,7 @@ public final class ModPayloads {
 
 		ForgeNetwork.register(AeInputOutputSlotPayload.class, AeInputOutputSlotPayload::encode, AeInputOutputSlotPayload::decode, Ae2PayloadHandlers::handleAeInputOutputSlot, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
-		// per-tile AE2 输入配置窗口打开请求包 — 由 AeInputOverlay 按钮点击发送
+		// per-tile AE2 输入配置窗口打开请求包 — 由 AeInputButton 点击发送
 
 		// 服务端不直接打开 Screen（NeoForge 限制），而是推送最新过滤器状态到客户端，
 

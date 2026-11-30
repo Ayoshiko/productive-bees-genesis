@@ -5,13 +5,11 @@ import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerProduction;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerSelections;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.mojang.serialization.JsonOps;
+import mekanism.api.chemical.ChemicalStack;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Recipe;
 import net.minecraftforge.fluids.FluidStack;
-import mekanism.api.chemical.ChemicalStack;
 
 /** 在本地副本中编辑整组生产，确认后一次替换稳定节点，不逐字段改写世界。 */
 final class DesignerProductionScreen extends DesignerFormScreen {
@@ -60,12 +58,18 @@ final class DesignerProductionScreen extends DesignerFormScreen {
 	}
 
 	@Override
+	protected boolean showsInventory() {
+		return true;
+	}
+
+	@Override
 	protected void init() {
 		begin();
 		scope("production_nodes/" + entryId);
 		anchor("");
 		anchor("route");
 		section("production_route");
+		note("", tr("compat.production_help"));
 		rows.add(new Row("route", (x, y, w) -> selection(x, y, w, options.get("route").getAsString(),
 				new String[]{"centrifuge", "direct"}, value -> {
 			options.addProperty("route", value);
@@ -182,8 +186,8 @@ final class DesignerProductionScreen extends DesignerFormScreen {
 			int time = options.get("time").getAsBigDecimal().intValueExact();
 			BeeDesignerProduction.replace(copy, entryId, centrifuge, items, fluid, resources, time);
 			for (var value : copy.getAsJsonObject("production_nodes").getAsJsonObject(entryId).getAsJsonArray("recipe_ids")) {
-				com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.CODEC.parse(JsonOps.INSTANCE,
-						copy.getAsJsonObject("recipes").get(value.getAsString())).getOrThrow(false, message -> {});
+				com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.decode(
+						copy.getAsJsonObject("recipes").getAsJsonObject(value.getAsString()));
 			}
 			document.add("recipes", copy.get("recipes"));
 			document.add("production_nodes", copy.get("production_nodes"));

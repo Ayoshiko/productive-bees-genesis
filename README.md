@@ -9,7 +9,7 @@ apiaries and centrifuges, and optional AE2 integration.
 | Component | Branch baseline |
 | --- | --- |
 | Branch | `forge/1.20.1` |
-| Genesis snapshot | `1.2.1-forge-1.20.1` |
+| Genesis snapshot | `1.2.8-forge-1.20.1` |
 | Minecraft | `1.20.1` |
 | Forge | `47.4.0` |
 | Java | `17` |
@@ -22,9 +22,8 @@ Ayoshiko maintains the upstream project and assists with this branch.
 The independent [bpkiu port](https://github.com/bpkiu/Productive-Bees-Genesis-1.20.1)
 is a separate repository and code lineage; its releases are not this branch's artifacts.
 
-The upstream 1.2.1 editor/resource feature backport and subsequent Forge fixes are included.
-Download the JAR from [releases/1.2.1](releases/1.2.1/). See [build notes](README-FORGE.md)
-for the new pinned optional compile inputs and current verification limits.
+The backport includes upstream 1.2.8 updates for the bee designer, resource production,
+and JEI search. [Forge 1.20.1 release](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.8-forge-1.20.1)
 
 ## Build
 
@@ -37,23 +36,16 @@ python tools/verify_forge_artifact.py
 ```
 
 On Windows, replace `./gradlew` with `.\gradlew.bat`.
-The distributable is `build/libs/productivebeesgenesis-1.2.1-forge-1.20.1-all.jar`.
+The distributable is `build/libs/productivebeesgenesis-1.2.8-forge-1.20.1-all.jar`.
 Distribute it only after reobfuscation and artifact verification finish.
 See [README-FORGE.md](README-FORGE.md) for dependency preparation and packaging details.
 
 ## Status and compatibility
 
-This is a compiled port snapshot. It does not claim feature parity with the
-newer NeoForge 1.2.1 editor or extended resource authoring system.
-The retained legacy JUnit sources have not been migrated; `build` and `test`
-are not the validated packaging commands.
-
-Game startup, client rendering, optional mod combinations, machine behavior,
-and save restoration still need runtime verification. Do not treat a successful
-CI artifact as a stable release or as evidence of save compatibility with another port.
-[PORT-COMPATIBILITY.md](PORT-COMPATIBILITY.md) records the port's integration decisions
-and remaining validation work. Automatic CurseForge publication is not configured
-for this Forge branch.
+Thirteen dedicated Forge server checks passed, covering recipe loading, bee gene
+data, upgrade inventory migration, resource accounts, and the local Useless integration.
+Client rendering and Multiblocked2 gameplay remain to be tested. The packaging
+commands above are the verified build path. [Port update notes](PORT-COMPATIBILITY.md)
 
 The [NeoForge 1.21.1 branch](https://github.com/Ayoshiko/productive-bees-genesis/tree/main-neo/1.21.1)
 contains the separate modern edition and its documentation. Its dependencies,

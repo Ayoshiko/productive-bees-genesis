@@ -1,8 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.util;
 
-import com.ayoshiko.productivebeesgenesis.apiary.BeeProductivityGene;
 import com.ayoshiko.productivebeesgenesis.apiary.BeeProduceBatchSampler;
+import com.ayoshiko.productivebeesgenesis.apiary.BeeProductivityGene;
 import com.ayoshiko.productivebeesgenesis.apiary.FeederSlotManager;
+import com.ayoshiko.productivebeesgenesis.apiary.ItemStackMergeHelper;
+import com.ayoshiko.productivebeesgenesis.port.CustomData;
 import com.mojang.authlib.GameProfile;
 import cy.jdkdigital.productivebees.common.block.entity.AmberBlockEntity;
 import cy.jdkdigital.productivebees.init.ModEntities;
@@ -13,7 +15,6 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import com.ayoshiko.productivebeesgenesis.port.CustomData;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
@@ -74,51 +75,84 @@ public final class WannaBeeAmberAdapter {
 	 */
 	public static List<ItemStack> sampleBatches(ServerLevel level, BlockPos origin, FeederSlotManager feeder,
 			long[] productionCounts, float multiplier) {
-		return sampleBatches(level, origin, feeder, productionCounts, multiplier, false);
-	}
 
-	public static List<ItemStack> sampleBatches(ServerLevel level, BlockPos origin, FeederSlotManager feeder,
-			long[] productionCounts, float multiplier, boolean strict) {
 		if (level == null || origin == null || feeder == null || productionCounts == null
 				|| !Float.isFinite(multiplier) || multiplier <= 0.0F) return List.of();
-		List<CustomData> candidates = feeder.getAmberEntityDataSnapshot();
-		if (candidates.isEmpty()) return List.of();
+		return prepareBatch(level, origin, feeder, productionCounts, null).sample(level, productionCounts, multiplier);
+	}
 
-		int[] eventCounts = new int[productionCounts.length];
-		for (int levelIndex = 0; levelIndex < productionCounts.length; levelIndex++) {
-			eventCounts[levelIndex] = SaturatingMath.saturatingToInt(productionCounts[levelIndex]);
-		}
-		int[] sampleCounts = WannaBeeBatchPlan.allocateSampleCounts(eventCounts);
-		List<AggregatedDrop> aggregated = new ArrayList<>();
+	/** 先执行原有最多 16 个代表事件，预算缩段与产量采样共用这些真实候选池。 */
+	public static BatchSnapshot prepareBatch(ServerLevel level, BlockPos origin, FeederSlotManager feeder,
+			long[] productionCounts, EssenceConversionUpgradeHelper.BatchPlan conversion) {
+		List<CustomData> candidates = feeder.getAmberEntityDataSnapshot();
+		if (candidates.isEmpty()) return new BatchSnapshot(List.of(), conversion);
+		int[] sampleCounts = WannaBeeBatchPlan.allocateSampleCounts(productionCounts);
+		List<SamplePool> pools = new ArrayList<>();
 		ThreadLocalRandom random = ThreadLocalRandom.current();
 		for (int productivityLevel = 0; productivityLevel < sampleCounts.length; productivityLevel++) {
-			int samplesForLevel = sampleCounts[productivityLevel];
-			int eventCount = eventCounts[productivityLevel];
-			for (int sampleIndex = 0; sampleIndex < samplesForLevel; sampleIndex++) {
-				int representedEvents = WannaBeeBatchPlan.weightAt(eventCount, samplesForLevel, sampleIndex);
-				int rollCount = BeeProduceBatchSampler.sampleRollCount(random, representedEvents, multiplier);
-				if (rollCount <= 0) continue;
+			for (int sampleIndex = 0; sampleIndex < sampleCounts[productivityLevel]; sampleIndex++) {
+				LootPool pool;
 				try {
-					LootPool pool = createLootPool(level, origin, candidates, random);
-					sampleRolls(level, aggregated, pool, rollCount, productivityLevel);
-				} catch (Exception e) {
-					if (strict) throw new IllegalStateException("Wanna Bee resource batch generation failed", e);
-					LogThrottle.warn("wanna_bee_amber_loot",
-							"Wanna Bee 无法读取封存生物战利品，跳过本次代表事件: origin={}", origin, e);
+					pool = createLootPool(level, origin, candidates, random);
+				} catch (Exception error) {
+					throw new IllegalStateException("Wanna Bee batch loot preparation failed at " + origin, error);
+				}
+				pools.add(new SamplePool(productivityLevel, sampleIndex, sampleCounts[productivityLevel], pool));
+			}
+		}
+		return new BatchSnapshot(List.copyOf(pools), conversion);
+	}
+
+	private record SamplePool(int level, int index, int samples, LootPool pool) {}
+
+	public static final class BatchSnapshot {
+		private final List<SamplePool> pools;
+		private final long maximumUnit;
+		private final long maximumIdentities;
+		private final int conversionForms;
+
+		private BatchSnapshot(List<SamplePool> pools, EssenceConversionUpgradeHelper.BatchPlan conversion) {
+			this.pools = pools;
+			long maximum = 0;
+			long identities = 0;
+			for (SamplePool sampled : pools) {
+				identities += sampled.pool().eligibleDrops.size();
+				for (ItemStack drop : sampled.pool().eligibleDrops) {
+					long amount = BeeProductivityGene.adjustCount(drop.getCount(), sampled.level());
+					long converted = conversion == null ? amount : conversion.maximumUnitCount(drop, amount);
+					maximum = Math.max(maximum, converted);
 				}
 			}
+			maximumUnit = maximum;
+			maximumIdentities = identities;
+			conversionForms = conversion == null ? 1 : 3;
 		}
 
-		List<ItemStack> result = new ArrayList<>(aggregated.size());
-		for (AggregatedDrop drop : aggregated) {
-			long remaining = drop.count;
-			while (remaining > 0) {
-				int count = (int) Math.min(Integer.MAX_VALUE, remaining);
-				result.add(drop.template.copyWithCount(count));
-				remaining -= count;
-			}
+		/** 每轮只选一个候选；实际非空身份不超过轮数，不能把整个大候选池当成已生成结果。 */
+		public boolean fitsStackBudget(long rolls, int availableStacks) {
+			if (rolls == 0 || maximumUnit == 0) return true;
+			long amountLimit = (long) availableStacks * Integer.MAX_VALUE;
+			if (rolls > amountLimit / maximumUnit) return false;
+			long amount = maximumUnit * rolls;
+			long identities = Math.min(rolls, maximumIdentities);
+			return conversionForms * (amount / Integer.MAX_VALUE + identities) <= availableStacks;
 		}
-		return result;
+
+		public List<ItemStack> sample(ServerLevel level, long[] productionCounts, float multiplier) {
+			List<AggregatedDrop> aggregated = new ArrayList<>();
+			ThreadLocalRandom random = ThreadLocalRandom.current();
+			for (SamplePool sampled : pools) {
+				long events = WannaBeeBatchPlan.weightAt(
+						productionCounts[sampled.level()], sampled.samples(), sampled.index());
+				long rolls = BeeProduceBatchSampler.sampleRollCount(random, events, multiplier);
+				if (rolls > 0) sampleRolls(level, aggregated, sampled.pool(), rolls, sampled.level());
+			}
+			List<ItemStack> result = new ArrayList<>(aggregated.size());
+			for (AggregatedDrop drop : aggregated) {
+				ItemStackMergeHelper.appendBulkCount(result, drop.template, drop.count);
+			}
+			return result;
+		}
 	}
 
 	private static LootPool createLootPool(ServerLevel level, BlockPos origin, List<CustomData> candidates,
@@ -145,22 +179,27 @@ public final class WannaBeeAmberAdapter {
 	}
 
 	private static void sampleRolls(ServerLevel level, List<AggregatedDrop> aggregated, LootPool pool,
-			int rollCount, int productivityLevel) {
+			long rollCount, int productivityLevel) {
 		if (pool.eligibleDrops.isEmpty()) return;
+		long maximum = 0;
+		for (ItemStack drop : pool.eligibleDrops) {
+			maximum = Math.max(maximum, BeeProductivityGene.adjustCount(drop.getCount(), productivityLevel));
+		}
+		ItemStackMergeHelper.checkBulkCount(0, Math.multiplyExact(maximum, rollCount));
 		if (pool.eligibleDrops.size() == 1) {
 			ItemStack sampled = pool.eligibleDrops.get(0);
-			long amount = SaturatingMath.saturatingMultiply(
-					BeeProductivityGene.adjustStackCount(sampled.getCount(), productivityLevel), rollCount);
+			long amount = Math.multiplyExact(
+					BeeProductivityGene.adjustCount(sampled.getCount(), productivityLevel), rollCount);
 			merge(aggregated, sampled, amount);
 			return;
 		}
-		int[] selectedCounts = WannaBeeLootSelection.sampleCounts(
+		long[] selectedCounts = WannaBeeLootSelection.sampleCounts(
 				level.random, rollCount, pool.eligibleDrops.size());
 		for (int i = 0; i < selectedCounts.length; i++) {
 			if (selectedCounts[i] <= 0) continue;
 			ItemStack sampled = pool.eligibleDrops.get(i);
-			long amount = SaturatingMath.saturatingMultiply(
-					BeeProductivityGene.adjustStackCount(sampled.getCount(), productivityLevel), selectedCounts[i]);
+			long amount = Math.multiplyExact(
+					BeeProductivityGene.adjustCount(sampled.getCount(), productivityLevel), selectedCounts[i]);
 			merge(aggregated, sampled, amount);
 		}
 	}
@@ -169,7 +208,7 @@ public final class WannaBeeAmberAdapter {
 		if (amount <= 0) return;
 		for (AggregatedDrop existing : aggregated) {
 			if (ItemStack.isSameItemSameTags(existing.template, sampled)) {
-				existing.count = SaturatingMath.saturatingAdd(existing.count, amount);
+				existing.count = Math.addExact(existing.count, amount);
 				return;
 			}
 		}

@@ -1,7 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
-import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
+import com.ayoshiko.productivebeesgenesis.port.CustomData;
+import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
 import cy.jdkdigital.productivebees.common.entity.bee.ProductiveBee;
 import cy.jdkdigital.productivebees.common.item.BeeCage;
@@ -9,7 +9,6 @@ import cy.jdkdigital.productivebees.init.ModItems;
 import cy.jdkdigital.productivebees.setup.BeeReloadListener;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
-import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
@@ -17,7 +16,6 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Bee;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import com.ayoshiko.productivebeesgenesis.port.CustomData;
 
 /**
 	 * 蜂笼操作处理器
@@ -29,15 +27,16 @@ import com.ayoshiko.productivebeesgenesis.port.CustomData;
 	 * </ul>
 	 * <p>
 	 * 通过组合关系持有 {@link ApiarySlotManager} 引用，访问槽位数据与方块实体回调。
-	 * 不持有自有可变状态，所有数据仍由 ApiarySlotManager 管理，保持单一数据源。
+	 * 蜜蜂与库存数据仍由 ApiarySlotManager 管理；本类只保管各操作的首个日志根因。
 	 * <p>
 	 * 线程安全：与 ApiarySlotManager 相同，服务端单线程执行；
 	 * BeeSlot 内部 synchronized 保证客户端同步线程与服务端 tick 线程并发读写安全。
 	 */
 class ApiaryCageHandler {
 
-	/** 蜂笼输入异常日志节流（避免持续异常时每 tick 刷屏） */
-	private static final LogThrottle CAGE_ERROR_THROTTLE = new LogThrottle(100L, 5000L);
+	private ApiaryFailureLog inputFailure;
+	private ApiaryFailureLog spawnEggFailure;
+	private ApiaryFailureLog normalizationFailure;
 
 	/** 所属槽位管理器 — 访问蜜蜂槽、蜂笼槽、方块实体回调 */
 	private final ApiarySlotManager manager;
@@ -68,6 +67,7 @@ class ApiaryCageHandler {
 	 * 异常捕获：单只蜂笼处理失败不影响整体运行，记录错误日志。
 	 */
 	void processCageInput() {
+		if (manager.hasInvalidBeeData()) return;
 		var cageInSlot = manager.getCageInSlot();
 		if (cageInSlot.isEmpty()) return;
 
@@ -77,9 +77,15 @@ class ApiaryCageHandler {
 		try {
 			if (isCageItem(cageStack)) {
 				if (isFilledCage(cageStack)) {
-					tryInsertBeeFromCage(cageStack);
+					if (tryInsertBeeFromCage(cageStack)) {
+						ApiaryFailureLog.recovered(manager.getTile().getBlockPos(), inputFailure);
+						inputFailure = null;
+					}
 				} else {
-					tryExtractBeeToCage(cageStack);
+					if (tryExtractBeeToCage(cageStack)) {
+						ApiaryFailureLog.recovered(manager.getTile().getBlockPos(), inputFailure);
+						inputFailure = null;
+					}
 				}
 				return;
 			}
@@ -92,8 +98,8 @@ class ApiaryCageHandler {
 				return;
 			}
 		} catch (Exception e) {
-			CAGE_ERROR_THROTTLE.tryLog(manager.getLevel().getGameTime(), suppressed ->
-					ProductiveBeesGenesis.LOGGER.error("处理蜂笼输入时异常（已抑制 {} 次类似警告）", suppressed, e));
+			inputFailure = ApiaryFailureLog.record(manager.getTile().getBlockPos(), inputFailure,
+					manager, "cage-input", -1, e);
 		}
 	}
 
@@ -127,6 +133,8 @@ class ApiaryCageHandler {
 		if (inserted > 0) {
 			manager.getCageInSlot().shrinkStack(inserted, Action.EXECUTE);
 			manager.getTile().setChanged();
+			ApiaryFailureLog.recovered(manager.getTile().getBlockPos(), inputFailure);
+			inputFailure = null;
 		}
 	}
 
@@ -315,6 +323,7 @@ class ApiaryCageHandler {
 	 * @return true 如果成功放入
 	 */
 	boolean tryReleaseBeeAtSlot(int slotIndex, ItemStack cursorCage) {
+		if (manager.hasInvalidBeeData()) return false;
 		if (slotIndex < 0 || slotIndex >= manager.getBeeSlotCount()) return false;
 		if (!isCageItem(cursorCage) || !isFilledCage(cursorCage)) return false;
 
@@ -367,6 +376,7 @@ class ApiaryCageHandler {
 	 * @return true 如果成功放入
 	 */
 	boolean tryInsertBeeFromSpawnEgg(int slotIndex, ItemStack cursorEgg, Player player) {
+		if (manager.hasInvalidBeeData()) return false;
 		if (slotIndex < 0 || slotIndex >= manager.getBeeSlotCount()) return false;
 		if (player == null) return false;
 		BeeSlot targetSlot = manager.getBeeSlot(slotIndex);
@@ -415,10 +425,14 @@ class ApiaryCageHandler {
 			ItemStack cage = new ItemStack(ModItems.BEE_CAGE.get());
 			BeeCage.captureEntity(bee, cage);
 			CustomData customData = com.ayoshiko.productivebeesgenesis.port.ForgeComponents.get(cage, DataComponents.CUSTOM_DATA);
-			return customData == null ? null : customData.copyTag();
+			if (customData == null) return null;
+			CompoundTag result = customData.copyTag();
+			ApiaryFailureLog.recovered(manager.getTile().getBlockPos(), spawnEggFailure);
+			spawnEggFailure = null;
+			return result;
 		} catch (RuntimeException e) {
-			CAGE_ERROR_THROTTLE.tryLog(manager.getLevel().getGameTime(), suppressed ->
-					ProductiveBeesGenesis.LOGGER.warn("构造刷怪蛋蜜蜂数据失败（已抑制 {} 次类似警告）: {}", suppressed, e.toString()));
+			spawnEggFailure = ApiaryFailureLog.record(manager.getTile().getBlockPos(), spawnEggFailure,
+					manager, "spawn-egg-data", -1, e);
 			return null;
 		}
 	}
@@ -453,13 +467,13 @@ class ApiaryCageHandler {
 	}
 
 	/**
-	 * 为旧版/外部简化蜂笼数据补齐 PB 属性附件。
+	 * 为旧版或外部简化蜂笼数据补齐 PB 属性。
 	 * 早期刷怪蛋直入逻辑只保存了 entity/type，旧存档或旧蜂笼仍可能携带这种数据。
-	 * 仅在缺少属性附件时走一次临时实体初始化，避免正常完整 NBT 在每次转移时重复创建实体。
+	 * 已持有 PB 属性的蜜蜂直接保留原数据。
 	 */
 	private CompoundTag normalizeBeeData(CompoundTag source) {
 		CompoundTag copy = source == null ? null : source.copy();
-		if (copy == null || !copy.contains("type") || hasAttributeAttachment(copy)) return copy;
+		if (copy == null || !copy.contains("type") || !BeeNbtHelper.geneName(copy, "productivity").isEmpty()) return copy;
 		if (manager.getLevel() == null || manager.getLevel().isClientSide) return copy;
 		try {
 			EntityType<?> entityType = BeeNbtHelper.resolveEntityType(copy);
@@ -473,18 +487,16 @@ class ApiaryCageHandler {
 			ItemStack cage = new ItemStack(ModItems.BEE_CAGE.get());
 			BeeCage.captureEntity(bee, cage);
 			CustomData customData = com.ayoshiko.productivebeesgenesis.port.ForgeComponents.get(cage, DataComponents.CUSTOM_DATA);
-			return customData == null ? copy : customData.copyTag();
+			if (customData == null) return copy;
+			CompoundTag result = customData.copyTag();
+			ApiaryFailureLog.recovered(manager.getTile().getBlockPos(), normalizationFailure);
+			normalizationFailure = null;
+			return result;
 		} catch (RuntimeException e) {
-			CAGE_ERROR_THROTTLE.tryLog(manager.getLevel().getGameTime(), suppressed ->
-					ProductiveBeesGenesis.LOGGER.warn("迁移简化蜜蜂数据失败（已抑制 {} 次类似警告）: {}", suppressed, e.toString()));
+			normalizationFailure = ApiaryFailureLog.record(manager.getTile().getBlockPos(), normalizationFailure,
+					manager, "legacy-bee-data", -1, e);
 			return copy;
 		}
-	}
-
-	private static boolean hasAttributeAttachment(CompoundTag beeData) {
-		if (!beeData.contains("neoforge:attachments")) return false;
-		CompoundTag attachments = beeData.getCompound("neoforge:attachments");
-		return attachments.contains("productivebees:attributes_handler");
 	}
 
 	// ===== 蜂笼判定工具方法 =====

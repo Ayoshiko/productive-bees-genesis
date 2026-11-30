@@ -1,5 +1,7 @@
 package com.ayoshiko.productivebeesgenesis;
 
+import com.ayoshiko.productivebeesgenesis.port.NbtStacks.DistinctTemplates;
+import com.ayoshiko.productivebeesgenesis.util.ForgeBeeTags;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.mek.WeightedTypeSelector;
 import com.ayoshiko.productivebeesgenesis.util.BeeInfoHelper;
@@ -223,8 +225,8 @@ public final class MyriadBeeTypeCache {
 	private static void publishSnapshot(List<ResourceLocation> beeTypes, ServerLevel level) {
 		List<ResourceLocation> resolvedTypes = new ArrayList<>();
 		List<ResourceLocation> blockTypes = new ArrayList<>();
-		List<ItemStack> honeycombs = new ArrayList<>();
-		List<ItemStack> blocks = new ArrayList<>();
+		DistinctTemplates honeycombs = new DistinctTemplates();
+		DistinctTemplates blocks = new DistinctTemplates();
 		Map<ResourceLocation, ItemStack> honeycombByType = new HashMap<>();
 		Map<ResourceLocation, ItemStack> blockByType = new HashMap<>();
 		Map<ResourceLocation, List<ItemStack>> honeycombVariants = new HashMap<>();
@@ -235,22 +237,22 @@ public final class MyriadBeeTypeCache {
 			resolvedTypes.add(type);
 			honeycombByType.put(type, variants.get(0));
 			honeycombVariants.put(type, variants);
-			List<ItemStack> mappedBlocks = new ArrayList<>();
+			DistinctTemplates mapped = new DistinctTemplates();
 			for (ItemStack comb : variants) {
-				addDistinct(honeycombs, comb);
-				ItemStack block = RandomHoneycombSelector.buildCombBlockTemplate(type, comb);
-				if (!block.isEmpty()) addDistinct(mappedBlocks, block);
+				honeycombs.add(comb);
+				mapped.add(RandomHoneycombSelector.buildCombBlockTemplate(type, comb));
 			}
+			List<ItemStack> mappedBlocks = mapped.snapshot();
 			if (!mappedBlocks.isEmpty()) {
 				blockTypes.add(type);
 				blockByType.put(type, mappedBlocks.get(0));
-				blockVariants.put(type, List.copyOf(mappedBlocks));
-				for (ItemStack block : mappedBlocks) addDistinct(blocks, block);
+				blockVariants.put(type, mappedBlocks);
+				mappedBlocks.forEach(blocks::add);
 			}
 		}
 		List<ResourceLocation> immutableTypes = List.copyOf(resolvedTypes);
 		beeTypeCacheSnapshot = new BeeTypeCacheSnapshot(immutableTypes,
-				honeycombs.toArray(ItemStack[]::new), blocks.toArray(ItemStack[]::new),
+				honeycombs.snapshot().toArray(ItemStack[]::new), blocks.snapshot().toArray(ItemStack[]::new),
 				Map.copyOf(honeycombByType), Map.copyOf(blockByType),
 				Map.copyOf(honeycombVariants), Map.copyOf(blockVariants), List.copyOf(blockTypes));
 		warmupComplete = BeeInfoHelper.isProduceIndexComplete();
@@ -268,31 +270,20 @@ public final class MyriadBeeTypeCache {
 	}
 
 	private static List<ItemStack> resolveHoneycombTemplates(ServerLevel level, ResourceLocation beeType) {
-		List<ItemStack> result = new ArrayList<>();
+		DistinctTemplates result = new DistinctTemplates();
 		for (ItemStack output : BeeInfoHelper.getAllBeeProduce(level, beeType)) {
 			if (isHoneycomb(output)) {
-				addDistinct(result, RandomHoneycombSelector.normalizeHoneycombTemplate(beeType, output));
+				result.add(RandomHoneycombSelector.normalizeHoneycombTemplate(beeType, output));
 			}
 		}
-		return List.copyOf(result);
-	}
-
-	private static void addDistinct(List<ItemStack> templates, ItemStack candidate) {
-		for (ItemStack template : templates) {
-			if (ItemStack.isSameItemSameTags(template, candidate)) return;
-		}
-		templates.add(candidate.copyWithCount(1));
+		return result.snapshot();
 	}
 
 	/** 原生蜜脾及数据包声明的通用蜜脾标签均可参与万象生产。 */
-	static boolean isHoneycomb(ItemStack stack) {
+	public static boolean isHoneycomb(ItemStack stack) {
 		return !stack.isEmpty() && (stack.getItem() instanceof net.minecraft.world.item.HoneycombItem
-				|| stack.is(HONEYCOMBS));
+				|| stack.is(ForgeBeeTags.HONEYCOMBS));
 	}
-
-	private static final net.minecraft.tags.TagKey<net.minecraft.world.item.Item> HONEYCOMBS =
-			net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.ITEM,
-					new ResourceLocation("c", "honeycombs"));
 
 	private static void logEmptyResult(CompiledBeeTypeFilter filter, long currentTick) {
 		if (filter.isEmptyWhitelist()) {

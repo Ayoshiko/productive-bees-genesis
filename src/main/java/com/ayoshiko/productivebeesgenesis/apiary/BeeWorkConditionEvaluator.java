@@ -10,11 +10,6 @@ import org.jetbrains.annotations.Nullable;
  */
 final class BeeWorkConditionEvaluator {
 
-	private static final String ATTACHMENTS_KEY = "neoforge:attachments";
-	private static final String ATTRIBUTES_HANDLER_KEY = "productivebees:attributes_handler";
-	private static final String BEHAVIOR_KEY = "bee_behavior";
-	private static final String WEATHER_TOLERANCE_KEY = "bee_weather_tolerance";
-
 	private BeeWorkConditionEvaluator() {
 	}
 
@@ -26,12 +21,8 @@ final class BeeWorkConditionEvaluator {
 	 */
 	static WorkTraits readTraits(@Nullable CompoundTag beeData) {
 		if (beeData == null) return WorkTraits.DEFAULT;
-		CompoundTag attachments = beeData.getCompound(ATTACHMENTS_KEY);
-		if (!attachments.contains(ATTRIBUTES_HANDLER_KEY)) return WorkTraits.DEFAULT;
-		CompoundTag attributes = attachments.getCompound(ATTRIBUTES_HANDLER_KEY);
-		return readTraits(
-				attributes.getString(BEHAVIOR_KEY),
-				attributes.getString(WEATHER_TOLERANCE_KEY));
+		return readTraits(BeeNbtHelper.geneName(beeData, "behavior"),
+				BeeNbtHelper.geneName(beeData, "weather_tolerance"));
 	}
 
 	/** 将 PB 序列化基因值转换为可缓存快照。 */

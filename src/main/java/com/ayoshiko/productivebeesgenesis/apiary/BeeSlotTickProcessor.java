@@ -1,22 +1,21 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerLifecycle;
 import com.ayoshiko.productivebeesgenesis.config.BalanceConfig;
 import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.resource.PbResourceCatalog;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
-import net.minecraft.server.level.ServerLevel;
 import com.ayoshiko.productivebeesgenesis.util.BeeConversionQueries;
-import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
+import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import com.ayoshiko.productivebeesgenesis.util.MultiFlowerBeeAdapter;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
-import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
@@ -80,9 +79,6 @@ class BeeSlotTickProcessor {
 	/** O(1) 激活状态计数器 — 封装每槽位 CAS 守卫与 workingCount 增量维护 */
 	private final ApiaryBeeActivationCounter activationCounter;
 
-	/** 蜜蜂槽位处理异常日志冷却器（tick 模式） */
-	private final LogThrottle slotErrorThrottle;
-
 	/** 配置缓存 — basic 配置值（每 100 tick 刷新一次） */
 	private final ApiaryConfigCache configCache;
 
@@ -138,6 +134,12 @@ class BeeSlotTickProcessor {
 
 	/** Reused eligibility snapshot for fair partial-batch energy allocation. */
 	private final boolean[] runnableBeeSlots;
+	private final boolean[] preparationFailed;
+	private final ApiaryFailureLog[] liveFailures;
+	private final ApiaryFailureLog[] paidFailures;
+	private final ApiaryFailureLog[] retainedFailures;
+	private ApiaryFailureLog localRecoveryFailure;
+	private ApiaryFailureLog flushFailure;
 	private final PbResourceCatalog.Spec[] resourceSpecs;
 	private final ApiaryResourceProduction.Prepared[] resourcePrepared;
 
@@ -158,20 +160,18 @@ class BeeSlotTickProcessor {
 	 * @param upgradeHandler    升级处理器
 	 * @param feederManager     喂食器管理器（花朵检查）
 	 * @param activationCounter 激活状态计数器（与 {@link ApiaryTickHandler} 共享同一实例）
-	 * @param slotErrorThrottle 异常日志冷却器（与 {@link ApiaryTickHandler} 共享同一实例）
 	 * @param conversionProcessor 转化处理器（饲养板 BlockItem 物品/方块转化）
 	 */
 	BeeSlotTickProcessor(TileEntityMekApiary tile, ApiarySlotManager slotManager,
 			BeeProduceProcessor produceProcessor, ApiaryUpgradeHandler upgradeHandler,
 			FeederSlotManager feederManager, ApiaryBeeActivationCounter activationCounter,
-			LogThrottle slotErrorThrottle, ApiaryConversionProcessor conversionProcessor) {
+			ApiaryConversionProcessor conversionProcessor) {
 		this.tile = tile;
 		this.slotManager = slotManager;
 		this.produceProcessor = produceProcessor;
 		this.upgradeHandler = upgradeHandler;
 		this.feederManager = feederManager;
 		this.activationCounter = activationCounter;
-		this.slotErrorThrottle = slotErrorThrottle;
 		this.configCache = ApiaryConfigCache.create();
 		this.conversionProcessor = conversionProcessor;
 		this.pendingProductions = produceProcessor.production.counts;
@@ -180,6 +180,10 @@ class BeeSlotTickProcessor {
 		this.cachedBeeWorkTraits = new BeeWorkConditionEvaluator.WorkTraits[slotManager.getBeeSlotCount()];
 		this.beeTypeKeyBySlot = new ResourceLocation[slotManager.getBeeSlotCount()];
 		this.runnableBeeSlots = new boolean[slotManager.getBeeSlotCount()];
+		this.preparationFailed = new boolean[slotManager.getBeeSlotCount()];
+		this.liveFailures = new ApiaryFailureLog[slotManager.getBeeSlotCount()];
+		this.paidFailures = new ApiaryFailureLog[slotManager.getBeeSlotCount()];
+		this.retainedFailures = new ApiaryFailureLog[ApiaryRetainedCycles.MAX_GROUPS];
 		this.resourceSpecs = new PbResourceCatalog.Spec[slotManager.getBeeSlotCount()];
 		this.resourcePrepared = new ApiaryResourceProduction.Prepared[slotManager.getBeeSlotCount()];
 		this.pendingProductionGroups = new PendingProductionGroup[slotManager.getBeeSlotCount()];
@@ -232,7 +236,10 @@ class BeeSlotTickProcessor {
 		// 必须在首次调用 upgradeHandler.getXxx() 之前执行，确保缓存守卫正确递增
 		upgradeHandler.tickRefresh();
 		Level level = slotManager.getLevel();
-		if (level instanceof ServerLevel serverLevel && ResourceRuntime.reloadBlocked(serverLevel.getServer())) {
+		if (level instanceof ServerLevel serverLevel && ResourceRuntime.reloadInProgress(serverLevel.getServer())) {
+			for (BeeSlot slot : slotManager.getBeeSlots()) {
+				if (!slot.isEmpty()) slot.setState(BeeState.WAITING_RELOAD);
+			}
 			activationCounter.deactivateAll();
 			return;
 		}
@@ -285,14 +292,23 @@ class BeeSlotTickProcessor {
 		boolean pendingFluidBlocked = !produceProcessor.flushPendingFluid();
         ApiaryProductionState production = produceProcessor.production;
         ApiaryBatchUpgradeSnapshot batchUpgrades = ApiaryBatchUpgradeSnapshot.capture(tile, upgradeHandler);
+		try {
+			if (production.recoverLocal(beeSlots, level.registryAccess())) {
+				ApiaryFailureLog.recovered(tile.getBlockPos(), localRecoveryFailure);
+				localRecoveryFailure = null;
+			}
+		} catch (RuntimeException | LinkageError error) {
+			localRecoveryFailure = ApiaryFailureLog.record(tile.getBlockPos(), localRecoveryFailure, production.request(), "local-recovery", -1, error);
+		}
         production.detachReplaced(beeSlots);
         BeeState sharedBlockingState = null;
-        if (production.suspended()) {
+		if (production.hasInvalidData()) {
             sharedBlockingState = BeeState.PRODUCTION_SUSPENDED;
-        } else if (OutputCustody.of(tile).blocked()) {
+		} else if (OutputCustody.of(tile).localOutputBlocked()) {
             sharedBlockingState = BeeState.OUTPUT_SUSPENDED;
         } else if (production.hasFrozen() && !produceProcessor.flushFrozen(batchUpgrades)) {
-            sharedBlockingState = BeeState.WAITING_FROZEN_OUTPUT;
+			sharedBlockingState = produceProcessor.frozenRoutingFailed()
+					? BeeState.OUTPUT_PREPARATION_FAILED : BeeState.WAITING_FROZEN_OUTPUT;
         } else if (tile.getOutputBuffer().hasInvalidData()) {
             sharedBlockingState = BeeState.OUTPUT_DATA_INVALID;
         } else if (tile.getOutputBuffer().productionBlocked()) {
@@ -315,6 +331,8 @@ class BeeSlotTickProcessor {
 		Arrays.fill(runnableBeeSlots, false);
 		Arrays.fill(resourceSpecs, null);
 		var resourceCatalog = level instanceof ServerLevel serverLevel ? ResourceRuntime.pbCatalog(serverLevel) : null;
+		boolean resourceReloadBlocked = level instanceof ServerLevel serverLevel
+				&& ResourceRuntime.reloadBlocked(serverLevel.getServer());
 		int runnableBeeCount = 0;
 		int slotStart = beeSlots.length == 0 ? 0 : Math.floorMod(beeSlotRotationIndex, beeSlots.length);
 		for (int slotOffset = 0; slotOffset < beeSlots.length; slotOffset++) {
@@ -326,6 +344,8 @@ class BeeSlotTickProcessor {
 				continue;
 			}
 
+			if (liveFailures[i] != null && liveFailures[i].source() != slot.getBeeData()) liveFailures[i] = null;
+			try {
 			ResourceLocation beeTypeKey = resolveBeeTypeKeyForSlot(slot, i);
 			beeTypeKeyBySlot[i] = beeTypeKey;
 			if (beeTypeKey == null) {
@@ -335,6 +355,11 @@ class BeeSlotTickProcessor {
 			}
 			if (BeeDesignerLifecycle.deleted(beeTypeKey)) {
 				slot.setState(BeeState.RETIRED_BEE);
+				activationCounter.onBeeDeactivated(i);
+				continue;
+			}
+			if (MyriadCreationsEventHandler.isMyriadCreationsDisabled(beeTypeKey)) {
+				slot.setState(BeeState.MYRIAD_DISABLED);
 				activationCounter.onBeeDeactivated(i);
 				continue;
 			}
@@ -355,18 +380,32 @@ class BeeSlotTickProcessor {
 			}
 			var resourceSpec = resourceCatalog == null ? null : resourceCatalog.get(beeTypeKey);
 			resourceSpecs[i] = resourceSpec;
-			resourcePrepared[i] = resourceSpec == null ? null : ApiaryResourceProduction.prepare(tile, resourceSpec, upgradeHandler, slot, i, beeTypeKey, resourcePrepared[i], batchUpgrades, flowerCacheVersion);
+			resourcePrepared[i] = resourceSpec == null || resourceReloadBlocked ? null
+					: ApiaryResourceProduction.prepare(tile, resourceSpec, upgradeHandler, slot, i, beeTypeKey, resourcePrepared[i], batchUpgrades, flowerCacheVersion);
 			boolean resourceBlocked = resourceSpec != null && resourcePrepared[i] == null;
 			BeeState blockingState = sharedBlockingState;
+			if (blockingState == null && production.slotSuspended(i)) {
+				blockingState = BeeState.PRODUCTION_SUSPENDED;
+			}
+			if (blockingState == null && preparationFailed[i] && pendingProductions[i] > 0) {
+				blockingState = BeeState.PREPARATION_FAILED;
+			}
 			if (blockingState == null && !production.canAdvance(i, slot)) {
 				blockingState = BeeState.WAITING_PREVIOUS_BEE;
 			}
 			if (blockingState == null && resourceBlocked) {
-				blockingState = BeeState.WAITING_RESOURCE;
+				if (resourceReloadBlocked) {
+					blockingState = BeeState.WAITING_RESOURCE_RELOAD;
+				} else if (!resourceSpec.validForMechanical()) {
+					blockingState = BeeState.WAITING_RESOURCE_RECIPE;
+				} else {
+					blockingState = slot.getState();
+				}
 			}
 			if (blockingState == null && resourceSpec == null) {
 				if (pendingFluidBlocked) {
-					blockingState = BeeState.WAITING_FLUID;
+					blockingState = produceProcessor.frozenRoutingFailed()
+							? BeeState.OUTPUT_PREPARATION_FAILED : BeeState.WAITING_FLUID;
 				} else if (outputFull) {
 					blockingState = BeeState.WAITING_OUTPUT;
 				}
@@ -378,6 +417,15 @@ class BeeSlotTickProcessor {
 			}
 			runnableBeeSlots[i] = true;
 			runnableBeeCount++;
+			if (liveFailures[i] != null && liveFailures[i].phase().equals("preparation")) {
+				ApiaryFailureLog.recovered(tile.getBlockPos(), liveFailures[i]);
+				liveFailures[i] = null;
+			}
+			} catch (RuntimeException | LinkageError error) {
+				liveFailures[i] = ApiaryFailureLog.record(tile.getBlockPos(), liveFailures[i], slot.getBeeData(), "preparation", i, error);
+				slot.setState(BeeState.PREPARATION_FAILED);
+				activationCounter.onBeeDeactivated(i);
+			}
 		}
 
 		ApiaryEnergyMath.BeeTickAllocation energyAllocation = ApiaryEnergyMath.allocateBeeTicks(
@@ -416,6 +464,8 @@ class BeeSlotTickProcessor {
 				continue;
 			}
 
+			try {
+			production.prepareBeeSnapshot(i, slot);
 			// 推进计时 — 委托 ApiaryProgressAdvancer（纯代码移动：计算完成周期、更新进度、累积待产出次数）
 			pendingEnergyCost = SaturatingMath.saturatingAdd(pendingEnergyCost,
 					ApiaryProgressAdvancer.advance(slot, i, allocatedTicks, currentTick,
@@ -425,20 +475,26 @@ class BeeSlotTickProcessor {
 			// 设置工作状态 — CAS 守卫仅在工作状态转换 0→1 时递增计数器
 			slot.setState(BeeState.WORKING);
 			activationCounter.onBeeActivated(i);
+			ApiaryFailureLog.recovered(tile.getBlockPos(), liveFailures[i]);
+			liveFailures[i] = null;
+			} catch (RuntimeException | LinkageError error) {
+				liveFailures[i] = ApiaryFailureLog.record(tile.getBlockPos(), liveFailures[i], slot.getBeeData(), "progress", i, error);
+				slot.setState(BeeState.PREPARATION_FAILED);
+				preparationFailed[i] = true;
+				activationCounter.onBeeDeactivated(i);
+			}
 		}
 
 		// 批量刷新累积产出（Task 16.1 + 16.2 核心优化）
 		if (shouldFlush && accumulatedProgress.get() > 0 && !productionBlocked) {
 			try {
 				flushPendingProductions(beeSlots, level);
+				if (production.total() == 0 && !production.hasFrozen()) {
+					ApiaryFailureLog.recovered(tile.getBlockPos(), flushFailure);
+					flushFailure = null;
+				}
 			} catch (Exception e) {
-				// 节流记录错误日志，避免高频异常刷屏（复用 slotErrorThrottle，与外层异常处理一致）
-				final Exception cause = e;
-				// 统一使用 ms 时间源，避免 tick/ms 双模式混用导致节流失效（Task 15）
-				slotErrorThrottle.tryLogMs(System.currentTimeMillis(), suppressed -> {
-					ProductiveBeesGenesis.LOGGER.error("批量刷新累积产出时异常"
-							+ (suppressed > 0 ? " (抑制 " + suppressed + " 次)" : ""), cause);
-				});
+				flushFailure = ApiaryFailureLog.record(tile.getBlockPos(), flushFailure, production, "batch-flush", -1, e);
 			} finally {
 				// 即使异常，flushPendingProductions 可能已部分写入输出槽，仍需标记直连弹出
 				tile.markDirectEjectDirty();
@@ -486,20 +542,32 @@ class BeeSlotTickProcessor {
 		// Task 5：复用主循环预算的 beeTypeKeyBySlot[i]，避免重复调用 resolveBeeTypeKeyForSlot
 		resetPendingProductionGroups();
 		for (int i = 0; i < beeSlots.length && i < pendingProductions.length; i++) {
-			if (pendingProductions[i] <= 0) continue;
+			if (paidFailures[i] != null && paidFailures[i].source() != produceProcessor.production.bees[i].getBeeData()) paidFailures[i] = null;
+			if (pendingProductions[i] <= 0 || produceProcessor.production.groupSuspended(i, false)) continue;
 			BeeSlot slot = produceProcessor.production.bees[i];
 			if (slot.isEmpty()) {
 				continue;
 			}
-			ResourceLocation beeTypeKey = BeeNbtHelper.resolveBeeTypeKey(slot.getBeeData());
+			try {
+			ResourceLocation beeTypeKey = slot.getBeeTypeKey();
 			if (beeTypeKey == null) {
 				continue;
 			}
-			findPendingProductionGroup(beeTypeKey).slotIndices.add(i);
+			findPendingProductionGroup(beeTypeKey, produceProcessor.production.conversionCompleted(i, false),
+					produceProcessor.production.myriadCompleted(i, false)).slotIndices.add(i);
+			if (paidFailures[i] != null && paidFailures[i].phase().equals("paid-snapshot")) {
+				ApiaryFailureLog.recovered(tile.getBlockPos(), paidFailures[i]);
+				paidFailures[i] = null;
+			}
+			} catch (RuntimeException | LinkageError error) {
+				paidFailures[i] = ApiaryFailureLog.record(tile.getBlockPos(), paidFailures[i], slot.getBeeData(), "paid-snapshot", i, error);
+				beeSlots[i].setState(BeeState.PREPARATION_FAILED);
+				activationCounter.onBeeDeactivated(i);
+			}
 		}
 
 		// 输出空间检查 — 刷新前再次检查，避免产物丢失
-		if (slotManager.isOutputFull() || tile.getOutputBuffer().productionBlocked() || produceProcessor.production.suspended()) {
+		if (slotManager.isOutputFull() || tile.getOutputBuffer().productionBlocked() || produceProcessor.production.hasInvalidData()) {
 			// 输出已满，保留 pendingProductions 待下次刷新（不丢失累积产出）
 			return;
 		}
@@ -512,8 +580,8 @@ class BeeSlotTickProcessor {
 
 		ApiaryProductionState production = produceProcessor.production;
         for (int groupIndex = 0; groupIndex < activePendingProductionGroupCount; groupIndex++) {
-            if (production.suspended() || production.hasFrozen() || tile.getOutputBuffer().productionBlocked()
-                    || com.ayoshiko.productivebeesgenesis.logistics.OutputCustody.of(tile).blocked()) break;
+			if (production.active() || production.hasFrozen() || production.hasInvalidData() || tile.getOutputBuffer().productionBlocked()
+					|| OutputCustody.of(tile).localOutputBlocked()) break;
             PendingProductionGroup group = pendingProductionGroups[groupIndex];
             settleProductionGroup(group.typeKey, group.slotIndices, production.bees, pendingProductions,
                     false, level, upgrades);
@@ -525,16 +593,29 @@ class BeeSlotTickProcessor {
             for (int offset = 0; offset < retained.counts.length && attempted < RETAINED_GROUPS_PER_FLUSH; offset++) {
                 int index = (start + offset) % retained.counts.length;
                 retainedRotationIndex = (index + 1) % retained.counts.length;
-                if (retained.counts[index] <= 0) {
+				if (retainedFailures[index] != null && (retained.bees[index] == null
+						|| retainedFailures[index].source() != retained.bees[index].getBeeData())) retainedFailures[index] = null;
+				if (retained.counts[index] <= 0 || production.groupSuspended(index, true)) {
                     continue;
                 }
-                if (production.suspended() || production.hasFrozen() || tile.getOutputBuffer().productionBlocked()
-                        || com.ayoshiko.productivebeesgenesis.logistics.OutputCustody.of(tile).blocked()) {
+				if (production.active() || production.hasInvalidData() || production.hasFrozen() || tile.getOutputBuffer().productionBlocked()
+						|| OutputCustody.of(tile).localOutputBlocked()) {
                     break;
                 }
                 attempted++;
-                ResourceLocation type = BeeNbtHelper.resolveBeeTypeKey(retained.bees[index].getBeeData());
-                if (type == null) {
+				ResourceLocation type;
+				try {
+					type = retained.bees[index].getBeeTypeKey();
+					if (type == null) {
+						continue;
+					}
+					if (retainedFailures[index] != null && retainedFailures[index].phase().equals("retained-snapshot")) {
+						ApiaryFailureLog.recovered(tile.getBlockPos(), retainedFailures[index]);
+						retainedFailures[index] = null;
+					}
+				} catch (RuntimeException | LinkageError error) {
+					retainedFailures[index] = ApiaryFailureLog.record(tile.getBlockPos(), retainedFailures[index], retained.bees[index].getBeeData(),
+							"retained-snapshot", index, error);
                     continue;
                 }
                 retainedGroupIndices.reset(retained.counts.length);
@@ -549,6 +630,13 @@ class BeeSlotTickProcessor {
 
     private void settleProductionGroup(ResourceLocation type, OrderedSlotIndex indices, BeeSlot[] paidBees,
             int[] paidCounts, boolean retained, Level level, ApiaryBatchUpgradeSnapshot upgrades) {
+		ApiaryProductionState production = produceProcessor.production;
+		boolean started = false;
+		try {
+		// 尚未生成的已付周期仍属于原蜜蜂；禁用期间保留，重新启用后结清。
+		if (MyriadCreationsEventHandler.isMyriadCreationsDisabled(type)) {
+			return;
+		}
         boolean feederDependentProduce = MultiFlowerBeeAdapter.isMultiFlowerBee(type);
         // 固定配方的周期已经付费完成，不再检查当前花源；动态产物仍需真实花源才能结清。
         if ((feederDependentProduce || PBConstants.WANNA_TYPE.equals(type)) && !feederManager.hasValidFlower(type)) {
@@ -563,18 +651,44 @@ class BeeSlotTickProcessor {
         if (tile.isFeederConversionEnabled() && tile.getOutputBuffer().freeGroups() < indices.size()) {
             return;
         }
-        ApiaryProductionState production = produceProcessor.production;
+		started = true;
         production.begin(indices, retained);
-        try {
-            conversionProcessor.processGroupConversions(type, level, paidBees, indices, paidCounts);
-            production.converted();
+			if (!production.conversionCompleted(indices.get(0), retained)) {
+				conversionProcessor.processGroupConversions(type, level, paidBees, indices, paidCounts);
+				production.converted();
+			}
             produceProcessor.processBatchProduce(paidBees, paidCounts, indices, type, produceList,
                     slotManager, feederManager, tile.getBlockPos(), level, tile.getOutputBuffer(),
                     upgrades, feederDependentProduce);
+			ApiaryFailureLog[] failures = retained ? retainedFailures : paidFailures;
+			for (int n = 0; n < indices.size(); n++) {
+				int index = indices.get(n);
+				if (!retained) preparationFailed[index] = false;
+				ApiaryFailureLog.recovered(tile.getBlockPos(), failures[index]);
+				failures[index] = null;
+			}
         } catch (RuntimeException | LinkageError error) {
-            production.fail(error);
-            ProductiveBeesGenesis.LOGGER.error("Paid production suspended at {}, group={}, retained={}",
-                    tile.getBlockPos(), type, retained, error);
+			boolean retryableConversion = started && "conversion".equals(production.phase())
+					&& !conversionProcessor.groupConversionStarted();
+			boolean retryable = !started || retryableConversion
+					|| "generation".equals(production.phase()) || !production.active();
+			ApiaryFailureLog[] failures = retained ? retainedFailures : paidFailures;
+			for (int n = 0; n < indices.size(); n++) {
+				int index = indices.get(n);
+				failures[index] = ApiaryFailureLog.record(tile.getBlockPos(), failures[index], paidBees[index].getBeeData(),
+						retained ? "retained-group" : "paid-group", index, error);
+			}
+			if (retryableConversion) production.retryConversionPreparation();
+			else if (started && production.active()) production.fail(failures[indices.get(0)].cause());
+			BeeSlot[] live = slotManager.getBeeSlots();
+			for (int n = 0; n < indices.size(); n++) {
+				int index = indices.get(n);
+				if (!retained) {
+					preparationFailed[index] = retryable;
+					live[index].setState(retryable ? BeeState.PREPARATION_FAILED : BeeState.PRODUCTION_SUSPENDED);
+					activationCounter.onBeeDeactivated(index);
+				}
+			}
         }
     }
 
@@ -583,30 +697,34 @@ class BeeSlotTickProcessor {
 		activePendingProductionGroupCount = 0;
 	}
 
-	private PendingProductionGroup findPendingProductionGroup(ResourceLocation typeKey) {
-		int hash = typeKey.hashCode();
+	private PendingProductionGroup findPendingProductionGroup(ResourceLocation typeKey, boolean converted, boolean myriadCompleted) {
+		int hash = 31 * (31 * typeKey.hashCode() + Boolean.hashCode(converted)) + Boolean.hashCode(myriadCompleted);
 		int tableMask = pendingProductionGroupTable.length - 1;
 		int bucket = (hash ^ (hash >>> 16)) & tableMask;
 		while (true) {
 			int encodedGroup = pendingProductionGroupTable[bucket];
 			if (encodedGroup == 0) {
 				PendingProductionGroup group = pendingProductionGroups[activePendingProductionGroupCount];
-				group.reset(typeKey, pendingProductions.length);
+				group.reset(typeKey, converted, myriadCompleted, pendingProductions.length);
 				pendingProductionGroupTable[bucket] = ++activePendingProductionGroupCount;
 				return group;
 			}
 			PendingProductionGroup group = pendingProductionGroups[encodedGroup - 1];
-			if (group.typeKey.equals(typeKey)) return group;
+			if (group.typeKey.equals(typeKey) && group.converted == converted && group.myriadCompleted == myriadCompleted) return group;
 			bucket = (bucket + 1) & tableMask;
 		}
 	}
 
 	private static final class PendingProductionGroup {
 		private ResourceLocation typeKey;
+		private boolean converted;
+		private boolean myriadCompleted;
 		private final OrderedSlotIndex slotIndices = new OrderedSlotIndex();
 
-		void reset(ResourceLocation typeKey, int slotCount) {
+		void reset(ResourceLocation typeKey, boolean converted, boolean myriadCompleted, int slotCount) {
 			this.typeKey = typeKey;
+			this.converted = converted;
+			this.myriadCompleted = myriadCompleted;
 			slotIndices.reset(slotCount);
 		}
 	}
@@ -632,10 +750,10 @@ class BeeSlotTickProcessor {
 	 */
 	private ResourceLocation resolveBeeTypeKeyForSlot(BeeSlot slot, int index) {
 		CompoundTag beeData = slot.getBeeData();
-		if (beeData == lastCheckedBeeData[index] && cachedBeeTypeKeys[index] != null) {
-			return cachedBeeTypeKeys[index];
+		ResourceLocation key = slot.getBeeTypeKey();
+		if (beeData == lastCheckedBeeData[index] && key != null && key.equals(cachedBeeTypeKeys[index])) {
+			return key;
 		}
-		ResourceLocation key = BeeNbtHelper.resolveBeeTypeKey(beeData);
 		lastCheckedBeeData[index] = beeData;
 		cachedBeeTypeKeys[index] = key;
 		cachedBeeWorkTraits[index] = null;
@@ -660,6 +778,8 @@ class BeeSlotTickProcessor {
 	private void clearBeeDataCache(int index) {
 		produceProcessor.production.releaseEmptyBee(index);
 		resourcePrepared[index] = null;
+		preparationFailed[index] = false;
+		liveFailures[index] = null;
 		lastCheckedBeeData[index] = null;
 		cachedBeeTypeKeys[index] = null;
 		cachedBeeWorkTraits[index] = null;

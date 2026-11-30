@@ -1,11 +1,12 @@
 package com.ayoshiko.productivebeesgenesis.resource.emc;
 
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
+import net.minecraft.server.MinecraftServer;
+import net.minecraftforge.fml.ModList;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.UUID;
-import net.minecraft.server.MinecraftServer;
-import net.minecraftforge.fml.ModList;
 
 /** FTB 只负责当前团队关系；不保存团队快照，退队和 API 不可用时拒绝收款。 */
 final class FtbTeamEmcRecipients {
@@ -46,7 +47,7 @@ final class FtbTeamEmcRecipients {
                     && Boolean.TRUE.equals(Api.SAME_TEAM.invoke(manager, owner, recipient));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
             Throwable cause = failure instanceof InvocationTargetException invoked ? invoked.getCause() : failure;
-            LogThrottle.warnWithCooldown("emc_ftb_team", 10000, "FTB EMC recipient query failed; retaining machine balance", cause);
+            LogThrottle.warn("emc_ftb_team", "FTB EMC recipient query failed; retaining machine balance", cause);
             return false;
         }
     }

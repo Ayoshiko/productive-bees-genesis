@@ -6,10 +6,7 @@ import cy.jdkdigital.productivebees.init.ModFluids;
 import cy.jdkdigital.productivebees.init.ModItems;
 import cy.jdkdigital.productivebees.init.ModRecipeTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.tags.TagKey;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.level.Level;
@@ -31,9 +28,6 @@ import java.util.Map;
  * result after tags have selected the item or fluid that will actually be produced.
  */
 public final class BeeProductModResolver {
-
-	private static final TagKey<Item> WAXES_TAG = TagKey.create(
-			Registries.ITEM, new ResourceLocation("c", "waxes"));
 
 	/**
 	 * 产物归属缓存上限
@@ -124,7 +118,7 @@ public final class BeeProductModResolver {
 	private static List<String> resolveItemNamespaces(CentrifugeRecipe recipe) {
 		List<String> namespaces = new ArrayList<>();
 		for (ItemStack stack : recipe.getRecipeOutputs().keySet()) {
-			if (stack.isEmpty() || stack.is(WAXES_TAG)) {
+			if (stack.isEmpty() || stack.is(ForgeBeeTags.WAXES)) {
 				continue;
 			}
 			ResourceLocation itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());

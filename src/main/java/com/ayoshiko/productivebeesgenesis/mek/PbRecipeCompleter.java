@@ -1,26 +1,45 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicEnergyContainerAccessor;
+import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
+import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor.LocalBatch.Completion;
+import com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits;
+import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
 
 import com.ayoshiko.productivebeesgenesis.util.UselessByproductUpgradeHelper;
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.EssenceConversionUpgradeHelper;
 import com.ayoshiko.productivebeesgenesis.util.RawOreSmeltingUpgradeHelper;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
 import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
+import mekanism.api.Action;
+import mekanism.api.AutomationType;
+import mekanism.common.inventory.slot.BasicInventorySlot;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.fluids.FluidStack;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.IdentityHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectLinkedOpenHashMap;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
+import java.util.function.IntConsumer;
 
 /**
 	 * PB配方输出聚合器 — 封装配方输出的批量聚合逻辑
@@ -61,19 +80,41 @@ public class PbRecipeCompleter {
 	private static final ConcurrentHashMap<CentrifugeRecipe, Map<ItemStack,
 		ChancedOutput>> recipeOutputsCache = new ConcurrentHashMap<>();
 
+	/** 工厂准备阶段共享产出配置；库存容量和外部接收仍由正式入口实时核验。 */
+	record OutputSettings(Level level, HolderLookup.Provider provider, int productivity, float stability,
+			int upgrades, long revision, long configRevision) {
+		static OutputSettings capture(PbRecipeContext context) {
+			Level level = context.level();
+			HolderLookup.Provider provider = level == null ? null : level.registryAccess();
+			int productivity = Math.max(1, context.productivityModifier());
+			float stability = context.stabilityBonus();
+			int upgrades = (context.suppressesUselessByproducts() ? 1 : 0)
+					| (context.productivebeesgenesis$hasEssenceConversionUpgrade() ? 2 : 0)
+					| (context.productivebeesgenesis$hasRawOreSmeltingUpgrade() ? 4 : 0);
+			return new OutputSettings(level, provider, productivity, stability, upgrades,
+					ProductiveBeesGenesis.RECIPE_VERSION.get(), MekCentrifugeFactoryHelper.runtimeConfigRevision());
+		}
+	}
+
 	/** PB配方处理上下文 */
 	private final PbRecipeContext context;
+	private final int lane;
 
 	/** flush 执行器 — 持有 simStacks 等执行相关实例字段,与 completer 生命周期一致 */
-	private final PbRecipeFlusher flusher = new PbRecipeFlusher();
+	private final PbRecipeFlusher flusher;
+	private final PendingTemplates pendingTemplates;
+	private PbFactoryOutputBatch factoryOutputBatch;
+	private MyriadFluidOutputHandler myriadFluidOutput;
 
 	/**
 	 * 本 tick 尚未插入的 PB 配方输出(按 ItemStack key 累加数量)
 	 * <br/>
-	 * 使用 {@link IdentityHashMap}:key 实例稳定,引用相等即可,
-	 * 避免 merge/get 调用 {@link ItemStack#hashCode()}(遍历数据组件,开销高)。
+	 * 按引用识别模板并保留插入顺序；转换上界与实际产物必须以同一顺序认领空槽，
+	 * 否则较小产物抢槽会使已通过上界检查的批次被误拒收。
 	 */
-	private final Map<ItemStack, Integer> pendingOutputs = new IdentityHashMap<>(4);
+	private Map<ItemStack, Long> pendingOutputs = new Reference2ObjectLinkedOpenHashMap<>(4);
+	/** 普通与万象的未付生成结果独占此缓冲，成功提交后与正式 map 交换。 */
+	private PbRecipeCompleter completedBatch;
 
 	/** 当前聚合输出对应的 PB 配方(用于 flush 时按原顺序插入) */
 	@Nullable
@@ -94,19 +135,65 @@ public class PbRecipeCompleter {
 	private int pendingInputShrink;
 
 	/** 本 tick 已聚合的物品总数量,用于触发提前 flush */
-	private int pendingItemCount;
+	private long pendingItemCount;
+	private ItemStack pendingInputTemplate = ItemStack.EMPTY;
+	private java.util.UUID paymentRequest;
+	private boolean paymentPending;
+	private boolean paymentKnown;
+	private long paymentEnergy;
+	private int paymentProgress;
 	/** 已完成转换的组合批次重试时只排空，不再随升级或配方重载转换。 */
 	private boolean preparedOutput;
 	private boolean outputUpgradesPrepared;
 	private int outputUpgradeMask;
 	private long outputUpgradeRevision;
-	private boolean preparationOverflow;
 	private CompoundTag invalidPending;
-	/** 每进程一个只读容量探针，复用其放置数组；绝不承接已付产物。 */
-	private PbRecipeCompleter capacityProbe;
+	private PendingFailure retainedPendingFailure;
+	/** 只缓存准备结果；每次准入仍复核当前槽位和外部路由状态。 */
+	private PbOutputCapacityCache capacityCache;
+	private NotificationFailure[] notificationFailures;
+
+	private enum NotificationKind {
+		PAYMENT("centrifuge_payment_notification"),
+		INPUT("centrifuge_input_notification"),
+		SAVE("centrifuge_save_notification");
+
+		final String logKey;
+
+		NotificationKind(String logKey) {
+			this.logKey = logKey;
+		}
+	}
+
+	private static final class NotificationFailure {
+		final String phase;
+		final Throwable cause;
+		final BlockPos position;
+		final java.util.UUID request;
+		long repeats;
+		long lastSummaryNanos = System.nanoTime();
+
+		NotificationFailure(String phase, Throwable cause, BlockPos position, java.util.UUID request) {
+			this.phase = phase;
+			this.cause = cause;
+			this.position = position;
+			this.request = request;
+		}
+	}
 
 	public PbRecipeCompleter(PbRecipeContext context) {
+		this(context, -1);
+	}
+
+	public PbRecipeCompleter(PbRecipeContext context, int lane) {
+		this(context, new PbRecipeFlusher(), new PendingTemplates(), lane);
+	}
+
+	private PbRecipeCompleter(PbRecipeContext context, PbRecipeFlusher flusher, PendingTemplates pendingTemplates, int lane) {
 		this.context = context;
+		this.lane = lane;
+		this.flusher = flusher;
+		this.pendingTemplates = pendingTemplates;
 	}
 
 	/**
@@ -120,19 +207,21 @@ public class PbRecipeCompleter {
 	 * @param productivityModifier 生产力倍率
 	 */
 	public void accumulatePbRecipeOutputs(CentrifugeRecipe recipe, int processIndex, int productivityModifier) {
-		accumulateSingle(recipe, productivityModifier, ThreadLocalRandom.current());
+		beforePendingMutation();
+		accumulateSingle(recipe, productivityModifier, ThreadLocalRandom.current(), null);
 	}
 
-	private void accumulateSingle(CentrifugeRecipe recipe, int productivityModifier, java.util.random.RandomGenerator random) {
+	private void accumulateSingle(CentrifugeRecipe recipe, int productivityModifier,
+			java.util.random.RandomGenerator random, OutputSettings settings) {
 		int modifier = Math.max(1, productivityModifier);
 		// stability bonus 循环外获取一次（EnumMap O(1) 查询，不在循环内重复）
-		float stabilityBonus = context.stabilityBonus();
+		float stabilityBonus = settings == null ? context.stabilityBonus() : settings.stability();
 
 		// v2.0.9 修复产物锁定 bug：配方变更时同步重置 pendingRecipe 和 pendingRecipeOutputs
 		// 原代码每次都赋值 pendingRecipe（无脑赋值），仅当 pendingRecipeOutputs == null 时加载
 		// 新代码仅当配方变更时更新，避免残留旧配方的 outputs
 		selectRecipe(recipe);
-		boolean discardWax = context.suppressesUselessByproducts();
+		boolean discardWax = settings == null ? context.suppressesUselessByproducts() : (settings.upgrades() & 1) != 0;
 
 		for (Map.Entry<ItemStack, ChancedOutput> entry : pendingRecipeOutputs.entrySet()) {
 			if (discardWax && UselessByproductUpgradeHelper.isWax(entry.getKey())) continue;
@@ -147,27 +236,23 @@ public class PbRecipeCompleter {
 			int min = Math.max(0, chanced.min());
 			int max = Math.max(min, chanced.max());
 			int count = SampleUniformSum.sampleSingle(random, min, max);
-			// long 域计算防止溢出为负,溢出截断到 Integer.MAX_VALUE
-			long totalCount = SaturatingMath.saturatingMultiply(count, modifier);
+			long totalCount = Math.multiplyExact((long) count, modifier);
 			if (totalCount <= 0) {
 				continue;
 			}
-			count = (int) Math.min(totalCount, Integer.MAX_VALUE);
-			addPendingOutput(entry.getKey(), count);
-			pendingItemCount = SaturatingMath.saturatingToInt(
-				SaturatingMath.saturatingAdd(pendingItemCount, count));
+			addPendingOutput(entry.getKey(), totalCount);
+			pendingItemCount = Math.addExact(pendingItemCount, totalCount);
 		}
 
 		FluidStack fluidOutput = pendingFluidTemplate;
 		if (fluidOutput != null && !fluidOutput.isEmpty()
 				&& !(discardWax && UselessByproductUpgradeHelper.isHoney(fluidOutput))) {
-			pendingFluidAmount = SaturatingMath.saturatingAdd(pendingFluidAmount,
-				SaturatingMath.saturatingMultiply(fluidOutput.getAmount(), modifier));
+			pendingFluidAmount = Math.addExact(pendingFluidAmount,
+				Math.multiplyExact((long) fluidOutput.getAmount(), modifier));
 		}
 
 		// 修复:每次操作只消耗1个输入,productivityModifier 只影响输出数量不影响输入消耗
-		pendingInputShrink = SaturatingMath.saturatingToInt(
-			SaturatingMath.saturatingAdd(pendingInputShrink, 1));
+		pendingInputShrink = Math.addExact(pendingInputShrink, 1);
 	}
 
 	/**
@@ -191,24 +276,25 @@ public class PbRecipeCompleter {
 	 */
 	public void accumulatePbRecipeOutputsBatch(CentrifugeRecipe recipe, int processIndex,
 			int productivityModifier, int batchCount) {
-		accumulateBatch(recipe, productivityModifier, batchCount, ThreadLocalRandom.current());
+		beforePendingMutation();
+		accumulateBatch(recipe, productivityModifier, batchCount, ThreadLocalRandom.current(), null);
 	}
 
 	private void accumulateBatch(CentrifugeRecipe recipe, int productivityModifier, int batchCount,
-			java.util.random.RandomGenerator random) {
+			java.util.random.RandomGenerator random, OutputSettings settings) {
 		if (batchCount <= 0) return;
 		if (batchCount == 1) {
 			// N=1 走原版路径,保持完全等价
-			accumulateSingle(recipe, productivityModifier, random);
+			accumulateSingle(recipe, productivityModifier, random, settings);
 			return;
 		}
 		int modifier = Math.max(1, productivityModifier);
 		// stability bonus 循环外获取一次（EnumMap O(1) 查询，不在循环内重复）
-		float stabilityBonus = context.stabilityBonus();
+		float stabilityBonus = settings == null ? context.stabilityBonus() : settings.stability();
 
 		// v2.0.9 修复产物锁定 bug：配方变更时同步重置（与 accumulatePbRecipeOutputs 保持一致）
 		selectRecipe(recipe);
-		boolean discardWax = context.suppressesUselessByproducts();
+		boolean discardWax = settings == null ? context.suppressesUselessByproducts() : (settings.upgrades() & 1) != 0;
 
 		for (Map.Entry<ItemStack, ChancedOutput> entry : pendingRecipeOutputs.entrySet()) {
 			if (discardWax && UselessByproductUpgradeHelper.isWax(entry.getKey())) continue;
@@ -239,57 +325,110 @@ public class PbRecipeCompleter {
 			if (totalCount <= 0) {
 				continue;
 			}
-			int countInt = (int) Math.min(totalCount, Integer.MAX_VALUE);
-			addPendingOutput(entry.getKey(), countInt);
-			pendingItemCount = SaturatingMath.saturatingToInt(
-				SaturatingMath.saturatingAdd(pendingItemCount, countInt));
+			addPendingOutput(entry.getKey(), totalCount);
+			pendingItemCount = Math.addExact(pendingItemCount, totalCount);
 		}
 
 		FluidStack fluidOutput = pendingFluidTemplate;
 		if (fluidOutput != null && !fluidOutput.isEmpty()
 				&& !(discardWax && UselessByproductUpgradeHelper.isHoney(fluidOutput))) {
-			pendingFluidAmount = SaturatingMath.saturatingAdd(pendingFluidAmount,
-				SaturatingMath.saturatingMultiply(fluidOutput.getAmount(), modifier, batchCount));
+			pendingFluidAmount = Math.addExact(pendingFluidAmount,
+				Math.multiplyExact((long) fluidOutput.getAmount() * modifier, batchCount));
 		}
-		pendingInputShrink = SaturatingMath.saturatingToInt(
-			SaturatingMath.saturatingAdd(pendingInputShrink, batchCount));
+		pendingInputShrink = Math.addExact(pendingInputShrink, batchCount);
 	}
 
 	/** 在原聚合器中准备独占结果；不修改本实例、库存、进度或费用。 */
 	PbRecipeCompleter prepare(CentrifugeRecipe recipe, int inputs, long seed, boolean maximum) {
-		var batch = new PbRecipeCompleter(context);
+		var batch = new PbRecipeCompleter(context, flusher, pendingTemplates, lane);
 		prepareInto(batch, recipe, inputs, seed, maximum);
 		return batch;
 	}
 
+	/** 只有完整生成和升级后的结果才能进入正式车道；失败残留只存在临时缓冲。 */
+	PbRecipeCompleter prepareCompleted(CentrifugeRecipe recipe, int inputs, long seed) {
+		PbRecipeCompleter batch = completedBatch();
+		prepareInto(batch, recipe, inputs, seed, false);
+		return batch;
+	}
+
+	/** 模板按原选型顺序抽取，输出按分配顺序直接进入独占批次，只复制一次共享模板。 */
+	PbRecipeCompleter prepareMyriadCompleted(List<ResourceLocation> selected, Map<ResourceLocation, Long> allocation,
+			Map<ResourceLocation, List<ItemStack>> variants, RandomSource random, FluidStack fluid, long amount,
+			OutputSettings settings) {
+		PbRecipeCompleter batch = completedBatch();
+		batch.clearPendingOutputs();
+		batch.resetPendingRecipe();
+		ItemStack[] templates = new ItemStack[selected.size()];
+		for (int index = 0; index < selected.size(); index++) {
+			List<ItemStack> choices = variants.get(selected.get(index));
+			if (choices == null || choices.isEmpty()) continue;
+			templates[index] = choices.get(choices.size() == 1 ? 0 : random.nextInt(choices.size()));
+		}
+		for (var entry : allocation.entrySet()) {
+			ItemStack template = templates[selected.indexOf(entry.getKey())];
+			if (template == null || template.isEmpty()) return null;
+			batch.addPendingOutput(template.copyWithCount(1), entry.getValue());
+			batch.pendingItemCount = Math.addExact(batch.pendingItemCount, entry.getValue());
+		}
+		batch.pendingFluidTemplate = fluid.isEmpty() ? null : ForgeFluidStacks.copyWithAmount(fluid, 1);
+		batch.pendingFluidAmount = amount;
+		batch.prepareOutputUpgrades(false, settings.upgrades(), settings.revision(), settings.level());
+		batch.preparedOutput = true;
+		return batch;
+	}
+
+	void bindMyriadFluidOutput(MyriadFluidOutputHandler handler) {
+		myriadFluidOutput = handler;
+	}
+
+	OutputSettings outputSettings() {
+		OutputSettings settings = factoryOutputBatch == null ? null : factoryOutputBatch.outputSettings();
+		return settings == null ? OutputSettings.capture(context) : settings;
+	}
+
+	private PbRecipeCompleter completedBatch() {
+		if (completedBatch == null) {
+			completedBatch = new PbRecipeCompleter(context, flusher, pendingTemplates, lane);
+		}
+		return completedBatch;
+	}
+
+	int maximumRepresentableInputs(CentrifugeRecipe recipe) {
+		if (capacityCache == null) capacityCache = new PbOutputCapacityCache(this);
+		return capacityCache.maximumRepresentableInputs(recipe);
+	}
+
 	boolean fitsMaximum(CentrifugeRecipe recipe, int lane, int inputs) {
-		if (capacityProbe == null) capacityProbe = new PbRecipeCompleter(context);
-		prepareInto(capacityProbe, recipe, inputs, 0, true);
-		return capacityProbe.fitsPrepared(lane, inputs);
+		if (capacityCache == null) capacityCache = new PbOutputCapacityCache(this);
+		return capacityCache.fits(recipe, lane, inputs);
 	}
 
 	private void prepareInto(PbRecipeCompleter batch, CentrifugeRecipe recipe, int inputs, long seed, boolean maximum) {
 		batch.clearPendingOutputs();
-		batch.preparationOverflow = false;
+		OutputSettings settings = outputSettings();
 		if (maximum) {
 			batch.selectRecipe(recipe);
-			int modifier = Math.max(1, context.productivityModifier());
+			int modifier = settings.productivity();
+			float stability = settings.stability();
+			boolean suppressByproducts = (settings.upgrades() & 1) != 0;
 			for (var entry : batch.pendingRecipeOutputs.entrySet()) {
 				var out = entry.getValue();
-				if (PbOutputChance.adjustedChance(out.chance(), context.stabilityBonus()) <= 0) continue;
+				if (PbOutputChance.adjustedChance(out.chance(), stability) <= 0) continue;
 				int max = Math.max(Math.max(0, out.min()), out.max());
-				if ((long) max * modifier > Integer.MAX_VALUE / (long) Math.max(1, inputs)) batch.preparationOverflow = true;
-				int amount = SaturatingMath.saturatingToInt(SaturatingMath.saturatingMultiply(max, modifier, inputs));
+				if (suppressByproducts && UselessByproductUpgradeHelper.isWax(entry.getKey())) continue;
+				long amount = Math.multiplyExact((long) max * modifier, inputs);
 				batch.addPendingOutput(entry.getKey(), amount);
+				batch.pendingItemCount = Math.addExact(batch.pendingItemCount, amount);
 			}
-			if (batch.pendingFluidTemplate != null) {
+			if (batch.pendingFluidTemplate != null && !(suppressByproducts
+					&& UselessByproductUpgradeHelper.isHoney(batch.pendingFluidTemplate))) {
 				long perInput = (long) batch.pendingFluidTemplate.getAmount() * modifier;
-				if (perInput > Long.MAX_VALUE / Math.max(1, inputs)) batch.preparationOverflow = true;
-				batch.pendingFluidAmount = SaturatingMath.saturatingMultiply(perInput, inputs);
+				batch.pendingFluidAmount = Math.multiplyExact(perInput, inputs);
 			}
-		} else batch.accumulateBatch(recipe, context.productivityModifier(), inputs, new java.util.Random(seed));
-		batch.prepareOutputUpgrades(maximum);
-		if (context.suppressesUselessByproducts() && batch.pendingFluidTemplate != null
+		} else batch.accumulateBatch(recipe, settings.productivity(), inputs, new java.util.Random(seed), settings);
+		batch.prepareOutputUpgrades(maximum, settings.upgrades(), settings.revision(), settings.level());
+		if ((batch.outputUpgradeMask & 1) != 0 && batch.pendingFluidTemplate != null
 				&& UselessByproductUpgradeHelper.isHoney(batch.pendingFluidTemplate)) batch.pendingFluidAmount = 0;
 		batch.pendingInputShrink = 0;
 		batch.preparedOutput = true;
@@ -298,57 +437,329 @@ public class PbRecipeCompleter {
 	/** 普通与组合共用副产物、精华、粗矿顺序；上界保留可能出现的转换余料。 */
 	void prepareOutputUpgrades(boolean maximum) {
 		if (preparedOutput) return;
-		int mask = (context.suppressesUselessByproducts() ? 1 : 0)
+		OutputSettings settings = factoryOutputBatch == null ? null : factoryOutputBatch.outputSettings();
+		if (settings != null) {
+			prepareOutputUpgrades(maximum, settings.upgrades(), settings.revision(), settings.level());
+			return;
+		}
+		int upgrades = (context.suppressesUselessByproducts() ? 1 : 0)
 				| (context.productivebeesgenesis$hasEssenceConversionUpgrade() ? 2 : 0)
-				| (context.productivebeesgenesis$hasRawOreSmeltingUpgrade() ? 4 : 0)
-				| (maximum ? 8 : 0);
-		long revision = ProductiveBeesGenesis.RECIPE_VERSION.get();
+				| (context.productivebeesgenesis$hasRawOreSmeltingUpgrade() ? 4 : 0);
+		prepareOutputUpgrades(maximum, upgrades, ProductiveBeesGenesis.RECIPE_VERSION.get(), context.level());
+	}
+
+	private void prepareOutputUpgrades(boolean maximum, int upgrades, long revision, Level level) {
+		int mask = upgrades | (maximum ? 8 : 0);
 		if (outputUpgradesPrepared && outputUpgradeMask == mask && outputUpgradeRevision == revision) return;
-		discardSuppressedWaxOutputs();
+		if ((mask & 1) != 0) discardSuppressedWaxOutputs();
 		if (maximum) {
-			if (context.productivebeesgenesis$hasEssenceConversionUpgrade())
-				EssenceConversionUpgradeHelper.maximumPendingOutputs(context.level(), pendingOutputs);
-			if (context.productivebeesgenesis$hasRawOreSmeltingUpgrade())
-				RawOreSmeltingUpgradeHelper.maximumPendingOutputs(context.level(), pendingOutputs);
+			if ((mask & 2) != 0) {
+				EssenceConversionUpgradeHelper.maximumPendingLongOutputs(level, pendingOutputs);
+			}
+			if ((mask & 4) != 0) {
+				RawOreSmeltingUpgradeHelper.maximumPendingLongOutputs(level, pendingOutputs);
+			}
 		} else {
-			convertPendingEssenceOutputs();
-			convertPendingRawOreOutputs();
+			if ((mask & 2) != 0) convertPendingEssenceOutputs(level);
+			if ((mask & 4) != 0) convertPendingRawOreOutputs(level);
 		}
 		if (maximum) {
 			pendingItemCount = 0;
-			for (int amount : pendingOutputs.values()) pendingItemCount = SaturatingMath.saturatingAddToInt(pendingItemCount, amount);
+			for (long amount : pendingOutputs.values()) pendingItemCount = Math.addExact(pendingItemCount, amount);
 		}
 		outputUpgradesPrepared = true;
 		outputUpgradeMask = mask;
 		outputUpgradeRevision = revision;
 	}
 
-	boolean fitsPrepared(int lane, int inputs) { return !preparationOverflow && flusher.fitsPrepared(this, lane, inputs); }
+	boolean fitsPrepared(int lane, int inputs) { return flusher.fitsPrepared(this, lane, inputs); }
 	boolean isPreparedOutput() { return preparedOutput; }
-	boolean invalidPending() { return invalidPending != null; }
+	boolean invalidPending() { return invalidPending != null || retainedPendingFailure != null; }
+	boolean outputUncertainPending() { return retainedPendingFailure != null && retainedPendingFailure.kind().equals("output_failure")
+			|| invalidPending != null && invalidPending.contains("output_failure", Tag.TAG_COMPOUND); }
 
 	/** 输入已由唯一协调者消费后转交一次；准备对象不再保留另一份可排空库存。 */
 	void acceptPrepared(PbRecipeCompleter batch) {
-		if (hasPendingOutputs() || pendingInputShrink != 0 || invalidPending != null)
+		beforePendingMutation();
+		if (hasPendingOutputs() || pendingInputShrink != 0 || invalidPending())
 			throw new IllegalStateException("Previous centrifuge output still owned");
+		takePrepared(batch);
+		context.productivebeesgenesis$markForSave();
+	}
+
+	/** 交换独占 map，不在正式所有者中逐项生成；原结果只保留一份。 */
+	private void takePrepared(PbRecipeCompleter batch) {
 		pendingRecipe = batch.pendingRecipe;
 		pendingRecipeOutputs = batch.pendingRecipeOutputs;
-		pendingOutputs.putAll(batch.pendingOutputs);
+		Map<ItemStack, Long> reusable = pendingOutputs;
+		pendingOutputs = batch.pendingOutputs;
+		batch.pendingOutputs = reusable;
 		pendingFluidTemplate = batch.pendingFluidTemplate;
 		pendingFluidAmount = batch.pendingFluidAmount;
 		pendingItemCount = batch.pendingItemCount;
 		preparedOutput = true;
 		batch.clearPendingOutputs();
+	}
+
+	/** 付款状态先于正式产物接管和保存；异常结果只锁定当前车道。 */
+	boolean payForPrepared(PbRecipeCompleter batch, ItemStack input, int inputs,
+			PbVirtualTickPlan plan, Runnable commitProgress) {
+		beforePendingMutation();
+		if (paymentPending) return false;
+		if (batch != null && (hasPendingOutputs() || pendingInputShrink != 0 || invalidPending())) {
+			throw new IllegalStateException("Previous centrifuge output still owned");
+		}
+		ItemStack inputTemplate = inputs == 0 ? ItemStack.EMPTY : input.copyWithCount(1);
+		beginPayment(plan);
+		if (batch != null) {
+			takePrepared(batch);
+			pendingInputTemplate = inputTemplate;
+			pendingInputShrink = inputs;
+		}
+		return finishPayment(commitProgress);
+	}
+
+
+	/** 完成时固定采样与转换；输入仍在源槽时也可保存，拒收不能重新采样。 */
+	void freezeCompletedBatch(ItemStack input) {
+		beforePendingMutation();
+		prepareOutputUpgrades(false);
+		if (context.suppressesUselessByproducts() && pendingFluidTemplate != null
+				&& UselessByproductUpgradeHelper.isHoney(pendingFluidTemplate)) pendingFluidAmount = 0;
+		pendingInputTemplate = input.copyWithCount(1);
+		preparedOutput = true;
+	}
+
+	/** 万象的确定模板与数量使用同一个已付缓冲，不再通过输出容量重选产物。 */
+	void freezeMyriadBatch(Map<ItemStack, Long> items, FluidStack fluid, long fluidAmount,
+			ItemStack input, int inputs) {
+		beforePendingMutation();
+		if (hasPendingOutputs() || pendingInputShrink != 0 || invalidPending())
+			throw new IllegalStateException("Previous centrifuge output still owned");
+		resetPendingRecipe();
+		for (var entry : items.entrySet()) {
+			addPendingOutput(entry.getKey().copyWithCount(1), entry.getValue());
+			pendingItemCount = Math.addExact(pendingItemCount, entry.getValue());
+		}
+		pendingFluidTemplate = fluid.isEmpty() ? null : ForgeFluidStacks.copyWithAmount(fluid, 1);
+		pendingFluidAmount = fluidAmount;
+		pendingInputShrink = inputs;
+		freezeCompletedBatch(input);
+	}
+
+	/** 付款请求在扣能之前保存；异常或短扣保持请求，禁止排空及重新收费。 */
+	boolean payForPlan(PbVirtualTickPlan plan, Runnable commitProgress) {
+		if (paymentPending) return false;
+		beginPayment(plan);
+		return finishPayment(commitProgress);
+	}
+
+	private void beginPayment(PbVirtualTickPlan plan) {
+		paymentPending = true;
+		paymentKnown = true;
+		paymentEnergy = plan.energyUsed();
+		paymentProgress = plan.remainingProgress();
+	}
+
+	private boolean finishPayment(Runnable commitProgress) {
+		notifyPaymentChange();
+		if (paymentEnergy > 0 && !debitPaymentEnergy()) return false;
+		commitProgress.run();
+		paymentRequest = null;
+		paymentPending = false;
+		paymentKnown = false;
+		paymentEnergy = 0;
+		notifyPaymentChange();
+		return true;
+	}
+
+	/** 原生容器先提交余额再通知；同次调用按实际差量只保留尚未扣除的费用。 */
+	private boolean debitPaymentEnergy() {
+		var container = context.energyContainer();
+		var energy = (BasicEnergyContainerAccessor) container;
+		long before = ForgeEnergyUnits.toFe(energy.productivebeesgenesis$getStored());
+		long requested = paymentEnergy;
+		long charged;
+		paymentKnown = false;
+		try {
+			charged = ForgeEnergyUnits.extractFe(container, requested, Action.EXECUTE, AutomationType.INTERNAL);
+			completeNotificationRecovery(NotificationKind.PAYMENT);
+		} catch (RuntimeException | LinkageError failure) {
+			charged = before - ForgeEnergyUnits.toFe(energy.productivebeesgenesis$getStored());
+			if (charged < 0 || charged > requested) {
+				reportPaymentFailure("本地扣费结果无法核对，原请求继续保管", failure);
+				notifyPaymentChange();
+				return false;
+			}
+			reportPaymentFailure("本地扣费通知失败，按已提交余额结清实际费用", failure);
+		}
+		paymentEnergy -= charged;
+		paymentKnown = true;
+		if (paymentEnergy > 0) notifyPaymentChange();
+		return paymentEnergy == 0;
+	}
+
+	/** 保存通知仅标记状态，不接收资产；失败不能把已知未扣费用变成未知扣取。 */
+	private void notifyPaymentChange() {
+		try {
+			context.productivebeesgenesis$markForSave();
+			completeNotificationRecovery(NotificationKind.SAVE);
+		} catch (RuntimeException | LinkageError failure) {
+			reportNotificationFailure(NotificationKind.SAVE, "付款保存通知失败，保留原进度、输入与费用并继续结算", failure);
+		}
+	}
+
+	private void reportPaymentFailure(String phase, Throwable failure) {
+		reportNotificationFailure(NotificationKind.PAYMENT, phase, failure);
+	}
+
+	private void reportNotificationFailure(NotificationKind kind, String phase, Throwable failure) {
+		if (notificationFailures == null) notificationFailures = new NotificationFailure[NotificationKind.values().length];
+		NotificationFailure first = notificationFailures[kind.ordinal()];
+		if (first == null) {
+			BlockPos position = context instanceof BlockEntity entity ? entity.getBlockPos().immutable() : null;
+			first = new NotificationFailure(phase, failure, position, paymentRequest());
+			notificationFailures[kind.ordinal()] = first;
+			LogThrottle.errorWithCooldown(kind.logKey, 60_000L,
+					"离心机 {}，车道 {}，位置 {}，付款请求 {}；保留已确认资产与原故障首因",
+					first.phase, lane, first.position, first.request, first.cause);
+			return;
+		}
+		first.repeats++;
+		long now = System.nanoTime();
+		if (now - first.lastSummaryNanos >= 60_000_000_000L) {
+			first.lastSummaryNanos = now;
+			LogThrottle.warnWithCooldown(kind.logKey, 60_000L,
+					"离心机通知故障持续，车道 {}，位置 {}，付款请求 {}，原阶段 {}，首因 {}，期间重复 {} 次",
+					lane, first.position, first.request, first.phase, first.cause.toString(), first.repeats);
+		}
+	}
+
+	private void completeNotificationRecovery(NotificationKind kind) {
+		if (notificationFailures == null) return;
+		NotificationFailure first = notificationFailures[kind.ordinal()];
+		if (first == null) return;
+		notificationFailures[kind.ordinal()] = null;
+		LogThrottle.infoWithCooldown("centrifuge_notification_recovery", 60_000L,
+				"离心机通知已恢复，车道 {}，位置 {}，付款请求 {}，原阶段 {}，首因 {}，期间重复 {} 次",
+				lane, first.position, first.request, first.phase, first.cause.toString(), first.repeats);
+	}
+
+	void clearTransientFailures() {
+		notificationFailures = null;
+	}
+
+	boolean paymentPending() { return paymentPending; }
+	boolean knownPaymentPending() { return paymentPending && (paymentKnown || paymentEnergy == 0); }
+
+	java.util.UUID paymentRequest() {
+		if (paymentPending && paymentRequest == null) paymentRequest = java.util.UUID.randomUUID();
+		return paymentRequest;
+	}
+	long paymentEnergy() { return paymentEnergy; }
+
+	/** 旧零费用及本地已知余费自动收尾；无凭据的旧正费用请求不能重新扣取。 */
+	boolean recoverKnownPayment(int lane, IntConsumer commitProgress) {
+		if (!knownPaymentPending() || invalidPending()) return false;
+		java.util.UUID request = paymentRequest();
+		if (paymentEnergy > 0 && !debitPaymentEnergy()) return false;
+		commitProgress.accept(paymentProgress);
+		paymentRequest = null;
+		paymentPending = false;
+		paymentKnown = false;
+		LogThrottle.infoWithCooldown("centrifuge_known_payment_recovery", 60_000L,
+				"离心机自动结清已知付款：请求 {}，车道 {}，位置 {}；仅扣尚未支付的费用，继续原进度与产物",
+				request, lane,
+				context instanceof net.minecraft.world.level.block.entity.BlockEntity entity ? entity.getBlockPos() : "unknown");
+		notifyPaymentChange();
+		return true;
+	}
+
+	int confirmPayment(java.util.UUID expected) {
+		if (paymentRequest == null || !paymentRequest.equals(expected) || invalidPending()) {
+			throw new IllegalStateException("Stale or invalid centrifuge payment request");
+		}
+		int progress = paymentProgress;
+		paymentRequest = null;
+		paymentPending = false;
+		paymentKnown = false;
+		paymentEnergy = 0;
 		context.productivebeesgenesis$markForSave();
+		return progress;
+	}
+
+	/** 源输入与冻结身份匹配时才转交所有权；输出交付由后续 flush 执行。 */
+	boolean commitCompletedInput(int processIndex) {
+		if (invalidPending() || paymentPending) return false;
+		if (pendingInputShrink <= 0) return true;
+		if (!preparedOutput || pendingInputTemplate.isEmpty()) return false;
+		var slot = context.inputSlot(processIndex);
+		ItemStack input = slot.getStack();
+		if (!ItemStack.isSameItemSameTags(input, pendingInputTemplate)
+				|| input.getCount() < pendingInputShrink) return false;
+		int requested = pendingInputShrink;
+		int before = input.getCount();
+		Throwable debitFailure = null;
+		try {
+			slot.shrinkStack(requested, mekanism.api.Action.EXECUTE);
+		} catch (RuntimeException | LinkageError failure) {
+			debitFailure = failure;
+		}
+		ItemStack after;
+		try {
+			after = slot.getStack();
+		} catch (RuntimeException | LinkageError readFailure) {
+			if (slot instanceof BasicInventorySlot) {
+				after = ((BasicInventorySlotAccessor) slot).productivebeesgenesis$getCurrent();
+				if (debitFailure == null) debitFailure = readFailure;
+				else debitFailure.addSuppressed(readFailure);
+			} else {
+				Throwable root = debitFailure == null ? readFailure : debitFailure;
+				if (debitFailure != null) debitFailure.addSuppressed(readFailure);
+				try {
+					retainInputFailure(before, requested, root);
+				} catch (RuntimeException | LinkageError saveFailure) {
+					root.addSuppressed(saveFailure);
+				}
+				if (root instanceof RuntimeException runtime) throw runtime;
+				throw (LinkageError) root;
+			}
+		}
+		int consumed = -1;
+		if (after.isEmpty()) consumed = before;
+		else if (ItemStack.isSameItemSameTags(after, pendingInputTemplate)) consumed = before - after.getCount();
+		if (consumed >= 0 && consumed <= requested) {
+			pendingInputShrink -= consumed;
+			if (pendingInputShrink == 0) pendingInputTemplate = ItemStack.EMPTY;
+			if (debitFailure != null) {
+				reportNotificationFailure(NotificationKind.INPUT, "输入通知失败，按已提交的本地数量结清，不重复扣料", debitFailure);
+			} else {
+				completeNotificationRecovery(NotificationKind.INPUT);
+			}
+		} else {
+			retainInputFailure(before, requested, new IllegalStateException("Input source changed during debit"));
+		}
+		try {
+			context.productivebeesgenesis$markForSave();
+			completeNotificationRecovery(NotificationKind.SAVE);
+		} catch (RuntimeException | LinkageError failure) {
+			reportNotificationFailure(NotificationKind.SAVE, "输入结算后的保存通知失败，保留已结清数量与原产物", failure);
+		}
+		return !invalidPending() && pendingInputShrink == 0;
+	}
+
+	boolean hasPaidPendingOutputs() {
+		return paymentPending || hasCommittedPendingOutputs() || preparedOutput && pendingInputShrink > 0;
 	}
 
 	/** 原输入变为不可处理时交给已付物品缓冲；不经过采样、配方转换或能量扣费。 */
 	boolean returnInput(int lane) {
-		if (hasPendingOutputs() || pendingInputShrink != 0 || invalidPending != null) return false;
+		beforePendingMutation();
+		if (hasPendingOutputs() || pendingInputShrink != 0 || invalidPending()) return false;
 		var slot = context.inputSlot(lane);
 		var input = slot.getStack().copy();
 		if (input.isEmpty()) return true;
-		pendingOutputs.put(input.copyWithCount(1), input.getCount());
+		pendingOutputs.put(input.copyWithCount(1), (long) input.getCount());
 		pendingItemCount = input.getCount();
 		preparedOutput = true;
 		try {
@@ -369,25 +780,26 @@ public class PbRecipeCompleter {
 	}
 
 	/** Adds an output without allocating the BiFunction/boxing path used by Map.merge. */
-	private void addPendingOutput(ItemStack key, int amount) {
+	private void addPendingOutput(ItemStack key, long amount) {
 		if (amount <= 0) return;
 		outputUpgradesPrepared = false;
-		Integer previous = pendingOutputs.get(key);
+		Long previous = pendingOutputs.get(key);
 		if (previous == null) {
 			pendingOutputs.put(key, amount);
 			return;
 		}
-		long combined = (long) previous + amount;
-		pendingOutputs.put(key, (int) Math.min(combined, Integer.MAX_VALUE));
+		pendingOutputs.put(key, Math.addExact(previous, amount));
 	}
 
 	private void selectRecipe(CentrifugeRecipe recipe) {
 		if (pendingRecipe == recipe) return;
-		if (pendingRecipe != null) clearPendingOutputs();
-		pendingRecipe = recipe;
-		pendingRecipeOutputs = getRecipeOutputsCached(recipe);
+		Map<ItemStack, ChancedOutput> outputs = getRecipeOutputsCached(recipe);
 		FluidStack fluidOutput = com.ayoshiko.productivebeesgenesis.util.PbRecipeOutputs.fluid(recipe);
-		pendingFluidTemplate = fluidOutput.isEmpty() ? null : fluidOutput.copy();
+		FluidStack fluidTemplate = fluidOutput.isEmpty() ? null : fluidOutput.copy();
+		if (pendingRecipe != null) clearPendingOutputs();
+		pendingRecipeOutputs = outputs;
+		pendingFluidTemplate = fluidTemplate;
+		pendingRecipe = recipe;
 	}
 
 	/**
@@ -400,7 +812,47 @@ public class PbRecipeCompleter {
 	 * @return true 全部输出成功插入并扣除输入;false 输出空间不足或仍有剩余 pending
 	 */
 	public boolean flushPendingPbOutputs(int processIndex) {
+		beforePendingMutation();
 		return flusher.flush(this, processIndex);
+	}
+
+	void setFactoryOutputBatch(PbFactoryOutputBatch batch) {
+		beforePendingMutation();
+		factoryOutputBatch = batch;
+	}
+
+	private void beforePendingMutation() {
+		if (factoryOutputBatch != null) factoryOutputBatch.beforeOwnerMutation();
+	}
+
+	/** 新完成批次留到同机循环末尾；已冻结旧积压由处理器在生产前单独合并排空。 */
+	boolean flushCompletedBatch(int processIndex) {
+		beforePendingMutation();
+		if (!commitCompletedInput(processIndex)) return false;
+		if (factoryOutputBatch != null && factoryOutputBatch.defer(this, processIndex)) return true;
+		return flushPendingPbOutputs(processIndex);
+	}
+
+	/** 返回 false 时保留准备对象；接管后账户与原 pending 共同等待本轮唯一回执。 */
+	boolean deferPrepared(PbRecipeCompleter batch, int lane, Supplier<Completion> completion) {
+		if (factoryOutputBatch == null || !factoryOutputBatch.canDefer(this, lane)) return false;
+		acceptPrepared(batch);
+		Completion pending = completion.get();
+		try {
+			factoryOutputBatch.defer(this, lane, pending);
+		} catch (RuntimeException | Error failure) {
+			try {
+				pending.uncertain("Factory output registration failed");
+			} catch (RuntimeException isolationFailure) {
+				failure.addSuppressed(isolationFailure);
+			}
+			throw failure;
+		}
+		return true;
+	}
+
+	boolean flushAfterFactoryAe(int processIndex) {
+		return flusher.flushAfterFactoryAe(this, processIndex);
 	}
 
 	/**
@@ -414,6 +866,7 @@ public class PbRecipeCompleter {
 	 * @return true 表示输入已提交（全部或部分产物已写出）
 	 */
 	boolean flushPendingPbOutputsWithDeferral(int processIndex, int maxDeferredPerType) {
+		beforePendingMutation();
 		PbRecipeFlusher.Outcome outcome = flusher.flush(this, processIndex, maxDeferredPerType);
 		return outcome == PbRecipeFlusher.Outcome.COMMITTED
 				|| outcome == PbRecipeFlusher.Outcome.DEFERRED;
@@ -425,7 +878,7 @@ public class PbRecipeCompleter {
 	}
 
 	/** 上一次 flush 规划中单种产物需要延迟的最大数量 */
-	int lastPlanMaxDeferredPerType() {
+	long lastPlanMaxDeferredPerType() {
 		return flusher.lastPlanMaxDeferredPerType();
 	}
 
@@ -440,10 +893,18 @@ public class PbRecipeCompleter {
 	 * 不清空 {@link #pendingFluidTemplate},同配方流体模板可复用,避免重新调用 getFluidOutputs()。
 	 */
 	void clearPendingOutputs() {
-		// IdentityHashMap.clear 即使为空也遍历底层数组；空闲进程每刻都会重置。
+		// 已回执交空的槽可结束冻结；回调不能抢先清除尚未扣账的原资产。
+		if (hasPendingOutputs() || pendingInputShrink != 0 || paymentPending) beforePendingMutation();
+		// 空闲进程无需重复清理模板索引。
 		if (!pendingOutputs.isEmpty()) pendingOutputs.clear();
 		pendingFluidAmount = 0;
 		pendingInputShrink = 0;
+		pendingInputTemplate = ItemStack.EMPTY;
+		paymentRequest = null;
+		paymentPending = false;
+		paymentKnown = false;
+		paymentEnergy = 0;
+		paymentProgress = 0;
 		pendingItemCount = 0;
 		preparedOutput = false;
 		outputUpgradesPrepared = false;
@@ -451,23 +912,30 @@ public class PbRecipeCompleter {
 
 	/** 配方变更或输入清空时重置聚合配方引用 */
 	public void resetPendingRecipe() {
+		beforePendingMutation();
+		if (hasPaidPendingOutputs()) return;
+		clearPendingRecipe();
+	}
+
+	private void clearPendingRecipe() {
 		pendingRecipe = null;
 		pendingRecipeOutputs = null;
 		pendingFluidTemplate = null;
 		clearPendingOutputs();
+		capacityCache = null;
 	}
 
 	/** 本 tick 已聚合的物品总数量(供协调器判断是否达到 flush 阈值) */
-	public int pendingItemCount() {
+	public long pendingItemCount() {
 		return pendingItemCount;
 	}
 
 	/** Drops wax that was buffered before the upgrade was installed. */
-	void discardSuppressedWaxOutputs() {
-		if (!context.suppressesUselessByproducts() || pendingOutputs.isEmpty()) return;
-		Iterator<Map.Entry<ItemStack, Integer>> iterator = pendingOutputs.entrySet().iterator();
+	private void discardSuppressedWaxOutputs() {
+		if (pendingOutputs.isEmpty()) return;
+		Iterator<Map.Entry<ItemStack, Long>> iterator = pendingOutputs.entrySet().iterator();
 		while (iterator.hasNext()) {
-			Map.Entry<ItemStack, Integer> entry = iterator.next();
+			Map.Entry<ItemStack, Long> entry = iterator.next();
 			if (!UselessByproductUpgradeHelper.isWax(entry.getKey())) continue;
 			pendingItemCount = Math.max(0, pendingItemCount - Math.max(0, entry.getValue()));
 			iterator.remove();
@@ -475,27 +943,25 @@ public class PbRecipeCompleter {
 	}
 
 	/** 将当前 pending 物品输出按精华转化升级规则重建，并同步数量统计。 */
-	void convertPendingEssenceOutputs() {
-		if (!context.productivebeesgenesis$hasEssenceConversionUpgrade()
-				|| pendingOutputs.isEmpty() || context.level() == null) return;
-		if (!EssenceConversionUpgradeHelper.convertPendingOutputs(context.level(), pendingOutputs)) return;
+	private void convertPendingEssenceOutputs(Level level) {
+		if (pendingOutputs.isEmpty() || level == null) return;
+		if (!EssenceConversionUpgradeHelper.convertPendingLongOutputs(level, pendingOutputs)) return;
 		long total = 0L;
-		for (int count : pendingOutputs.values()) {
+		for (long count : pendingOutputs.values()) {
 			total = SaturatingMath.saturatingAdd(total, Math.max(0, count));
 		}
-		pendingItemCount = SaturatingMath.saturatingToInt(total);
+		pendingItemCount = total;
 	}
 
 	/** 将当前 pending 物品输出按粗矿熔炼升级重建，并同步数量统计。 */
-	void convertPendingRawOreOutputs() {
-		if (!context.productivebeesgenesis$hasRawOreSmeltingUpgrade()
-				|| pendingOutputs.isEmpty() || context.level() == null) return;
-		if (!RawOreSmeltingUpgradeHelper.convertPendingOutputs(context.level(), pendingOutputs)) return;
+	private void convertPendingRawOreOutputs(Level level) {
+		if (pendingOutputs.isEmpty() || level == null) return;
+		if (!RawOreSmeltingUpgradeHelper.convertPendingLongOutputs(level, pendingOutputs)) return;
 		long total = 0L;
-		for (int count : pendingOutputs.values()) {
+		for (long count : pendingOutputs.values()) {
 			total = SaturatingMath.saturatingAdd(total, Math.max(0, count));
 		}
-		pendingItemCount = SaturatingMath.saturatingToInt(total);
+		pendingItemCount = total;
 	}
 
 	/** 本 tick 尚未扣除的输入数量(供协调器判断剩余输入是否足够) */
@@ -528,8 +994,8 @@ public class PbRecipeCompleter {
 		return pendingRecipeOutputs;
 	}
 
-	/** @return 本 tick 尚未插入的物品输出(IdentityHashMap,引用相等 key) */
-	Map<ItemStack, Integer> getPendingOutputs() {
+	/** @return 本 tick 尚未插入的物品输出（按引用相等，保持准备顺序） */
+	Map<ItemStack, Long> getPendingOutputs() {
 		return pendingOutputs;
 	}
 
@@ -545,31 +1011,55 @@ public class PbRecipeCompleter {
 	}
 
 	/** Direct-AE 路径按实际接收量减少 pending 物品总数。 */
-	void consumePendingItemCount(int accepted) {
+	void consumePendingItemCount(long accepted) {
 		if (accepted > 0) {
-			pendingItemCount = Math.max(0, pendingItemCount - accepted);
-			if (pendingInputShrink == 0) context.productivebeesgenesis$markForSave();
+			debitPendingItemCount(accepted);
+			notifyCommittedOutputChange();
 		}
+	}
+
+	/** 工厂先结清全部来源，再发送宿主的保存通知。 */
+	void debitPendingItemCount(long accepted) {
+		if (accepted > pendingItemCount) throw new IllegalStateException("Centrifuge item receipt exceeds pending output");
+		pendingItemCount -= accepted;
 	}
 
 	/** 本地槽已完整接收本轮 pending 物品。 */
 	void consumeAllPendingItems() {
 		if (!pendingOutputs.isEmpty()) pendingOutputs.clear();
 		pendingItemCount = 0;
-		if (pendingInputShrink == 0) context.productivebeesgenesis$markForSave();
+		notifyCommittedOutputChange();
 	}
 
 	/** Direct-AE 路径按实际接收量减少 pending 流体。 */
 	void consumePendingFluid(long accepted) {
 		if (accepted > 0) {
-			pendingFluidAmount = Math.max(0L, pendingFluidAmount - accepted);
-			if (pendingInputShrink == 0) context.productivebeesgenesis$markForSave();
+			debitPendingFluid(accepted);
+			notifyCommittedOutputChange();
+		}
+	}
+
+	void debitPendingFluid(long accepted) {
+		if (accepted > pendingFluidAmount) throw new IllegalStateException("Centrifuge fluid receipt exceeds pending output");
+		pendingFluidAmount -= accepted;
+		if (accepted > 0 && myriadFluidOutput != null) myriadFluidOutput.invalidateFluidTankFullCache();
+	}
+
+	/** 保存通知没有接收副作用，失败不能改写确定回执或中断后续来源扣账。 */
+	void notifyCommittedOutputChange() {
+		if (pendingInputShrink != 0) return;
+		try {
+			context.productivebeesgenesis$markForSave();
+			completeNotificationRecovery(NotificationKind.SAVE);
+		} catch (RuntimeException | LinkageError failure) {
+			reportNotificationFailure(NotificationKind.SAVE, "产物扣账后的保存通知失败，确定回执已扣账，继续排空与其它车道生产", failure);
 		}
 	}
 
 	/** Direct-AE 已提交部分产物后，标记对应输入已经且只会被扣除一次。 */
 	void markPendingInputConsumed() {
 		pendingInputShrink = 0;
+		pendingInputTemplate = ItemStack.EMPTY;
 		context.productivebeesgenesis$markForSave();
 	}
 
@@ -582,7 +1072,7 @@ public class PbRecipeCompleter {
 	 * @return true 表示输入已经提交，但仍有产物等待输出；失败时必须保留 pending 状态重试。
 	 */
 	boolean hasCommittedPendingOutputs() {
-		return invalidPending != null || pendingInputShrink == 0 && hasPendingOutputs();
+		return invalidPending() || pendingInputShrink == 0 && hasPendingOutputs();
 	}
 
 	/** @return 本 tick 尚未扣除的输入数量 */
@@ -592,33 +1082,142 @@ public class PbRecipeCompleter {
 
 	@Nullable
 	CompoundTag saveCommittedPending(HolderLookup.Provider provider) {
+		if (factoryOutputBatch != null) factoryOutputBatch.cancelDeferredOutput();
 		if (invalidPending != null) return invalidPending.copy();
-		if (!hasCommittedPendingOutputs()) return null;
+		if (retainedPendingFailure != null) encodeRetainedPendingFailure(provider);
+		if (invalidPending != null) return invalidPending.copy();
+		if (!hasPaidPendingOutputs()) return null;
+		return pendingSnapshot(provider, pendingOutputs, pendingFluidTemplate, pendingFluidAmount);
+	}
+
+	private CompoundTag pendingSnapshot(HolderLookup.Provider provider, Map<ItemStack, Long> outputs,
+			FluidStack fluidTemplate, long fluidAmount) {
 		CompoundTag root = new CompoundTag();
+		root.putInt("version", 2);
 		if (preparedOutput) root.putBoolean("prepared", true);
+		if (paymentPending) {
+			root.putUUID("payment_request", paymentRequest());
+			root.putLong("payment_energy", paymentEnergy);
+			root.putInt("payment_progress", paymentProgress);
+			if (paymentKnown) root.putBoolean("payment_known", true);
+		}
+		if (pendingInputShrink > 0) {
+			root.put("input", ForgeNbt.save(pendingInputTemplate, provider));
+			root.putInt("input_count", pendingInputShrink);
+		}
 		ListTag items = new ListTag();
-		for (Map.Entry<ItemStack, Integer> entry : pendingOutputs.entrySet()) {
-			int count = Math.max(0, entry.getValue());
+		for (Map.Entry<ItemStack, Long> entry : outputs.entrySet()) {
+			long count = Math.max(0, entry.getValue());
 			if (count <= 0 || entry.getKey().isEmpty()) continue;
-			Tag encoded = entry.getKey().copyWithCount(1).save(new CompoundTag());
+			Tag encoded = pendingTemplates.item(entry.getKey(), provider);
 			if (encoded instanceof CompoundTag stackTag) {
-				stackTag.putInt(NBT_PENDING_COUNT, count);
+				stackTag.putLong(NBT_PENDING_COUNT, count);
 				items.add(stackTag);
 			}
 		}
 		if (!items.isEmpty()) root.put("items", items);
-		if (pendingFluidTemplate != null && !pendingFluidTemplate.isEmpty() && pendingFluidAmount > 0L) {
-			root.put("fluid", com.ayoshiko.productivebeesgenesis.port.ForgeNbt.save(com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(pendingFluidTemplate, 1),provider));
-			root.putLong("fluid_amount", pendingFluidAmount);
+		if (fluidTemplate != null && !fluidTemplate.isEmpty() && fluidAmount > 0L) {
+			root.put("fluid", com.ayoshiko.productivebeesgenesis.port.ForgeNbt.save(ForgeFluidStacks.copyWithAmount(fluidTemplate, 1), provider));
+			root.putLong("fluid_amount", fluidAmount);
 		}
-		return root.isEmpty() ? null : root;
+		return root;
+	}
+
+	/** 仅交付后未知结果冻结来源；完整前后产物、原贡献和首次根因一起保管。 */
+	void retainItemOutputFailure(Map<ItemStack, Long> originalSources, CompoundTag evidence) {
+		if (invalidPending()) return;
+		Map<ItemStack, Long> before = new Reference2ObjectLinkedOpenHashMap<>(pendingOutputs);
+		before.putAll(originalSources);
+		retainOutputFailure(before, pendingFluidTemplate, pendingFluidAmount, evidence);
+	}
+
+	void retainFluidOutputFailure(FluidStack originalTemplate, long originalAmount, CompoundTag evidence) {
+		if (invalidPending()) return;
+		retainOutputFailure(new Reference2ObjectLinkedOpenHashMap<>(pendingOutputs),
+				originalTemplate, originalAmount, evidence);
+	}
+
+	private void retainOutputFailure(Map<ItemStack, Long> originalOutputs, FluidStack originalFluid,
+			long originalAmount, CompoundTag evidence) {
+		retainedPendingFailure = new PendingFailure(originalOutputs,
+				originalFluid == null ? null : ForgeFluidStacks.copyWithAmount(originalFluid, 1), originalAmount, evidence.copy(), "output_failure");
+		Level level = context.level();
+		if (level != null) encodeRetainedPendingFailure(level.registryAccess());
+		context.productivebeesgenesis$markForSave();
+	}
+
+	private void encodeRetainedPendingFailure(HolderLookup.Provider registries) {
+		PendingFailure retained = retainedPendingFailure;
+		CompoundTag after = pendingSnapshot(registries, pendingOutputs, pendingFluidTemplate, pendingFluidAmount);
+		CompoundTag before = pendingSnapshot(registries, retained.items(), retained.fluid(), retained.amount());
+		CompoundTag failure = retained.evidence().copy();
+		failure.put("after", after);
+		before.put(retained.kind(), failure);
+		invalidPending = before;
+		retainedPendingFailure = null;
+	}
+
+	private void retainInputFailure(int before, int requested, Throwable error) {
+		CompoundTag evidence = new CompoundTag();
+		evidence.putInt("input_before", before);
+		evidence.putInt("requested", requested);
+		evidence.putString("error_type", error.getClass().getName());
+		evidence.putString("error", String.valueOf(error.getMessage()));
+		retainedPendingFailure = new PendingFailure(new Reference2ObjectLinkedOpenHashMap<>(pendingOutputs),
+				pendingFluidTemplate == null ? null : ForgeFluidStacks.copyWithAmount(pendingFluidTemplate, 1),
+				pendingFluidAmount, evidence, "input_failure");
+		Level level = context.level();
+		if (level != null) encodeRetainedPendingFailure(level.registryAccess());
+		context.productivebeesgenesis$markForSave();
+	}
+
+	private record PendingFailure(Map<ItemStack, Long> items, FluidStack fluid, long amount, CompoundTag evidence, String kind) {}
+
+
+	/** 仅同一机器的服务端线程复用；批次产物和返回 NBT 始终独立保管。 */
+	private static final class PendingTemplates {
+		private final List<EncodedItem> items = new ArrayList<>(4);
+		private HolderLookup.Provider provider;
+
+		Tag item(ItemStack template, HolderLookup.Provider registries) {
+			if (provider != registries) {
+				items.clear();
+				provider = registries;
+			}
+			// 转换升级会重建等价模板；比较独立快照，既能复用编码也不会受源模板修改影响。
+			for (int index = 0; index < items.size(); index++) {
+				EncodedItem cached = items.get(index);
+				if (ItemStack.isSameItemSameTags(template, cached.template())) {
+					return cached.encoded().copy();
+				}
+			}
+			ItemStack snapshot = template.copyWithCount(1);
+			Tag encoded = ForgeNbt.save(snapshot, registries);
+			if (items.size() == 32) {
+				items.remove(0);
+			}
+			items.add(new EncodedItem(snapshot, encoded));
+			return encoded.copy();
+		}
+
+		private record EncodedItem(ItemStack template, Tag encoded) {}
 	}
 
 	void loadCommittedPending(CompoundTag root, HolderLookup.Provider provider) {
+		beforePendingMutation();
+		pendingTemplates.items.clear();
+		pendingTemplates.provider = null;
 		invalidPending = null;
-		resetPendingRecipe();
+		retainedPendingFailure = null;
+		clearPendingRecipe();
+		if (root.contains("output_failure", Tag.TAG_COMPOUND) || root.contains("input_failure", Tag.TAG_COMPOUND)) {
+			invalidPending = root.copy();
+			return;
+		}
 		try {
-			if (!java.util.Set.of("items", "fluid", "fluid_amount", "prepared", "process").containsAll(root.getAllKeys())
+			if (!java.util.Set.of("version", "items", "fluid", "fluid_amount", "prepared", "process",
+					"input", "input_count", "payment_request", "payment_energy", "payment_progress", "payment_known").containsAll(root.getAllKeys())
+					|| root.contains("version") && (!root.contains("version", Tag.TAG_INT) || root.getInt("version") != 2)
 					|| root.contains("prepared") && !root.contains("prepared", Tag.TAG_BYTE)) {
 				throw new IllegalArgumentException("Unknown committed output structure");
 			}
@@ -628,12 +1227,14 @@ public class PbRecipeCompleter {
 					throw new IllegalArgumentException("Invalid pending item list");
 				for (var entry : items) {
 					var stackTag = (CompoundTag) entry;
-					if (!stackTag.contains(NBT_PENDING_COUNT, Tag.TAG_INT) || stackTag.getInt(NBT_PENDING_COUNT) <= 0)
+					boolean longCount = stackTag.contains(NBT_PENDING_COUNT, Tag.TAG_LONG);
+					if (!longCount && !stackTag.contains(NBT_PENDING_COUNT, Tag.TAG_INT))
 						throw new IllegalArgumentException("Invalid pending item amount");
+					long count = longCount ? stackTag.getLong(NBT_PENDING_COUNT) : stackTag.getInt(NBT_PENDING_COUNT);
+					if (count <= 0) throw new IllegalArgumentException("Invalid pending item amount");
 					ItemStack stack = java.util.Optional.of(ItemStack.of(stackTag)).filter(parsedStack -> !parsedStack.isEmpty()).orElseThrow();
-					int count = stackTag.getInt(NBT_PENDING_COUNT);
 					pendingOutputs.put(stack.copyWithCount(1), count);
-					pendingItemCount = SaturatingMath.saturatingAddToInt(pendingItemCount, count);
+					pendingItemCount = Math.addExact(pendingItemCount, count);
 				}
 			}
 			if (root.contains("fluid") || root.contains("fluid_amount")) {
@@ -643,10 +1244,31 @@ public class PbRecipeCompleter {
 				pendingFluidAmount = root.getLong("fluid_amount");
 			}
 			preparedOutput = root.getBoolean("prepared");
+			if (root.contains("payment_request") || root.contains("payment_energy") || root.contains("payment_progress")
+					|| root.contains("payment_known")) {
+				if (!root.hasUUID("payment_request") || !root.contains("payment_energy", Tag.TAG_LONG)
+						|| root.getLong("payment_energy") < 0 || !root.contains("payment_progress", Tag.TAG_INT)
+						|| root.getInt("payment_progress") < 0
+						|| root.contains("payment_known") && (!root.contains("payment_known", Tag.TAG_BYTE)
+								|| root.getByte("payment_known") != 0 && root.getByte("payment_known") != 1))
+					throw new IllegalArgumentException("Invalid payment request");
+				paymentRequest = root.getUUID("payment_request");
+				paymentPending = true;
+				paymentKnown = root.getBoolean("payment_known");
+				paymentEnergy = root.getLong("payment_energy");
+				paymentProgress = root.getInt("payment_progress");
+			}
+			if (root.contains("input") || root.contains("input_count")) {
+				if (!preparedOutput || !root.contains("input", Tag.TAG_COMPOUND)
+						|| !root.contains("input_count", Tag.TAG_INT) || root.getInt("input_count") <= 0)
+					throw new IllegalArgumentException("Invalid frozen pending input");
+				pendingInputTemplate = ForgeNbt.readItem(root.getCompound("input")).orElseThrow();
+				if (pendingInputTemplate.getCount() != 1) throw new IllegalArgumentException("Invalid input identity");
+				pendingInputShrink = root.getInt("input_count");
+			}
 		} catch (RuntimeException invalid) {
 			invalidPending = root.copy();
 		}
-		pendingInputShrink = 0;
 	}
 
 	/**

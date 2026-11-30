@@ -8,7 +8,7 @@
 | 组件 | 本分支基线 |
 | --- | --- |
 | 分支 | `forge/1.20.1` |
-| 创世移植快照 | `1.2.1-forge-1.20.1` |
+| 创世移植快照 | `1.2.8-forge-1.20.1` |
 | Minecraft | `1.20.1` |
 | Forge | `47.4.0` |
 | Java | `17` |
@@ -21,8 +21,7 @@ Ayoshiko 维护上游项目并协助本分支维护。
 [bpkiu 的独立移植](https://github.com/bpkiu/Productive-Bees-Genesis-1.20.1)
 属于另一个仓库与代码来源，其发行文件不属于本分支。
 
-当前版本已移植上游 1.2.1 的资源蜜蜂编辑器、资源产出等功能，并包含编辑器平滑与汉化、发布核验和 Mekanism Extras 工厂初始化修复。
-正式 JAR 与 SHA-256 位于 [releases/1.2.1](releases/1.2.1/)。
+本版本移植了上游 1.2.8 的蜜蜂设计器、资源产出和 JEI 搜索更新。[Forge 1.20.1 发行页](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.8-forge-1.20.1)
 
 新增联动的六项编译依赖需要按 `tools/forge_optional_compile_inputs.json` 准备；
 无用联动使用本地无用 1.4.6 / 无用核心 1.0.17 的实际接口。可使用
@@ -40,19 +39,14 @@ python tools/verify_forge_artifact.py
 ```
 
 Windows 下将 `./gradlew` 替换为 `.\gradlew.bat`。
-产物为 `build/libs/productivebeesgenesis-1.2.1-forge-1.20.1-all.jar`，
+产物为 `build/libs/productivebeesgenesis-1.2.8-forge-1.20.1-all.jar`，
 必须在重混淆和产物检查完成后使用。
 依赖准备与打包细节见 [README-FORGE.md](README-FORGE.md)。
 
 ## 当前状态与兼容边界
 
-本分支移植了上游 1.2.1 的编辑器与扩展资源创作系统；已完成本地编译打包，完整游戏行为和所有可选组合仍需实际运行确认。
-保留的旧 JUnit 测试尚未迁移，`build` 和 `test` 不是目前已验证的打包命令。
-
-游戏启动、客户端渲染、可选模组组合、机器行为及存档恢复仍需运行验证。
-CI 产物不能视为稳定发行版，也不能证明与另一移植版本的存档兼容。
-[PORT-COMPATIBILITY.md](PORT-COMPATIBILITY.md) 记录了移植取舍与待验证项目。
-本 Forge 分支尚未配置自动发布到 CurseForge 的流程。
+独立 Forge 服务端通过 13 项检查，覆盖配方加载、蜜蜂基因、机器升级库存、资源账户和本地无用联动。
+客户端渲染与 Multiblocked2 游戏内联动待验证。上方构建命令已用于验证发行包。[移植更新记录](PORT-COMPATIBILITY.md)
 
 [NeoForge 1.21.1 分支](https://github.com/Ayoshiko/productive-bees-genesis/tree/main-neo/1.21.1)
 是独立维护的新版及其文档入口。该分支的依赖、发行文件、编辑器功能与运行验证结论不适用于此分支。

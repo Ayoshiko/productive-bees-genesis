@@ -1,3 +1,7 @@
+## Forge 1.20.1 — 1.2.8
+
+移植蜜蜂设计器的批量导入与发布核验、机器升级的数据保管，以及 JEI 名称和别名索引。[更新记录](PORT-COMPATIBILITY.md) · [Forge 发行页](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.8-forge-1.20.1)
+
 ## Forge 1.20.1 — 1.2.1
 
 - Backport the upstream 1.2.1 editor and resource-production feature set onto Forge 1.20.1 / Java 17.

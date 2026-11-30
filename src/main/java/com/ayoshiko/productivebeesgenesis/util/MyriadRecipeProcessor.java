@@ -3,22 +3,24 @@ package com.ayoshiko.productivebeesgenesis.util;
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
-import cy.jdkdigital.productivebees.compat.jei.ingredients.BeeIngredient;
+import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import cy.jdkdigital.productivebees.common.recipe.AdvancedBeehiveRecipe;
 import cy.jdkdigital.productivebees.common.recipe.BeeBreedingRecipe;
 import cy.jdkdigital.productivebees.common.recipe.BeeConversionRecipe;
 import cy.jdkdigital.productivebees.common.recipe.BeeFishingRecipe;
 import cy.jdkdigital.productivebees.common.recipe.BeeSpawningRecipe;
-import net.minecraft.nbt.IntArrayTag;
-import java.util.Map;
-import net.minecraftforge.common.util.Lazy;
+import cy.jdkdigital.productivebees.compat.jei.ingredients.BeeIngredient;
 import net.minecraft.core.HolderSet;
+import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.Recipe;
-import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraftforge.common.util.Lazy;
+
+import java.util.Map;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -89,9 +91,18 @@ public final class MyriadRecipeProcessor {
 
 	Recipe<?> processRecipe(Recipe<?> holder, java.util.Set<net.minecraft.resources.ResourceLocation> custom) {
 		if (custom.contains(holder.getId())) {
+			if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled()
+					&& holder instanceof BeeSpawningRecipe spawning) {
+				return withoutMyriad(spawning);
+			}
 			return MyriadCreationsEventHandler.isMyriadCreationsEnabled() ? holder : null;
 		}
 		return processRecipe(holder);
+	}
+
+	private static BeeSpawningRecipe withoutMyriad(BeeSpawningRecipe recipe) {
+		var filtered = MyriadRecipeGate.withoutMyriad(RecipeHolder.of(recipe));
+		return filtered == null ? null : filtered.value();
 	}
 
 	/** 处理钓鱼配方 */
@@ -106,9 +117,14 @@ public final class MyriadRecipeProcessor {
 		if (!ModConfig.SERVER.fishingEnabled.get()) {
 			return null;
 		}
-		List<String> biomes = List.copyOf(ModConfig.SERVER.fishingBiomes.get());
+		Optional<HolderSet<Biome>> biomes = ingredientFactory.createBiomeHolderSet(ModConfig.SERVER.fishingBiomes.get());
+		if (biomes.isEmpty()) {
+			ProductiveBeesGenesis.LOGGER.warn("万象钓鱼配方 '{}' 的群系限制 {} 无效，已停用该配方",
+					holder.getId(), ModConfig.SERVER.fishingBiomes.get());
+			return null;
+		}
 		float chance = ModConfig.SERVER.fishingChance.get().floatValue();
-		BeeFishingRecipe newRecipe = new BeeFishingRecipe(holder.getId(), fishing.output, biomes, chance);
+		BeeFishingRecipe newRecipe = new BeeFishingRecipe(holder.getId(), fishing.output, List.copyOf(ModConfig.SERVER.fishingBiomes.get()), chance);
 		return newRecipe;
 	}
 
@@ -142,21 +158,28 @@ public final class MyriadRecipeProcessor {
 		if (!containsMyriadcreations(spawning.output)) {
 			return holder;
 		}
-		// 总开关禁用时移除所有万象创世配方
-		if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled()) {
-			return null;
-		}
-		if (!ModConfig.SERVER.spawningEnabled.get()) {
-			return null;
+		// 共享蜂巢只去除万象结果，其它结果沿用原材料与群系条件。
+		if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled() || !ModConfig.SERVER.spawningEnabled.get()) {
+			return withoutMyriad(spawning);
 		}
 		Ingredient ingredient = RecipeIngredientFactory.createIngredient(ModConfig.SERVER.spawningNest.get());
-		String biomes = ModConfig.SERVER.spawningBiomes.get();
-		BeeSpawningRecipe newRecipe = new BeeSpawningRecipe(holder.getId(), ingredient, spawning.spawnItem, spawning.output, biomes);
+		String configuredBiomes = ModConfig.SERVER.spawningBiomes.get();
+		String biomeSpec = "#c:is_plains".equals(configuredBiomes) ? "#forge:is_plains" : configuredBiomes;
+		Optional<HolderSet<Biome>> biomes = ingredientFactory.createBiomeHolderSetFromString(biomeSpec);
+		if (biomes.isEmpty()) {
+			ProductiveBeesGenesis.LOGGER.warn("万象生成配方 '{}' 的群系限制 '{}' 无效，已移除万象结果",
+					holder.getId(), ModConfig.SERVER.spawningBiomes.get());
+			return withoutMyriad(spawning);
+		}
+		BeeSpawningRecipe newRecipe = new BeeSpawningRecipe(holder.getId(), ingredient, spawning.spawnItem, spawning.output, biomeSpec);
 		return newRecipe;
 	}
 
 	/** 处理蜜蜂转化配方 */
 	private Recipe<?> processConversionRecipe(Recipe<?> holder, BeeConversionRecipe conversion) {
+		if (MyriadRecipeGate.blocked(conversion)) {
+			return null;
+		}
 		if (!isMyriadcreations(conversion.result)) {
 			return holder;
 		}

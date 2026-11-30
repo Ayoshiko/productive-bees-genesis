@@ -1,5 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
+import com.ayoshiko.productivebeesgenesis.util.MachineDismantle;
 import com.ayoshiko.productivebeesgenesis.util.WrenchCapabilityHelper;
 import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.attribute.AttributeState;
@@ -35,7 +37,6 @@ import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.BlockHitResult;
-import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -142,21 +143,22 @@ public class MekApiaryBlock<TILE extends TileEntityMekanism, TYPE extends BlockT
 	public InteractionResult use(BlockState state, Level level, BlockPos pos, Player player,
 			InteractionHand hand, BlockHitResult hitResult) {
 		TileEntityMekanism tile = WorldUtils.getTileEntity(TileEntityMekanism.class, level, pos);
-		if (tile == null) return InteractionResult.PASS;
-		if (level.isClientSide) return InteractionResult.SUCCESS;
-		if (!mekanism.common.util.SecurityUtils.get().canAccess(player, tile)) return InteractionResult.FAIL;
+		if (tile == null) {
+			return InteractionResult.PASS;
+		}
 		ItemStack stack = player.getItemInHand(hand);
-		if (WrenchCapabilityHelper.canUseAsWrench(stack)) {
-			if (player.isShiftKeyDown()) {
-				if (tile.getRadiationScale() > 0) return InteractionResult.FAIL;
-				WorldUtils.dismantleBlock(state, level, pos, tile);
+		boolean isWrench = WrenchCapabilityHelper.canUseAsWrench(stack);
+		// 客户端：扳手返回 SUCCESS 阻止 GUI 打开，非扳手走默认交互
+		if (level.isClientSide) {
+			if (isWrench) {
 				return InteractionResult.SUCCESS;
 			}
-			return switch (tile.tryWrench(state, player, hand, hitResult)) {
-                case DISMANTLED, SUCCESS -> InteractionResult.SUCCESS;
-                case NO_SECURITY -> InteractionResult.FAIL;
-                case PASS -> InteractionResult.PASS;
-            };
+			return super.use(state, level, pos, player, hand, hitResult);
+		}
+		// 服务端兜底：shift+扳手直接拆卸（主要路径已由 ApiaryWrenchDismantleHandler 接管）
+		if (player.isShiftKeyDown() && isWrench) {
+			boolean dismantled = MachineDismantle.tryDismantle(state, level, pos, tile, player, stack);
+			return dismantled ? InteractionResult.SUCCESS : InteractionResult.FAIL;
 		}
 		return tile.openGui(player);
 	}
@@ -200,7 +202,8 @@ public class MekApiaryBlock<TILE extends TileEntityMekanism, TYPE extends BlockT
 					}
 				}
 				// 保存数据后清空所有槽位，防止 setRemoved 触发 Ejector 重复 popResource
-				if (updateable instanceof TileEntityMekApiary apiaryTile) {
+				if (!MachineDismantle.isPreviewing(updateable)
+						&& updateable instanceof TileEntityMekApiary apiaryTile) {
 					apiaryTile.markDropsSerialized();
 					apiaryTile.saveAllItemsForDrop();
 				}

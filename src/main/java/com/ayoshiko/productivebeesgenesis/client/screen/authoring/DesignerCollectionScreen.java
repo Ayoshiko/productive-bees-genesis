@@ -1,14 +1,19 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCollection;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCredits;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCollection;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerEggs;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerExportName;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerNativeBees;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +22,10 @@ import java.util.Map;
 final class DesignerCollectionScreen extends DesignerFormScreen {
 
 	private final DesignerFormScreen parent;
+	private final BeeDesignerScreen editor;
+	private final boolean applicationEntry;
+	private boolean applyOnReady;
+	private final JsonObject exportOptions = new JsonObject();
 	private final List<String> selected;
 	private final Map<String, String> documents = new LinkedHashMap<>();
 	private final Map<String, JsonObject> previews = new LinkedHashMap<>();
@@ -25,7 +34,7 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 	private final ArrayDeque<String> pending;
 	private final boolean localDrafts;
 	private JsonObject credits = BeeDesignerCredits.empty();
-	private String format = "portable";
+	private String format = "install_datapack";
 	private String current = "";
 	private long request = -1;
 	private long requestedAt;
@@ -36,17 +45,40 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 	private boolean closed;
 	private boolean detectingCredits;
 	private Path exported;
+	private boolean installedResult;
 
 	DesignerCollectionScreen(DesignerFormScreen parent, List<String> ids, JsonObject editing) {
 		this(parent, ids, editing, false);
 	}
 
+	DesignerCollectionScreen(DesignerFormScreen parent, List<String> ids, JsonObject editing, String format) {
+		this(parent, ids, editing, false);
+		this.format = format;
+		if (format.equals("datapack") || format.equals("kubejs")) {
+			exportOptions.addProperty("include_project", true);
+			this.format = "runtime_" + format;
+		}
+	}
+
 	DesignerCollectionScreen(DesignerFormScreen parent, List<String> ids, JsonObject editing, boolean localDrafts) {
-		super(tr("collection_export"));
+		this(parent, ids, editing, localDrafts, false);
+	}
+
+	DesignerCollectionScreen(DesignerFormScreen parent, List<String> ids, JsonObject editing, boolean localDrafts, boolean applicationEntry) {
+		super(tr(applicationEntry ? "batch_apply_world" : "collection_export"));
 		this.parent = parent;
+		if (parent instanceof BeeDesignerScreen main) {
+			editor = main;
+		} else if (parent instanceof DesignerDraftsScreen drafts) {
+			editor = drafts.parentEditor();
+		} else {
+			editor = null;
+		}
+		this.applicationEntry = applicationEntry;
+		applyOnReady = applicationEntry;
 		editorParent = parent;
 		this.localDrafts = localDrafts;
-		selected = ids.stream().distinct().toList();
+		selected = new ArrayList<>(ids.stream().distinct().toList());
 		if (selected.size() > BeeDesignerCollection.MAX_BEES) {
 			throw new IllegalArgumentException("designer.error.collection_count");
 		}
@@ -70,6 +102,9 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 	@Override
 	protected void init() {
 		begin();
+		if (applicationEntry) {
+			started = true;
+		}
 		if (!started) {
 			started = true;
 			detectingCredits = true;
@@ -91,48 +126,110 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 				}
 			});
 		}
-		note("", tr("collection_help"));
+		note("", tr(applicationEntry ? "batch_apply_world_help" : "collection_help"));
 		if (minecraft.getSingleplayerServer() == null) {
 			note("", tr("collection_remote_source"));
 		}
 		note("", Component.translatable("designer.collection_progress", documents.size(), selected.size(), failures.size()));
-		rows.add(new Row("collection_format", (x, y, w) -> selection(x, y, w, format,
-				new String[]{"portable", "datapack", "kubejs"}, value -> format = value)));
-		note("", tr("collection_format_help." + format));
-		section("collection_source");
-		if (detectingCredits) {
-			note("", tr("credits_detecting"));
-		} else if (!BeeDesignerDocument.text(credits, "manifest", "").isBlank()) {
-			note("", Component.translatable("designer.credits_detected", credits.get("manifest").getAsString()));
-		} else {
-			note("", tr("credits_not_detected"));
-		}
-		for (String key : List.of("pack", "version", "author")) {
-			field("credits." + key, credits, key, "");
-		}
-		group("credits_optional", true, () -> {
-			for (String key : List.of("url", "permission", "notes")) {
+		if (!applicationEntry) {
+			rows.add(new Row("collection_format", (x, y, w) -> {
+				if (writing) {
+					fixedNote(tr("option." + format), x, y, w, 20);
+				} else {
+					selection(x, y, w, format, new String[]{"install_datapack", "install_kubejs", "runtime_datapack", "runtime_kubejs", "portable"}, value -> {
+						format = value;
+						status = "";
+						exported = null;
+						installedResult = false;
+						rebuild();
+					});
+				}
+			}));
+			if (format.equals("install_datapack")) {
+				String scope = BeeDesignerDocument.text(exportOptions, "datapack_scope",
+						"instance_datapack");
+				rows.add(new Row("collection_datapack_scope", (x, y, w) -> dropdown(x, y, w, scope,
+						new String[]{"instance_datapack", "world_datapack"},
+						value -> !value.equals("world_datapack") || minecraft.getSingleplayerServer() != null, value -> {
+					exportOptions.addProperty("datapack_scope", value);
+					exported = null;
+					rebuild();
+				})));
+				note("", tr("compat.scope." + scope));
+			}
+			if (format.startsWith("runtime_")) {
+				rows.add(new Row("collection_include_project", (x, y, w) -> {
+					boolean included = includeProject();
+					var toggle = addRenderableWidget(new DesignerTheme.Switch(x, y, Math.min(w, 74), included, () -> {
+						exportOptions.addProperty("include_project", !includeProject());
+						exported = null;
+						rebuild();
+					}));
+					toggle.active = !writing;
+				}, 20, false, 74));
+			}
+			addFormatHelp(this, exportFormat());
+			if (editor != null && !format.equals("portable")) {
+				String applyLabel = format.startsWith("install_") ? "collection_apply_after_install" : "collection_apply_after_export";
+				anchor("apply_after_export");
+				rows.add(new Row(applyLabel, (x, y, w) -> {
+					boolean enabled = exportOptions.has("apply") && exportOptions.get("apply").getAsBoolean();
+					var toggle = addRenderableWidget(new DesignerTheme.Switch(x, y, Math.min(w, 74), enabled, () -> {
+						boolean current = exportOptions.has("apply") && exportOptions.get("apply").getAsBoolean();
+						exportOptions.addProperty("apply", !current);
+					}));
+					toggle.active = canApply() && !writing;
+					toggle.setTooltip(Tooltip.create(tr("collection_apply_after_help")));
+				}, 20, false, 74));
+			}
+			if (!format.equals("portable")) {
+				note("", tr("collection_identity_choice_help"));
+			}
+			section("collection_source");
+			if (detectingCredits) {
+				note("", tr("credits_detecting"));
+			} else if (!BeeDesignerDocument.text(credits, "manifest", "").isBlank()) {
+				note("", Component.translatable("designer.credits_detected", credits.get("manifest").getAsString()));
+			} else {
+				note("", tr("credits_not_detected"));
+			}
+			for (String key : List.of("pack", "version", "author")) {
 				field("credits." + key, credits, key, "");
 			}
-		});
-		rows.add(new Row("", (x, y, w) -> button(x, y, w, tr("credits_read_manifest"), () ->
-				minecraft.setScreen(new DesignerFileBrowserScreen(this, "", false, path ->
-						DesignerProjectFiles.readCredits(path, value -> {
-							for (String key : List.of("permission", "notes")) {
-								if (credits.has(key) && !credits.get(key).getAsString().isBlank()) {
-									value.add(key, credits.get(key).deepCopy());
+			group("credits_optional", true, () -> {
+				for (String key : List.of("url", "permission", "notes")) {
+					field("credits." + key, credits, key, "");
+				}
+			});
+			rows.add(new Row("", (x, y, w) -> button(x, y, w, tr("credits_read_manifest"), () ->
+					minecraft.setScreen(new DesignerFileBrowserScreen(this, "", false, path ->
+							DesignerProjectFiles.readCredits(path, value -> {
+								for (String key : List.of("permission", "notes")) {
+									if (credits.has(key) && !credits.get(key).getAsString().isBlank()) {
+										value.add(key, credits.get(key).deepCopy());
+									}
 								}
-							}
-							credits = value;
-							rebuildIfVisible();
-						}, message -> status = message)))).active = !writing));
-		note("", tr("collection_license_help"));
+								credits = value;
+								rebuildIfVisible();
+							}, message -> status = message)))).active = !writing));
+			note("", tr("collection_license_help"));
+			rows.add(new Row("", (x, y, w) -> button(x, y, w, tr("recipe_batch"), () ->
+					minecraft.setScreen(new DesignerRecipeBatchScreen(this, documents))).active = ready() && !writing));
+		}
 		section("collection_selected");
+		note("", tr("collection_remove_selection_help"));
 		for (String id : selected) {
 			JsonObject document = documents.containsKey(id)
 					? previews.computeIfAbsent(id, key -> JsonParser.parseString(documents.get(key)).getAsJsonObject()) : null;
 			Component name = document == null ? BeeDesignerClient.beeName(id) : localizedName(document);
-			rows.add(new Row("", (x, y, w) -> addRenderableWidget(new DesignerBeeButton(x, y, w, id, name, false, () -> {}))));
+			rows.add(new Row("", (x, y, w) -> {
+				int removeWidth = Math.min(120, Math.max(60, font.width(tr("collection_remove_selection")) + 18));
+				addRenderableWidget(new DesignerBeeButton(x, y, w - removeWidth - 6, id, name, false, () -> {})
+						.detail(Component.literal(id)));
+				var remove = button(x + w - removeWidth, y + 7, removeWidth, tr("collection_remove_selection"), () -> removeSelection(id));
+				remove.active = document != null && !writing;
+				remove.setTooltip(Tooltip.create(tr("collection_remove_selection_help")));
+			}, 34, true));
 			if (document != null) {
 				addCredits(this, document);
 			} else if (failures.containsKey(id)) {
@@ -158,18 +255,70 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 		}
 		if (exported != null) {
 			note("", Component.literal(exported.toString()));
-			rows.add(new Row("", (x, y, w) -> button(x, y, w, tr("open_exports_folder"), () ->
+			rows.add(new Row("", (x, y, w) -> button(x, y, w, tr(installedResult ? "open_instance_folder" : "open_exports_folder"), () ->
 					DesignerProjectFiles.openDirectory(exported.getParent(), false, message -> status = message))));
 		}
 		finishRows();
-		int cell = (contentWidth - 6) / 2;
-		primaryButton(left, footerY(), cell, tr("collection_export"), this::export).active = ready() && !writing;
-		button(left + cell + 6, footerY(), cell, tr(writing ? "close_editor" : "back"), this::onClose);
+		int columns = editor != null && !applicationEntry ? 3 : 2;
+		int cell = (contentWidth - (columns - 1) * 6) / columns;
+		if (!applicationEntry) {
+			primaryButton(left, footerY(), cell, tr(format.startsWith("install_") ? "install_preview" : "collection_preview_export"), this::export).active = ready() && !writing;
+		}
+		if (editor != null) {
+			int x = applicationEntry ? left : left + cell + 6;
+			var apply = button(x, footerY(), cell, Component.translatable("designer.catalog_apply", selected.size()), this::applyToWorld);
+			apply.active = ready() && !writing && canApply();
+			String applyHelp = "collection_apply_world_help";
+			if (!editor.canPublish) {
+				applyHelp = "apply_world_requires_author";
+			} else if (editor.isPublishing()) {
+				applyHelp = "apply_world_busy";
+			}
+			apply.setTooltip(Tooltip.create(tr(applyHelp)));
+		}
+		button(left + (columns - 1) * (cell + 6), footerY(), cell, tr(writing ? "close_editor" : "back"), this::onClose);
+	}
+
+	static void addFormatHelp(DesignerFormScreen screen, String format) {
+		screen.note("", tr("collection_format_help." + format));
+		screen.note("", tr("collection_contents." + format));
+		if (format.equals("portable")) {
+			screen.note("", tr("collection_project_scope"));
+		} else if (format.startsWith("runtime_") || format.equals("datapack") || format.equals("kubejs")) {
+			screen.note("", tr(format.startsWith("runtime_") ? "collection_slim_contents" : "collection_full_contents"));
+		}
+		screen.group("collection_format_guide", true, () -> {
+			for (String part : List.of("install", "reload", "editing")) {
+				screen.note("", tr("collection_guide." + part).copy().append(": ")
+						.append(tr("collection_" + part + "." + format)));
+			}
+			screen.note("", tr("collection_guide_dependencies"));
+			if (!format.equals("portable")) {
+				screen.note("", tr("collection_guide_one_install"));
+			}
+		});
+	}
+
+	private boolean includeProject() {
+		return exportOptions.has("include_project") && exportOptions.get("include_project").getAsBoolean();
+	}
+
+	private String exportFormat() {
+		if (format.equals("install_datapack") && BeeDesignerDocument.text(exportOptions, "datapack_scope",
+				"instance_datapack").equals("world_datapack")) {
+			return "install_world_datapack";
+		}
+		return format.startsWith("runtime_") && includeProject() ? format.substring("runtime_".length()) : format;
 	}
 
 	@Override
 	public void tick() {
 		if (closed || writing) {
+			return;
+		}
+		if (applyOnReady && ready()) {
+			applyOnReady = false;
+			applyToWorld();
 			return;
 		}
 		if (request >= 0 && System.currentTimeMillis() - requestedAt >= 15000) {
@@ -245,11 +394,54 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 		return true;
 	}
 
+	private void removeSelection(String id) {
+		selected.remove(id);
+		documents.remove(id);
+		previews.remove(id);
+		editingSnapshots.remove(id);
+		status = "";
+		exported = null;
+		installedResult = false;
+		rebuild();
+	}
+
 	private boolean ready() {
 		return !selected.isEmpty() && documents.size() == selected.size() && failures.isEmpty();
 	}
 
+	private boolean canApply() {
+		return editor != null && editor.canPublish && !editor.isPublishing();
+	}
+
+	private Map<String, String> namedDocuments() {
+		Map<String, String> named = new LinkedHashMap<>();
+		for (var entry : documents.entrySet()) {
+			JsonObject source = JsonParser.parseString(entry.getValue()).getAsJsonObject();
+			if (source.has("_editor_recovery")) {
+				throw new IllegalArgumentException("designer.error.collection_unfinished");
+			}
+			captureName(source);
+			named.put(entry.getKey(), source.toString());
+		}
+		return Map.copyOf(named);
+	}
+
+	private void applyToWorld() {
+		if (!ready() || writing || !canApply()) {
+			return;
+		}
+		try {
+			minecraft.setScreen(new DesignerBatchImportScreen(editor, applicationEntry ? parent : this, namedDocuments(), true));
+		} catch (RuntimeException failure) {
+			status = failure.getMessage();
+			rebuild();
+		}
+	}
+
 	private void captureName(JsonObject document) {
+		if (BeeDesignerNativeBees.recipesOnly(document)) {
+			return;
+		}
 		JsonObject names = document.getAsJsonObject("names");
 		String locale = minecraft.options.languageCode;
 		String key = BeeDesignerDocument.translationKey(document.get("id").getAsString());
@@ -263,36 +455,53 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 			return;
 		}
 		try {
-			Map<String, String> named = new LinkedHashMap<>();
-			for (var entry : documents.entrySet()) {
-				JsonObject source = JsonParser.parseString(entry.getValue()).getAsJsonObject();
-				captureName(source);
-				named.put(entry.getKey(), source.toString());
+			Map<String, String> named = namedDocuments();
+			boolean alsoApply = !format.equals("portable") && exportOptions.has("apply") && exportOptions.get("apply").getAsBoolean();
+			if (alsoApply && !canApply()) {
+				throw new IllegalArgumentException(editor.canPublish ? "designer.apply_world_busy" : "designer.apply_world_requires_author");
 			}
+			var exportConnection = minecraft.getConnection();
 			BeeDesignerCredits.validate(credits);
 			if (BeeDesignerDocument.text(credits, "pack", "").isBlank()) {
 				throw new IllegalArgumentException("designer.error.credits_pack");
 			}
-			if (documents.values().stream().map(JsonParser::parseString).map(value -> value.getAsJsonObject())
-					.anyMatch(value -> value.has("_editor_recovery"))) {
-				throw new IllegalArgumentException("designer.error.collection_unfinished");
-			}
 			writing = true;
-			status = "designer.status.exporting";
-			DesignerProjectFiles.exportCollection(named, credits, format, path -> {
+			status = format.startsWith("install_") ? "designer.install_preparing" : "designer.status.exporting";
+			DesignerProjectFiles.prepareExport(named, credits, exportFormat(), preview -> {
 				writing = false;
-				exported = path;
-				status = Component.translatable("designer.status.exported", path.toString()).getString();
-				rebuildIfVisible();
-				if (generation >= 0 && !localDrafts && minecraft.getSingleplayerServer() != null) {
-					List<String> registered = cy.jdkdigital.productivebees.setup.BeeReloadListener.INSTANCE.getData().keySet().stream().map(Object::toString).sorted().toList();
-					if (named.keySet().equals(java.util.Set.copyOf(registered)) && editingSnapshots.isEmpty()
-							&& selected.stream().noneMatch(DesignerDraftIndex::pending)) {
-						DesignerProjectFiles.saveRegisteredCatalog(named, registered, generation, () -> {}, message -> {
-							status = message;
-							rebuildIfVisible();
-						});
-					}
+				if (!closed && minecraft.screen == this) {
+					status = "";
+					String name = preview.installation() == null ? BeeDesignerExportName.suggest(named.keySet(), preview.format()) : "";
+					minecraft.setScreen(new DesignerExportPreviewScreen(this, preview, name, path -> {
+						exported = path;
+						installedResult = preview.installation() != null;
+						String success = installedResult ? "designer.install_complete" : "designer.status.exported";
+						if (preview.format().equals("install_world_datapack")) {
+							success = "designer.world_install_complete";
+						}
+						status = Component.translatable(success, path.toString()).getString();
+						rebuildIfVisible();
+						if (generation >= 0 && !localDrafts && minecraft.getSingleplayerServer() != null) {
+							List<String> registered = BeeDesignerEggs.bees();
+							if (named.keySet().equals(java.util.Set.copyOf(registered)) && editingSnapshots.isEmpty()
+									&& selected.stream().noneMatch(DesignerDraftIndex::pending)) {
+								DesignerProjectFiles.saveRegisteredCatalog(named, registered, generation, () -> {}, message -> {
+									status = message;
+									rebuildIfVisible();
+								});
+							}
+						}
+						if (alsoApply) {
+							if (minecraft.getConnection() != exportConnection
+									|| !(minecraft.screen instanceof DesignerExportPreviewScreen active) || active.editorParent != this) {
+								status = "designer.export_apply_context_changed";
+								return;
+							}
+							var application = new DesignerBatchImportScreen(editor, this, named, true);
+							application.continueAfterExport(path);
+							minecraft.setScreen(application);
+						}
+					}, alsoApply));
 				}
 			}, message -> {
 				writing = false;
@@ -347,6 +556,12 @@ final class DesignerCollectionScreen extends DesignerFormScreen {
 		pending.clear();
 		BeeDesignerClient.cancelRequest(request);
 		request = -1;
+		List<String> remaining = List.copyOf(selected);
+		if (parent instanceof BeeDesignerScreen editor) {
+			editor.rememberExportSelection(remaining);
+		} else if (parent instanceof DesignerDraftsScreen drafts) {
+			drafts.rememberExportSelection(remaining);
+		}
 		minecraft.setScreen(parent);
 	}
 }

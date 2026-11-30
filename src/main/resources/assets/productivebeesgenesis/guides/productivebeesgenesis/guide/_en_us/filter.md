@@ -37,4 +37,4 @@ In the centrifuge [AE2 Input window](upgrades/ae2-input.md):
 
 Every button and click combination is documented in [AE2 Input Window](upgrades/ae2-input.md).
 
-Advanced smelting filters support `&`, `|`, `^`, `!`, parentheses, tags, and `*` wildcards. For example, `#c:ores & !#c:ores/iron` excludes iron ores. Invalid expressions reject only that candidate.
+Advanced smelting filters support `&`, `|`, `^`, `!`, parentheses, tags, and `*` wildcards. For example, `#forge:ores & !#forge:ores/iron` excludes iron ores. Invalid expressions reject only that candidate.

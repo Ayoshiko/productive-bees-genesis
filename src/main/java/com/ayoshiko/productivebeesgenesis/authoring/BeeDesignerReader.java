@@ -1,24 +1,22 @@
 package com.ayoshiko.productivebeesgenesis.authoring;
 
+import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JsonOps;
-import com.google.gson.JsonElement;
 import cy.jdkdigital.productivebees.setup.BeeReloadListener;
 import net.minecraft.core.HolderLookup;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.packs.resources.Resource;
-import net.minecraft.world.item.crafting.Recipe;
-import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.item.crafting.ShapedRecipe;
+import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeSerializer;
-import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.ShapedRecipe;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -26,6 +24,8 @@ import java.io.UncheckedIOException;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /** 注册表与运行中配方在服务器线程取快照，源 JSON 的 IO 只读取封闭的资源引用。 */
 public final class BeeDesignerReader {
@@ -79,18 +79,20 @@ public final class BeeDesignerReader {
 
 	public static JsonObject beeData(MinecraftServer server, ResourceLocation bee) {
 		var data = BeeReloadListener.INSTANCE.getData(bee.toString());
-		if (data == null) {
+		boolean nativeBee = BeeDesignerNativeBees.contains(bee);
+		if (data == null && !nativeBee) {
 			throw new IllegalArgumentException("designer.error.bee_missing|" + bee);
 		}
-		ResourceLocation path = definitionPath(bee);
+		ResourceLocation path = nativeBee ? bee : definitionPath(bee);
 		JsonObject response = new JsonObject();
 		response.addProperty("id", bee.toString());
 		response.addProperty("definition_path", path.toString());
 		response.addProperty("managed", BeeDesignerSources.managed.containsKey(bee.toString()));
 		response.add("origin", BeeDesignerOrigins.describe(bee));
 		response.addProperty("generation", BeeDesignerSources.generation);
-		response.add("definition", com.ayoshiko.productivebeesgenesis.port.ForgeBeeDefinition.portableDefinition(JsonParser.parseString(BeeDesignerSources.definitions.get(path)).getAsJsonObject()));
-		response.add("runtime", CompoundTag.CODEC.encodeStart(JsonOps.INSTANCE,
+		response.addProperty(BeeDesignerNativeBees.RECIPES_ONLY, nativeBee);
+		response.add("definition", nativeBee ? new JsonObject() : com.ayoshiko.productivebeesgenesis.port.ForgeBeeDefinition.portableDefinition(JsonParser.parseString(BeeDesignerSources.definitions.get(path)).getAsJsonObject()));
+		response.add("runtime", data == null ? new JsonObject() : CompoundTag.CODEC.encodeStart(JsonOps.INSTANCE,
 				data.copy()).getOrThrow(false, message -> {}));
 		server.getResourceManager().getResource(path.withPath("productivebees/" + path.getPath() + ".json"))
 				.ifPresent(resource -> response.addProperty("source_pack", resource.sourcePackId()));
@@ -101,15 +103,31 @@ public final class BeeDesignerReader {
 		if (com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime.reloadBlocked(server)) {
 			throw new IllegalStateException("designer.error.reload_incomplete");
 		}
-		if (BeeReloadListener.INSTANCE.getData(bee.toString()) == null) {
+		boolean nativeBee = BeeDesignerNativeBees.contains(bee);
+		if (BeeReloadListener.INSTANCE.getData(bee.toString()) == null && !nativeBee) {
 			throw new IllegalArgumentException("designer.error.bee_missing|" + bee);
 		}
-		ResourceLocation definitionPath = definitionPath(bee);
-		JsonObject document = BeeDesignerDocument.create(bee.toString());
+		ResourceLocation definitionPath = nativeBee ? bee : definitionPath(bee);
+		JsonObject document = nativeBee ? BeeDesignerNativeBees.document(bee) : BeeDesignerDocument.create(bee.toString());
 		document.addProperty("definition_path", definitionPath.toString());
-		document.add("definition", JsonParser.parseString(BeeDesignerSources.definitions.get(definitionPath)));
+		if (!nativeBee) {
+			document.add("definition", JsonParser.parseString(BeeDesignerSources.definitions.get(definitionPath)));
+		}
 		document.add("_editor_origin", BeeDesignerOrigins.describe(bee));
 		String managed = BeeDesignerSources.managed.get(bee.toString());
+		if (managed == null && !nativeBee && BeeDesignerIdentity.hasMigrations()) {
+			JsonObject compatibility = new JsonObject();
+			for (var entry : BeeDesignerSources.definitions.entrySet()) {
+				JsonObject definition = JsonParser.parseString(entry.getValue()).getAsJsonObject();
+				if (bee.toString().equals(BeeDesignerDocument.text(definition, BeeDesignerIdentity.TARGET, ""))) {
+					ResourceLocation old = entry.getKey().withPath(entry.getKey().getPath().substring(entry.getKey().getPath().lastIndexOf('/') + 1));
+					compatibility.addProperty(entry.getKey().toString(), old.toString());
+				}
+			}
+			if (compatibility.size() != 0) {
+				document.add(BeeDesignerIdentity.ALIASES, compatibility);
+			}
+		}
 		if (managed != null) {
 			JsonObject previous = JsonParser.parseString(managed).getAsJsonObject();
 			for (var entry : previous.entrySet()) {
@@ -141,7 +159,7 @@ public final class BeeDesignerReader {
 					}
 					sourcesInfo.add(holder.id().toString(), info);
 				}
-				ResourceLocation path = holder.id().withPath("recipes/" + holder.id().getPath() + ".json");
+				ResourceLocation path = BeeDesignerPackLayout.recipeFile(holder.id());
 				server.getResourceManager().getResource(path).ifPresent(resource -> sources.put(holder.id().toString(), resource));
 			}
 		}
@@ -158,17 +176,12 @@ public final class BeeDesignerReader {
 		return true;
 	}
 
-	static JsonObject encode(RecipeHolder<?> holder, HolderLookup.Provider registries) {
-		DynamicOps<JsonElement> ops = JsonOps.INSTANCE;
+	static JsonObject encode(RecipeHolder<?> holder, MinecraftServer server) {
 		try {
 			if (holder.value().getClass() == ShapedRecipe.class && holder.value().getSerializer() == RecipeSerializer.SHAPED_RECIPE) {
-				return shaped((ShapedRecipe) holder.value(), ops, registries);
+				return shaped((ShapedRecipe) holder.value(), JsonOps.INSTANCE, server.registryAccess());
 			}
-			var encoded = com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.CODEC.encodeStart(ops, holder.value());
-			if (encoded.result().isPresent()) {
-				return encoded.result().get().getAsJsonObject();
-			}
-			return encoded.getOrThrow(false, message -> {}).getAsJsonObject();
+			return com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.encode(server.getRecipeManager(), holder.value());
 		} catch (RuntimeException failure) {
 			throw new IllegalArgumentException("designer.error.recipe_read|" + holder.id(), failure);
 		}
@@ -194,9 +207,14 @@ public final class BeeDesignerReader {
 				if (ingredient.isEmpty()) {
 					symbols.append(' ');
 				} else {
-					char symbol = (char) ('A' + index);
+					JsonElement encoded = com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.portableIngredient(ingredient.toJson());
+					String symbol = key.entrySet().stream().filter(entry -> entry.getValue().equals(encoded))
+							.map(entry -> entry.getKey()).findFirst().orElse(null);
+					if (symbol == null) {
+						symbol = Character.toString((char) ('A' + key.size()));
+						key.add(symbol, encoded);
+					}
 					symbols.append(symbol);
-					key.add(Character.toString(symbol), com.ayoshiko.productivebeesgenesis.port.ForgeIngredientCodecs.CODEC.encodeStart(ops, ingredient).getOrThrow(false, message -> {}));
 				}
 			}
 			pattern.add(symbols.toString());
@@ -342,18 +360,48 @@ public final class BeeDesignerReader {
 		return BeeDesignerDocument.containsBee(recipe.get(field), bee);
 	}
 
+	/** 生命周期及受管附加字段不能被“定义和配方看起来相同”绕过。 */
+	static boolean sameManagedState(JsonObject original, JsonObject current) {
+		if (!Objects.equals(original.get(BeeDesignerLifecycle.FIELD),
+				current == null ? null : current.get(BeeDesignerLifecycle.FIELD))) {
+			return false;
+		}
+		JsonElement disabled = original.has("disabled_recipes") ? original.get("disabled_recipes") : new JsonArray();
+		JsonElement currentDisabled = current != null && current.has("disabled_recipes")
+				? current.get("disabled_recipes") : new JsonArray();
+		if (!disabled.equals(currentDisabled)) {
+			return false;
+		}
+		if (current == null) {
+			return true;
+		}
+		for (var entry : current.entrySet()) {
+			if (!Set.of("baseline", "recipes", "disabled_recipes", "_editor_origin", "_editor_recovery", "machine_sources").contains(entry.getKey())
+					&& !Objects.equals(entry.getValue(), original.get(entry.getKey()))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	public static boolean unchanged(MinecraftServer server, JsonObject original) {
 		ResourceLocation path = new ResourceLocation(original.get("definition_path").getAsString());
 		String raw = BeeDesignerSources.definitions.get(path);
-		if (raw == null || !JsonParser.parseString(raw).equals(original.get("definition"))) {
+		if (BeeDesignerNativeBees.recipesOnly(original)) {
+			if (!BeeDesignerNativeBees.contains(new ResourceLocation(original.get("id").getAsString()))
+					|| original.getAsJsonObject("definition").size() != 0) {
+				return false;
+			}
+		} else if (raw == null || !com.ayoshiko.productivebeesgenesis.port.ForgeBeeDefinition
+				.portableDefinition(JsonParser.parseString(raw).getAsJsonObject()).equals(original.get("definition"))) {
 			return false;
 		}
 		String id = original.get("id").getAsString();
 		String managed = BeeDesignerSources.managed.get(id);
-		if (managed != null && !JsonParser.parseString(managed).getAsJsonObject().get("names").equals(original.get("names"))) {
+		JsonObject managedDocument = managed == null ? null : JsonParser.parseString(managed).getAsJsonObject();
+		if (!sameManagedState(original, managedDocument)) {
 			return false;
 		}
-		var ops = JsonOps.INSTANCE;
 		JsonObject current = snapshot(server, new ResourceLocation(id)).document.getAsJsonObject("recipes");
 		if (BeeDesignerMyriad.recipesOnly(original)) {
 			JsonObject retained = managed == null ? new JsonObject() : JsonParser.parseString(managed).getAsJsonObject().getAsJsonObject("recipes");
@@ -364,8 +412,13 @@ public final class BeeDesignerReader {
 		}
 		JsonObject expected = new JsonObject();
 		for (var entry : original.getAsJsonObject("recipes").entrySet()) {
-			var recipe = com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.CODEC.parse(ops, entry.getValue()).getOrThrow(false, message -> {});
-			expected.add(entry.getKey(), encode(new RecipeHolder<>(new ResourceLocation(entry.getKey()), recipe), server.registryAccess()));
+			JsonObject json = entry.getValue().getAsJsonObject();
+			var recipe = com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.decode(json);
+			JsonObject normalized = recipe.getClass() == ShapedRecipe.class && recipe.getSerializer() == RecipeSerializer.SHAPED_RECIPE
+					? shaped((ShapedRecipe) recipe, JsonOps.INSTANCE, server.registryAccess())
+					: com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.toPortable(
+							com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.toForge(json));
+			expected.add(entry.getKey(), normalized);
 		}
 		return expected.equals(current);
 	}

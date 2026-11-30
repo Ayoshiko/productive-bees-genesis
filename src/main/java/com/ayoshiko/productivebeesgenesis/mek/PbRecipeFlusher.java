@@ -1,9 +1,11 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputLedger;
+import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
+import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
 import com.ayoshiko.productivebeesgenesis.util.UselessByproductUpgradeHelper;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
-import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.fluid.IExtendedFluidTank;
@@ -29,7 +31,7 @@ import java.util.Map;
  * <b>两种提交语义</b>：
  * <ul>
  *   <li><b>原子提交</b>（默认，输入尚未扣除）：全部产物能写入才提交，否则不做任何修改，
- *       由 {@link PbRecipeFlushHelper} 减半批量重试，保持「输入消耗 ↔ 产物产出」一致。</li>
+ *       保留已冻结批次，保持「输入消耗 ↔ 产物产出」一致。</li>
  *   <li><b>延迟提交</b>（{@code maxDeferredPerType > 0}，或输入已扣除的 pending）：
  *       写入能放下的部分、扣除一次输入，其余产物留在 pending 下个 tick 继续排空。
  *       这是产物种类多于三个物理输出槽时（如屠夫蜜脾 4 种产物 + 7 个稳定性升级）
@@ -71,7 +73,7 @@ public final class PbRecipeFlusher {
 
 	// ===== 上一次规划的诊断信息（供 PbRecipeFlushHelper 选择重试策略） =====
 	private boolean lastPlanUnplaceableType;
-	private int lastPlanMaxDeferredPerType;
+	private long lastPlanMaxDeferredPerType;
 	private int lastPlanSlotCapacity = 64;
 
 	/**
@@ -96,16 +98,32 @@ public final class PbRecipeFlusher {
 	 * @return 见 {@link Outcome}
 	 */
 	Outcome flush(PbRecipeCompleter completer, int processIndex, int maxDeferredPerType) {
+		return flush(completer, processIndex, maxDeferredPerType, true);
+	}
+
+	boolean flushAfterFactoryAe(PbRecipeCompleter completer, int processIndex) {
+		return flush(completer, processIndex, 0, false) == Outcome.COMMITTED;
+	}
+
+	private Outcome flush(PbRecipeCompleter completer, int processIndex, int maxDeferredPerType,
+			boolean allowDirectAe) {
+		if (completer.invalidPending() || completer.paymentPending()) return Outcome.BLOCKED;
+		if (completer.isPreparedOutput() && !completer.commitCompletedInput(processIndex)) return Outcome.BLOCKED;
+		if (!completer.hasPendingOutputs() && completer.getPendingInputShrink() <= 0) {
+			lastPlanUnplaceableType = false;
+			lastPlanMaxDeferredPerType = 0;
+			completer.clearPendingOutputs();
+			return Outcome.COMMITTED;
+		}
 		PbRecipeContext context = completer.getContext();
-		if (completer.invalidPending() || outputBlocked(context)) return Outcome.BLOCKED;
-		completer.prepareOutputUpgrades(false);
+		if (outputBlocked(context, processIndex)) return Outcome.BLOCKED;
 		// 诊断信息只描述本次尝试：否则「流体满」导致的失败会读到上一次种类溢出的陈旧标记，
 		// 让调用方误判为需要延迟提交（流体满应保持原语义：暂停并保留输入）。
 		lastPlanUnplaceableType = false;
 		lastPlanMaxDeferredPerType = 0;
 		// 输入已扣除的 pending 不再有原子性约束：能写多少写多少，剩余继续挂起重试。
 		boolean alreadyCommitted = completer.hasCommittedPendingOutputs();
-		int deferralBudget = alreadyCommitted ? Integer.MAX_VALUE : Math.max(0, maxDeferredPerType);
+		long deferralBudget = alreadyCommitted ? Long.MAX_VALUE : Math.max(0, maxDeferredPerType);
 
 		// 修复:纯流体输出配方(如 oritech 石油蜜蜂的蜜脾)没有物品输出,但仍有流体和输入扣除待处理
 		if ((completer.getPendingRecipe() == null && !alreadyCommitted)
@@ -115,6 +133,7 @@ public final class PbRecipeFlusher {
 			completer.clearPendingOutputs();
 			return Outcome.COMMITTED;
 		}
+		completer.prepareOutputUpgrades(false);
 
 		FluidStack bufferedFluid = completer.getPendingFluidTemplate();
 		if (!completer.isPreparedOutput() && context.suppressesUselessByproducts()
@@ -124,13 +143,13 @@ public final class PbRecipeFlusher {
 		}
 		context.productivebeesgenesis$beginOutputBatch();
 		try {
-			if (context.productivebeesgenesis$isDirectAeOutputEnabled()) {
+			if (allowDirectAe && context.productivebeesgenesis$isDirectAeOutputEnabled()) {
 				boolean committedToAe = pushPendingDirectToAe(completer, context);
 				if (committedToAe) {
 					// AE 写入不可回滚。先提交一次输入，剩余产物保留 pending 重试，
 					// 避免本地回退槽已满时保留原料并复制已经进入 AE 的产物。
 					consumePendingInput(completer, context, processIndex);
-					deferralBudget = Integer.MAX_VALUE;
+					deferralBudget = Long.MAX_VALUE;
 				}
 			}
 
@@ -138,9 +157,9 @@ public final class PbRecipeFlusher {
 			// 与 AE 路径同样是「不可回滚」的外部写入，因此成功即提交一次输入并放开延迟预算。
 			if (pushPendingDirectToNeighbors(completer, context)) {
 				consumePendingInput(completer, context, processIndex);
-				deferralBudget = Integer.MAX_VALUE;
+				deferralBudget = Long.MAX_VALUE;
 			}
-			if (outputBlocked(context)) {
+			if (outputBlocked(context, processIndex)) {
 				consumePendingInput(completer, context, processIndex);
 				return Outcome.DEFERRED;
 			}
@@ -205,7 +224,7 @@ public final class PbRecipeFlusher {
 	/** 复用本地放置模拟；三槽种类溢出沿用一槽余量预算，单输入仍可形成有界已付批次。 */
 	boolean fitsPrepared(PbRecipeCompleter batch, int lane, int inputs) {
 		var context = batch.getContext();
-		if (outputBlocked(context)) return false;
+		if (outputBlocked(context, lane)) return false;
 		int slots = buildOutputSlots(context, lane);
 		planner.snapshot(batch.getPendingOutputs().keySet(), batch.getPendingOutputs());
 		planner.simulate(reusableOutputSlots, slots);
@@ -229,7 +248,27 @@ public final class PbRecipeFlusher {
 
 	static boolean outputBlocked(PbRecipeContext context) {
 		var custody = custody(context);
-		return custody != null && custody.blocked();
+		return custody != null && custody.externalOutputBlocked();
+	}
+
+	static boolean outputBlocked(PbRecipeContext context, int lane) {
+		var custody = custody(context);
+		if (custody == null) return false;
+		if (custody.localOutputBlocked()) return true;
+		for (int slot = 0; slot < PbOutputPlacementPlanner.MAX_SLOTS; slot++) {
+			if (custody.localItemBlocked(lane * PbOutputPlacementPlanner.MAX_SLOTS + slot)) return true;
+		}
+		return false;
+	}
+
+	private static com.ayoshiko.productivebeesgenesis.logistics.OutputCustody fluidCustody(
+			PbRecipeContext context, IExtendedFluidTank tank) {
+		var custody = custody(context);
+		if (custody == null) return null;
+		for (int i = 0; i < context.fluidOutputTankCount(); i++) {
+			if (context.fluidOutputTank(i) == tank) return custody.localFluid(i);
+		}
+		throw new IllegalStateException("Centrifuge output tank is not owned by its context");
 	}
 
 	/** 存在无处安放的产物种类（减半批量无效，只能延迟提交） */
@@ -238,7 +277,7 @@ public final class PbRecipeFlusher {
 	}
 
 	/** 上一次规划中单种产物需要延迟的最大数量 */
-	int lastPlanMaxDeferredPerType() {
+	long lastPlanMaxDeferredPerType() {
 		return lastPlanMaxDeferredPerType;
 	}
 
@@ -255,8 +294,8 @@ public final class PbRecipeFlusher {
 	 * 还是部分写入（{@link Outcome#DEFERRED}）。
 	 */
 	private Outcome placeItems(PbRecipeCompleter completer, PbRecipeContext context,
-			int processIndex, int slotCount, int deferralBudget) {
-		Map<ItemStack, Integer> pendingOutputs = completer.getPendingOutputs();
+			int processIndex, int slotCount, long deferralBudget) {
+		Map<ItemStack, Long> pendingOutputs = completer.getPendingOutputs();
 		if (pendingOutputs.isEmpty()) {
 			return Outcome.COMMITTED;
 		}
@@ -274,14 +313,13 @@ public final class PbRecipeFlusher {
 		lastPlanSlotCapacity = planner.slotCapacity();
 
 		if (planner.placedAll()) {
-			if (planner.execute(reusableOutputSlots, slotCount, reusableSlotIdxMap, context, processIndex)) {
-				completer.consumeAllPendingItems();
-				return Outcome.COMMITTED;
+			boolean exact;
+			try {
+				exact = planner.execute(reusableOutputSlots, slotCount, reusableSlotIdxMap, context, processIndex);
+			} finally {
+				consumePlacedItems(completer, pendingOutputs);
 			}
-			// 槽位对数量做了截断（异常路径）：写入无法回滚，按实际写入量记账并挂起剩余产物，
-			// 保证「输入只扣一次、产物不丢失」。
-			consumePlacedItems(completer, pendingOutputs);
-			return Outcome.DEFERRED;
+			return exact ? Outcome.COMMITTED : Outcome.DEFERRED;
 		}
 		if (deferralBudget <= 0) {
 			return Outcome.BLOCKED; // 原子语义：空间不足时不执行任何修改
@@ -292,8 +330,11 @@ public final class PbRecipeFlusher {
 		if (!planner.placedAny()) {
 			return Outcome.BLOCKED;
 		}
-		planner.execute(reusableOutputSlots, slotCount, reusableSlotIdxMap, context, processIndex);
-		consumePlacedItems(completer, pendingOutputs);
+		try {
+			planner.execute(reusableOutputSlots, slotCount, reusableSlotIdxMap, context, processIndex);
+		} finally {
+			consumePlacedItems(completer, pendingOutputs);
+		}
 		DevLog.debug("pb_recipe",
 				"产物种类多于输出槽，已部分提交并延迟剩余产物: 进程{} 延迟上限={}",
 				processIndex, planner.maxDeferredPerType());
@@ -301,13 +342,13 @@ public final class PbRecipeFlusher {
 	}
 
 	/** 按规划结果扣减 pending 数量（写入成功的部分），剩余数量保留等待下次排空。 */
-	private void consumePlacedItems(PbRecipeCompleter completer, Map<ItemStack, Integer> pendingOutputs) {
-		int totalPlaced = 0;
+	private void consumePlacedItems(PbRecipeCompleter completer, Map<ItemStack, Long> pendingOutputs) {
+		long totalPlaced = 0;
 		for (int t = 0, count = planner.templateCount(); t < count; t++) {
-			int written = planner.placedAt(t);
+			long written = planner.placedAt(t);
 			if (written <= 0) continue;
 			ItemStack template = planner.templateAt(t);
-			int remaining = Math.max(0, planner.requestedAt(t) - written);
+			long remaining = Math.max(0, planner.requestedAt(t) - written);
 			if (remaining == 0) {
 				pendingOutputs.remove(template);
 			} else {
@@ -339,17 +380,17 @@ public final class PbRecipeFlusher {
 	 */
 	private int buildOutputSlots(PbRecipeContext context, int processIndex) {
 		reusableOutputSlots.clear();
-		reusableOutputSlots.add(context.primaryOutputSlot(processIndex));
+		reusableOutputSlots.add(Ae2OutputLedger.blocks(context, processIndex, 0) ? null : context.primaryOutputSlot(processIndex));
 		reusableSlotIdxMap[0] = 0; // primary
 		int slotCount = 1;
 		IInventorySlot secondary = context.secondaryOutputSlot(processIndex);
 		if (secondary != null) {
-			reusableOutputSlots.add(secondary);
+			reusableOutputSlots.add(Ae2OutputLedger.blocks(context, processIndex, 1) ? null : secondary);
 			reusableSlotIdxMap[slotCount++] = 1; // secondary
 		}
 		IInventorySlot tertiary = context.tertiaryOutputSlot(processIndex);
 		if (tertiary != null) {
-			reusableOutputSlots.add(tertiary);
+			reusableOutputSlots.add(Ae2OutputLedger.blocks(context, processIndex, 2) ? null : tertiary);
 			reusableSlotIdxMap[slotCount++] = 2; // tertiary
 		}
 		return slotCount;
@@ -367,14 +408,14 @@ public final class PbRecipeFlusher {
 			return false;
 		}
 		int scaledAmount = (int) Math.min(pending, Integer.MAX_VALUE);
-		FluidStack scaledFluid = com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(template, scaledAmount);
-		var custody = custody(context);
+		FluidStack scaledFluid = ForgeFluidStacks.copyWithAmount(template, scaledAmount);
+		var custody = fluidCustody(context, tank);
 		java.util.function.LongSupplier insert = () -> {
 			FluidStack remainder = tank.insert(scaledFluid, Action.EXECUTE, AutomationType.INTERNAL);
 			return scaledAmount - (remainder.isEmpty() ? 0 : remainder.getAmount());
 		};
 		long inserted = custody == null ? insert.getAsLong()
-				: custody.handoffFluid(template, scaledAmount, "centrifuge-tank", insert);
+				: custody.handoffLocalFluid(template, scaledAmount, tank.getFluid(), "centrifuge-tank", tank::getFluid, insert);
 		completer.consumePendingFluid(inserted);
 		if (inserted > 0L && LocalFluidDrainPolicy.shouldDrainAfterCommit(
 				tank.getNeeded(), scaledAmount)) {
@@ -400,22 +441,23 @@ public final class PbRecipeFlusher {
 
 	private static boolean pushPendingDirectToAe(PbRecipeCompleter completer, PbRecipeContext context) {
 		boolean acceptedAny = false;
-		Iterator<Map.Entry<ItemStack, Integer>> iterator = completer.getPendingOutputs().entrySet().iterator();
+		Iterator<Map.Entry<ItemStack, Long>> iterator = completer.getPendingOutputs().entrySet().iterator();
 		while (iterator.hasNext() && !outputBlocked(context)) {
-			Map.Entry<ItemStack, Integer> entry = iterator.next();
-			int requested = Math.max(0, entry.getValue());
+			Map.Entry<ItemStack, Long> entry = iterator.next();
+			long remaining = Math.max(0, entry.getValue());
+			long requested = remaining;
 			if (requested <= 0) {
 				iterator.remove();
 				continue;
 			}
-			int accepted = directItem(context, entry.getKey(), requested, true);
+			long accepted = directItemToAe(context, entry.getKey(), requested);
 			if (accepted <= 0) continue;
 			acceptedAny = true;
 			completer.consumePendingItemCount(accepted);
-			if (accepted >= requested) {
+			if (accepted >= remaining) {
 				iterator.remove();
 			} else {
-				entry.setValue(requested - accepted);
+				entry.setValue(remaining - accepted);
 			}
 		}
 
@@ -440,55 +482,49 @@ public final class PbRecipeFlusher {
 	 */
 	private static boolean pushPendingDirectToNeighbors(
 			PbRecipeCompleter completer, PbRecipeContext context) {
-		Map<ItemStack, Integer> pendingOutputs = completer.getPendingOutputs();
+		if (context instanceof IMekCentrifugeTile machine
+				&& !machine.productivebeesgenesis$isDirectContainerOutputEnabled()) return false;
+		Map<ItemStack, Long> pendingOutputs = completer.getPendingOutputs();
 		if (pendingOutputs.isEmpty()) return false;
 		boolean acceptedAny = false;
-		Iterator<Map.Entry<ItemStack, Integer>> iterator = pendingOutputs.entrySet().iterator();
+		Iterator<Map.Entry<ItemStack, Long>> iterator = pendingOutputs.entrySet().iterator();
 		while (iterator.hasNext() && !outputBlocked(context)) {
-			Map.Entry<ItemStack, Integer> entry = iterator.next();
-			int requested = Math.max(0, entry.getValue());
+			Map.Entry<ItemStack, Long> entry = iterator.next();
+			long remaining = Math.max(0, entry.getValue());
+			int requested = (int) Math.min(Integer.MAX_VALUE, remaining);
 			if (requested <= 0) {
 				iterator.remove();
 				continue;
 			}
-			int accepted = directItem(context, entry.getKey(), requested, false);
+			int accepted = directItemToNeighbors(context, entry.getKey(), requested);
 			if (accepted <= 0) continue;
 			acceptedAny = true;
 			completer.consumePendingItemCount(accepted);
-			if (accepted >= requested) {
+			if (accepted >= remaining) {
 				iterator.remove();
 			} else {
-				entry.setValue(requested - accepted);
+				entry.setValue(remaining - accepted);
 			}
 		}
 		return acceptedAny;
 	}
 
-	private static int directItem(PbRecipeContext context, ItemStack template, int amount, boolean ae) {
-		try {
-			int handed = ae ? context.productivebeesgenesis$pushGeneratedItemToAe(template, amount)
-					: context.productivebeesgenesis$pushGeneratedItemToNeighbors(template, amount);
-			if (handed < 0 || handed > amount) throw new IllegalStateException("Invalid direct output receipt");
-			return handed;
-		} catch (RuntimeException | LinkageError failure) {
-			var custody = custody(context);
-			if (custody == null || custody.blocked()) throw failure;
-			return (int) custody.handoffItem(template, amount, ae ? "centrifuge-direct-ae" : "centrifuge-direct-neighbor",
-					() -> { throw new IllegalStateException("Direct output outcome uncertain", failure); });
-		}
+	private static int directItemToNeighbors(PbRecipeContext context, ItemStack template, int amount) {
+		int handed = context.productivebeesgenesis$pushGeneratedItemToNeighbors(template, amount);
+		if (handed < 0 || handed > amount) throw new IllegalStateException("Invalid direct output receipt");
+		return handed;
 	}
 
-	private static long directFluid(PbRecipeContext context, FluidStack template, long amount) {
-		try {
-			long handed = context.productivebeesgenesis$pushGeneratedFluidToAe(template, amount);
-			if (handed < 0 || handed > amount) throw new IllegalStateException("Invalid direct fluid receipt");
-			return handed;
-		} catch (RuntimeException | LinkageError failure) {
-			var custody = custody(context);
-			if (custody == null || custody.blocked()) throw failure;
-			return custody.handoffFluid(template, amount, "centrifuge-direct-ae-fluid",
-					() -> { throw new IllegalStateException("Direct fluid outcome uncertain", failure); });
-		}
+	static long directItemToAe(PbRecipeContext context, ItemStack template, long amount) {
+		long handed = context.productivebeesgenesis$pushGeneratedItemToAe(template, amount);
+		if (handed < 0 || handed > amount) throw new IllegalStateException("Invalid direct output receipt");
+		return handed;
+	}
+
+	static long directFluid(PbRecipeContext context, FluidStack template, long amount) {
+		long handed = context.productivebeesgenesis$pushGeneratedFluidToAe(template, amount);
+		if (handed < 0 || handed > amount) throw new IllegalStateException("Invalid direct fluid receipt");
+		return handed;
 	}
 
 	private static boolean canStorePendingFluidLocally(

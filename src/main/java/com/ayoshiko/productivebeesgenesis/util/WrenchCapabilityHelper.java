@@ -19,11 +19,11 @@ import java.util.Set;
 	 * 检测顺序（短路返回）：
 	 * <ol>
 	 *   <li>{@link MekanismUtils#canUseAsWrench} — MEK 配置器优先</li>
-	 *   <li>{@code c:tools/wrench} 通用扳手标签</li>
-	 *   <li>{@link MekanismItemAbilities#WRENCH_DISMANTLE} ItemAbility</li>
+	 *   <li>{@code forge:tools/wrench} 通用扳手标签</li>
+	 *   <li>{@code wrench_dismantle} 工具动作</li>
 	 *   <li>显式物品 ID 兜底（AE2 / OmniTools）</li>
 	 * </ol>
-	 * 模块 2 修复背景：AE2 扳手虽在 {@code c:tools/wrench} 与 MEK {@code configurators} 标签中，
+	 * AE2 扳手虽在 {@code forge:tools/wrench} 与 MEK {@code configurators} 标签中，
 	 * 但 MEK 内部 canUseAsWrench 会因 AE2 扳手暴露 {@code wrench_rotate} 等动作而排除之，
 	 * 故需要多重兜底以覆盖更多通用扳手。
 	 * <p>
@@ -33,9 +33,9 @@ import java.util.Set;
 	 */
 public final class WrenchCapabilityHelper {
 
-	/** 通用扳手标签 c:tools/wrench */
+	/** Forge 通用扳手标签。 */
 	private static final TagKey<Item> WRENCH_TAG = TagKey.create(
-			Registries.ITEM, new ResourceLocation("c", "tools/wrench"));
+			Registries.ITEM, new ResourceLocation("forge", "tools/wrench"));
 
 	/** 兜底匹配的扳手物品 ID（前 3 步判定失败时的最终保险） */
 	private static final Set<ResourceLocation> EXPLICIT_WRENCH_IDS = Set.of(

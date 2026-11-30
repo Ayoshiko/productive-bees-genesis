@@ -1,8 +1,11 @@
 package com.ayoshiko.productivebeesgenesis.logistics;
 
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.items.ItemHandlerHelper;
+
+import java.util.function.BooleanSupplier;
 
 /**
  * 物品推送助手，提供模拟容量与执行插入两个入口。
@@ -39,6 +42,46 @@ public final class ItemPushHelper {
 		return Math.max(0, stack.getCount() - remaining);
 	}
 
+	/** 与 NeoForge 相同的堆叠顺序；模拟期间能力失效后，不再返回旧目标的可抽取量。 */
+	static int simulateInsert(IItemHandler target, ItemStack stack, BooleanSupplier targetValid) {
+		if (target == null || stack.isEmpty() || !targetValid.getAsBoolean()) return 0;
+		if (target instanceof WholeInventoryItemSimulation simulation) {
+			int accepted = simulation.productivebeesgenesis$simulateWholeItemInsert(stack);
+			if (!targetValid.getAsBoolean()) return 0;
+			if (accepted != WholeInventoryItemSimulation.UNAVAILABLE) {
+				if (accepted < 0 || accepted > stack.getCount()) {
+					throw new IllegalStateException("Invalid whole-inventory simulation receipt");
+				}
+				return accepted;
+			}
+		}
+		ItemStack remaining = stack;
+		if (!stack.isStackable()) {
+			for (int slot = 0; !remaining.isEmpty(); slot++) {
+				int slots = target.getSlots();
+				if (!targetValid.getAsBoolean()) return 0;
+				if (slot >= slots) break;
+				remaining = target.insertItem(slot, remaining, true);
+				if (!targetValid.getAsBoolean()) return 0;
+			}
+		} else {
+			int slots = target.getSlots();
+			if (!targetValid.getAsBoolean()) return 0;
+			for (int pass = 0; pass < 2 && !remaining.isEmpty(); pass++) {
+				for (int slot = 0; slot < slots && !remaining.isEmpty(); slot++) {
+					ItemStack current = target.getStackInSlot(slot);
+					if (!targetValid.getAsBoolean()) return 0;
+					boolean candidate = pass == 0
+							? ItemStack.isSameItemSameTags(current, remaining) : current.isEmpty();
+					if (!candidate) continue;
+					remaining = target.insertItem(slot, remaining, true);
+					if (!targetValid.getAsBoolean()) return 0;
+				}
+			}
+		}
+		return Math.max(0, stack.getCount() - (remaining.isEmpty() ? 0 : remaining.getCount()));
+	}
+
 	/**
 	 * 执行插入，返回未被接收的剩余部分。
 	 *
@@ -53,20 +96,68 @@ public final class ItemPushHelper {
 
 	/** 每个能力调用独立结算；后续槽位异常不能抹掉之前已知的接收量。 */
 	public static ItemStack insert(IItemHandler target, ItemStack stack, OutputCustody custody, String destination) {
+		return insert(target, stack, custody, destination, () -> true);
+	}
+
+	/** 能力在接收回调内失效时，已接收前缀照常结算，未交付余量不再访问旧目标。 */
+	static ItemStack insert(IItemHandler target, ItemStack stack, OutputCustody custody, String destination,
+			BooleanSupplier targetValid) {
 		ItemStack remaining = stack.copy();
+		if (!targetValid.getAsBoolean()) return remaining;
+		if (target instanceof WholeInventoryItemSimulation insertion) {
+			boolean[] unavailable = {false};
+			int handed;
+			try {
+				handed = (int) custody.handoffItem(remaining, remaining.getCount(), destination, () -> {
+					if (!targetValid.getAsBoolean()) return 0;
+					int accepted = insertion.productivebeesgenesis$executeWholeItemInsert(remaining.copy());
+					unavailable[0] = accepted == WholeInventoryItemSimulation.UNAVAILABLE;
+					return unavailable[0] ? 0 : accepted;
+				});
+			} catch (RuntimeException | LinkageError failure) {
+				LogThrottle.error("item_output_handoff_preparation", "物品整库存外送登记失败，目标尚未执行，target={} remaining={}",
+						destination, remaining.getCount(), failure);
+				return remaining;
+			}
+			if (!unavailable[0]) {
+				remaining.shrink(handed);
+				return remaining;
+			}
+			if (!targetValid.getAsBoolean()) return remaining;
+		}
 		int slots;
-		try { slots = target.getSlots(); } catch (RuntimeException e) { return remaining; }
-		for (int pass = 0; pass < 2 && !remaining.isEmpty() && !custody.blocked(); pass++) {
-			for (int i = 0; i < slots && !remaining.isEmpty() && !custody.blocked(); i++) {
+		try {
+			slots = target.getSlots();
+		} catch (RuntimeException error) {
+			LogThrottle.error("item_output_slot_count", "物品输出目标槽数查询失败，target={}", destination, error);
+			return remaining;
+		}
+		for (int pass = 0; pass < 2 && !remaining.isEmpty() && !custody.externalOutputBlocked(); pass++) {
+			for (int i = 0; i < slots && !remaining.isEmpty() && !custody.externalOutputBlocked(); i++) {
+				if (!targetValid.getAsBoolean()) return remaining;
 				ItemStack current;
-				try { current = target.getStackInSlot(i); } catch (RuntimeException e) { return remaining; }
+				try {
+					current = target.getStackInSlot(i);
+				} catch (RuntimeException error) {
+					LogThrottle.error("item_output_slot_query", "物品输出目标槽查询失败，已交付前缀保留，target={} slot={} remaining={}",
+							destination, i, remaining.getCount(), error);
+					return remaining;
+				}
 				if (pass == 0 ? current.isEmpty() || !ItemStack.isSameItemSameTags(current, remaining) : !current.isEmpty()) continue;
 				int slot = i;
-				ItemStack offered = remaining.copy();
-				int handed = custody.handoffItem(offered, destination + "/" + slot, () -> {
-					ItemStack rest = target.insertItem(slot, offered.copy(), false);
-					return accepted(offered, rest);
-				});
+				int requested = remaining.getCount();
+				int handed;
+				try {
+					handed = (int) custody.handoffItem(remaining, requested, destination + "/" + slot, () -> {
+						if (!targetValid.getAsBoolean()) return 0;
+						ItemStack rest = target.insertItem(slot, remaining.copy(), false);
+						return accepted(remaining, rest);
+					});
+				} catch (RuntimeException | LinkageError failure) {
+					LogThrottle.error("item_output_handoff_preparation", "物品外送登记失败，接收方尚未执行；保留已知余量，target={} slot={} remaining={}",
+							destination, slot, remaining.getCount(), failure);
+					return remaining;
+				}
 				remaining.shrink(handed);
 			}
 		}
@@ -74,8 +165,15 @@ public final class ItemPushHelper {
 	}
 
 	public static int accepted(ItemStack offered, ItemStack rest) {
-		if (rest == null || (!rest.isEmpty() && (!ItemStack.isSameItemSameTags(offered, rest)
-				|| rest.getCount() > offered.getCount()))) throw new IllegalStateException("Invalid item receipt");
-		return offered.getCount() - (rest.isEmpty() ? 0 : rest.getCount());
+		return accepted(offered, offered.getCount(), rest);
+	}
+
+	/** 请求量独立于模板；接收方只得到副本，回执仍核对完整身份与原请求上限。 */
+	public static int accepted(ItemStack template, int requested, ItemStack rest) {
+		if (requested < 0 || rest == null || (!rest.isEmpty()
+				&& (!ItemStack.isSameItemSameTags(template, rest) || rest.getCount() > requested))) {
+			throw new IllegalStateException("Invalid item receipt");
+		}
+		return requested - (rest.isEmpty() ? 0 : rest.getCount());
 	}
 }

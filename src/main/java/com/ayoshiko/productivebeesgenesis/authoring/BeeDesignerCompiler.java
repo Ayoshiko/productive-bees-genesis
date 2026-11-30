@@ -6,16 +6,14 @@ import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
-import cy.jdkdigital.productivelib.common.recipe.TagOutputRecipe;
 import cy.jdkdigital.productivebees.setup.BeeReloadListener;
 import cy.jdkdigital.productivebees.util.BeeCreator;
-import cy.jdkdigital.productivebees.common.crafting.conditions.BeeExistsCondition;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.crafting.Recipe;
@@ -23,6 +21,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraftforge.common.crafting.conditions.ICondition;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -47,8 +46,12 @@ public final class BeeDesignerCompiler {
 
 	static void validate(JsonObject document, MinecraftServer server, Set<ResourceLocation> batchBees) {
 		HolderLookup.Provider registries = server.registryAccess();
-		validateStructure(document);
+		validateImportedStructure(document);
 		ResourceLocation bee = new ResourceLocation(string(document, "id"));
+		boolean nativeBee = BeeDesignerNativeBees.contains(bee);
+		if (nativeBee || BeeDesignerNativeBees.recipesOnly(document)) {
+			BeeDesignerNativeBees.validate(document);
+		}
 		JsonObject definition = document.getAsJsonObject("definition");
 		if (definition == null) {
 			throw new IllegalArgumentException("Missing bee definition");
@@ -147,7 +150,9 @@ public final class BeeDesignerCompiler {
 			}
 		}
 		conditions(definition, "conditions", server, bee, batchBees);
-		BeeCreator.create(bee, definition.deepCopy());
+		if (!nativeBee) {
+			BeeCreator.create(bee, definition.deepCopy());
+		}
 		JsonObject recipes = document.getAsJsonObject("recipes");
 		if (recipes == null || recipes.size() > 64) {
 			throw new IllegalArgumentException("A bee can contain at most 64 recipes");
@@ -159,7 +164,8 @@ public final class BeeDesignerCompiler {
 						|| !BeeDesignerReader.belongs(recipe, bee.toString())) {
 					throw new IllegalArgumentException("Recipe is not supported or does not belong to bee: " + entry.getKey());
 				}
-				conditions(recipe, "neoforge:conditions", server, bee, batchBees);
+				conditions(recipe, com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.CONDITIONS, server, bee, batchBees);
+				conditions(recipe, com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.LEGACY_CONDITIONS, server, bee, batchBees);
 				if (BeeDesignerMachineRecipes.host(recipe) != null) {
 					BeeDesignerMachineRecipes.recipeIdentity(recipe, entry.getKey());
 					BeeDesignerMachineRuntime.validate(recipe, server);
@@ -168,7 +174,7 @@ public final class BeeDesignerCompiler {
 				if (BeeDesignerWorldConversions.supports(recipe.get("type").getAsString())) {
 					BeeDesignerWorldConversions.validate(recipe, bee.toString());
 				}
-				com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.CODEC.parse(JsonOps.INSTANCE, recipe).getOrThrow(false, message -> {});
+				com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.decode(recipe);
 				for (String field : new String[]{"parent1", "parent2", "source", "offspring", "bee"}) {
 					if (recipe.has(field) && recipe.get(field).isJsonPrimitive()) {
 						ResourceLocation reference = new ResourceLocation(recipe.get(field).getAsString());
@@ -203,6 +209,11 @@ public final class BeeDesignerCompiler {
 		}
 	}
 
+	static void validateImportedStructure(JsonObject document) {
+		validateStructure(document);
+		BeeDesignerFieldTypes.validateDefinition(document.getAsJsonObject("definition"));
+	}
+
 	static void validateStructure(JsonObject document) {
 		BeeDesignerProtocol.parse(document.toString());
 		integer(document.get("schema_version"), "schema_version", 1, 1);
@@ -221,6 +232,7 @@ public final class BeeDesignerCompiler {
 			throw new IllegalArgumentException("Missing definition, recipes or names object");
 		}
 		validateNames(document.getAsJsonObject("names"));
+		BeeDesignerIdentity.validateAliases(document);
 		BeeDesignerCredits.validateDocument(document);
 		BeeDesignerLifecycle.validate(document);
 		if (document.has("disabled_recipes")) {
@@ -331,7 +343,7 @@ public final class BeeDesignerCompiler {
 				ResourceLocation bee = new ResourceLocation(string(object, "bee"));
 				if (bee.equals(draftBee) || batchBees.contains(bee)) {
 					object.remove("bee");
-					object.addProperty("type", "neoforge:true");
+					object.addProperty("type", "forge:true");
 				}
 			}
 			object.asMap().values().forEach(entry -> resolveBatchConditions(entry, draftBee, batchBees));
@@ -384,26 +396,42 @@ public final class BeeDesignerCompiler {
 		languages.add("en_us", new JsonObject());
 		JsonObject index = new JsonObject();
 		Map<String, String> names = new LinkedHashMap<>();
+		Map<String, String> definitionOwners = new LinkedHashMap<>();
+		Map<String, Set<String>> disabledRecipes = new LinkedHashMap<>();
         Map<String, JsonObject> sharedRecipes = new LinkedHashMap<>();
         Set<String> retired = BeeDesignerLifecycle.retiredIds(documents);
 		for (var entry : documents.entrySet()) {
 			JsonObject document = com.google.gson.JsonParser.parseString(entry.getValue()).getAsJsonObject();
 			document.remove("_editor_recovery");
+			document.remove(BeeDesignerIdentity.MIGRATION);
 			validateStructure(document);
 			if (BeeDesignerMyriad.recipesOnly(document)) {
 				BeeDesignerMyriad.validateRecipes(document, document);
 			}
 			ResourceLocation bee = new ResourceLocation(document.get("id").getAsString());
-			if (!entry.getKey().equals(bee.toString())) {
-				throw new IllegalArgumentException("Managed index identity mismatch");
+			if (BeeDesignerNativeBees.contains(bee) || BeeDesignerNativeBees.recipesOnly(document)) {
+				BeeDesignerNativeBees.validate(document);
 			}
-			if (names.putIfAbsent(BeeDesignerDocument.translationKey(bee.toString()), bee.toString()) != null) {
-				throw new IllegalArgumentException("PB name key is shared by bees with the same path: " + bee.getPath());
+			if (!entry.getKey().equals(bee.toString())) {
+				throw new IllegalArgumentException("designer.error.collection_identity");
+			}
+			String previousName = names.putIfAbsent(BeeDesignerDocument.translationKey(bee.toString()), bee.toString());
+			if (previousName != null) {
+				throw new IllegalArgumentException("designer.error.export_name_collision|" + bee.getPath() + "|" + previousName + "|" + bee);
 			}
 			ResourceLocation definition = new ResourceLocation(document.get("definition_path").getAsString());
-			if (!BeeDesignerMyriad.recipesOnly(document)) {
-				putFile(files, "data/" + definition.getNamespace() + "/productivebees/" + definition.getPath() + ".json",
-						document.get("definition").toString());
+			if (!BeeDesignerMyriad.recipesOnly(document) && !BeeDesignerNativeBees.recipesOnly(document)) {
+				putDefinition(files, definitionOwners, "data/" + definition.getNamespace() + "/productivebees/" + definition.getPath() + ".json",
+						document.get("definition").toString(), bee.toString());
+				if (document.has(BeeDesignerIdentity.ALIASES)) {
+					for (String alias : document.getAsJsonObject(BeeDesignerIdentity.ALIASES).keySet()) {
+						ResourceLocation oldPath = new ResourceLocation(alias);
+						JsonObject compatible = document.getAsJsonObject("definition").deepCopy();
+						compatible.addProperty(BeeDesignerIdentity.TARGET, bee.toString());
+						putDefinition(files, definitionOwners, "data/" + oldPath.getNamespace() + "/productivebees/" + oldPath.getPath() + ".json",
+								compatible.toString(), bee.toString());
+					}
+				}
 			}
 			for (var recipe : document.getAsJsonObject("recipes").entrySet()) {
 				ResourceLocation id = new ResourceLocation(recipe.getKey());
@@ -411,27 +439,19 @@ public final class BeeDesignerCompiler {
                 JsonObject source = recipe.getValue().getAsJsonObject();
                 JsonObject previous = sharedRecipes.putIfAbsent(recipe.getKey(), source);
                 if (previous != null) {
-                    if (!previous.equals(source) || !(BeeDesignerDocument.text(source, "type", "").equals("productivebees:bee_spawning")
-                            || BeeDesignerWorldConversions.supports(BeeDesignerDocument.text(source, "type", "")))
+					if (!previous.equals(source) || !BeeDesignerLifecycle.recipeOwners(source).contains(bee.toString())
                             || !BeeDesignerReader.belongs(source, bee.toString())) {
                         throw new IllegalArgumentException("designer.error.shared_recipe_conflict|" + recipe.getKey());
                     }
                     continue;
                 }
-                JsonObject active = BeeDesignerLifecycle.activeRecipe(document, source, retired);
-                if (active != null) {
-                    active = active.deepCopy();
-                    active.addProperty("productivebeesgenesis:designer_recipe", true);
-                }
-				putFile(files, "data/" + id.getNamespace() + "/recipes/" + id.getPath() + ".json", active == null
-						? "{\"type\":\"minecraft:crafting_shapeless\",\"conditions\":[{\"type\":\"forge:false\"}]}" : com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.toForge(active).toString());
+				JsonObject active = BeeDesignerLifecycle.activeRecipe(document, source, retired);
+				putFile(files, BeeDesignerPackLayout.recipePackPath(id), nativeRecipe(active));
 			}
 			if (document.has("disabled_recipes")) {
 				for (JsonElement value : document.getAsJsonArray("disabled_recipes")) {
 					if (!document.getAsJsonObject("recipes").has(value.getAsString())) {
-						ResourceLocation id = new ResourceLocation(value.getAsString());
-						putFile(files, "data/" + id.getNamespace() + "/recipes/" + id.getPath() + ".json",
-								"{\"type\":\"minecraft:crafting_shapeless\",\"conditions\":[{\"type\":\"forge:false\"}]}");
+						disabledRecipes.computeIfAbsent(value.getAsString(), unused -> new HashSet<>()).add(bee.toString());
 					}
 				}
 			}
@@ -441,18 +461,52 @@ public final class BeeDesignerCompiler {
 			}
 			index.add(entry.getKey(), document);
 		}
+		for (var disabled : disabledRecipes.entrySet()) {
+			String recipe = disabled.getKey();
+			JsonObject retained = sharedRecipes.get(recipe);
+			if (retained != null) {
+				if (disabled.getValue().stream().anyMatch(owner -> BeeDesignerReader.belongs(retained, owner))) {
+					throw new IllegalArgumentException("designer.error.shared_recipe_conflict|" + recipe);
+				}
+				continue;
+			}
+			ResourceLocation id = new ResourceLocation(recipe);
+			putFile(files, BeeDesignerPackLayout.recipePackPath(id), nativeRecipe(null));
+		}
 		for (var language : languages.entrySet()) {
 			files.put("assets/productivebees/lang/" + language.getKey() + ".json", language.getValue().toString());
 		}
 		files.put("data/productivebeesgenesis/bee_designer/index.json", index.toString());
-		files.put("pack.mcmeta", "{\"pack\":{\"pack_format\":15,\"description\":\"Bee Designer managed data\"}}");
+		files.put("pack.mcmeta", BeeDesignerPackLayout.metadata(net.minecraft.server.packs.PackType.SERVER_DATA,
+				"Bee Designer managed data"));
 		BeeDesignerStore.validateFiles(files);
 		return Map.copyOf(files);
 	}
 
-	private static void putFile(Map<String, String> files, String path, String content) {
-		if (path.contains("..") || path.startsWith("/") || path.contains("\\") || files.putIfAbsent(path, content) != null) {
-			throw new IllegalArgumentException("Duplicate or unsafe generated path: " + path);
+	static String nativeRecipe(JsonObject active) {
+		if (active == null) {
+			return "{\"type\":\"minecraft:crafting_shapeless\",\"conditions\":[{\"type\":\"forge:false\"}]}";
 		}
+		JsonObject recipe = com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.toForge(
+				BeeDesignerCraftingExport.compact(active));
+		recipe.addProperty("productivebeesgenesis:designer_recipe", true);
+		return recipe.toString();
+	}
+
+	private static void putFile(Map<String, String> files, String path, String content) {
+		if (path.contains("..") || path.startsWith("/") || path.contains("\\")) {
+			throw new IllegalArgumentException("designer.error.generated_path_unsafe|" + path);
+		}
+		if (files.putIfAbsent(path, content) != null) {
+			throw new IllegalArgumentException("designer.error.generated_path_duplicate|" + path);
+		}
+	}
+
+	private static void putDefinition(Map<String, String> files, Map<String, String> owners, String path, String content, String bee) {
+		String previous = owners.putIfAbsent(path, bee);
+		if (previous != null) {
+			throw new IllegalArgumentException("designer.error.definition_collision|" + path + "|" + previous + "|" + bee);
+		}
+		putFile(files, path, content);
 	}
 }

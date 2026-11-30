@@ -14,7 +14,6 @@ import net.minecraft.world.entity.animal.Bee;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
-import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -152,6 +151,15 @@ public abstract class BeeHelperMixin {
 	@Unique
 	private static List<ItemStack> productivebeesgenesis$mergeItemStacks(List<ItemStack> source) {
 		return ItemStackMergeHelper.mergeStacks(source);
+	}
+
+	@Inject(method = "getBeeProduce", at = @At("HEAD"), cancellable = true, remap = false)
+	private static void productivebeesgenesis$disabledMyriadProduce(Level level, Bee bee,
+			boolean hasCombBlockUpgrade, double modifier, CallbackInfoReturnable<List<ItemStack>> result) {
+		if (bee instanceof ConfigurableBee configurable
+				&& MyriadCreationsEventHandler.isMyriadCreationsDisabled(ResourceLocation.tryParse(configurable.getBeeType()))) {
+			result.setReturnValue(new ArrayList<>());
+		}
 	}
 
 	@Inject(method = "getBeeProduce", remap=false, at = @At("RETURN"), cancellable = true)

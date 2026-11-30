@@ -1,10 +1,14 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
-import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.inventory.TieredInputSlot;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.ICachedRecipeBatchAccel;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputLedger;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
+import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicEnergyContainerAccessor;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.RecipeCacheLookupMonitorAccessor;
+import com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits;
 import com.ayoshiko.productivebeesgenesis.util.InputValidationCache;
 import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
@@ -54,6 +58,39 @@ public final class MekCentrifugeFactoryHelper {
 	private MekCentrifugeFactoryHelper() {
 	}
 
+	/** 父构造已装配库存，处理器赋值后只绑定一次，槽准入直接复用稳定所有者。 */
+	public static void bindSettlements(PbRecipeContext context, PbRecipeProcessor processor) {
+		for (int lane = 0; lane < context.processes(); lane++) {
+			bindInputSettlement(lane, context.inputSlot(lane), processor);
+			bindOutputSettlement(context, lane, 0, context.primaryOutputSlot(lane), processor);
+			IInventorySlot secondary = context.secondaryOutputSlot(lane);
+			if (secondary != null) bindOutputSettlement(context, lane, 1, secondary, processor);
+			IInventorySlot tertiary = context.tertiaryOutputSlot(lane);
+			if (tertiary != null) bindOutputSettlement(context, lane, 2, tertiary, processor);
+		}
+	}
+
+	private static void bindOutputSettlement(PbRecipeContext context, int lane, int slotIndex, IInventorySlot slot,
+			PbRecipeProcessor processor) {
+		TieredInputSlot tiered = (TieredInputSlot) slot;
+		tiered.productivebeesgenesis$setOutputExtractionAllowed(() ->
+				!OutputCustody.of(context).localOutputBlocked()
+						&& !OutputCustody.of(context).localItemBlocked(lane * 3 + slotIndex)
+						&& !Ae2OutputLedger.blocks(context, lane, slotIndex)
+						&& (slotIndex != 0 || !processor.smeltingOutputLocked(lane)));
+		tiered.productivebeesgenesis$setOutputInsertionAllowed(() ->
+				!Ae2OutputLedger.blocks(context, lane, slotIndex)
+						&& (slotIndex != 0 || !processor.smeltingOutputLocked(lane)));
+	}
+
+	/** 已付熔炼余量仍拥有原输入；普通菜单及自动化仅隔离这一车道。 */
+	private static void bindInputSettlement(int lane, IInventorySlot slot, PbRecipeProcessor processor) {
+		TieredInputSlot tiered = (TieredInputSlot) slot;
+		BooleanSupplier allowed = () -> !processor.smeltingInputLocked(lane);
+		tiered.productivebeesgenesis$setOutputInsertionAllowed(allowed);
+		tiered.productivebeesgenesis$setOutputExtractionAllowed(allowed);
+	}
+
 	/** Forces Mekanism to resolve the active recipe again after a per-tile recipe mode change. */
 	public static void invalidateRecipeMonitor(
 			mekanism.common.recipe.lookup.monitor.RecipeCacheLookupMonitor<?> monitor) {
@@ -64,12 +101,17 @@ public final class MekCentrifugeFactoryHelper {
 
 	/** Cached global smelting-compat master switch (refreshed on config load/reload, volatile read per probe). */
 	private static volatile boolean cachedSmeltingCompatGlobalEnabled = true;
+	private static volatile long runtimeConfigRevision;
 
-	/** Refresh the cached global smelting-compat master switch (called from ModConfigEvent listeners). */
-	public static void refreshSmeltingCompatConfig() {
-		cachedSmeltingCompatGlobalEnabled = ModConfig.SERVER != null
-				&& ModConfig.SERVER.mekCentrifugeSmeltingCompatEnabled != null
-				&& ModConfig.SERVER.mekCentrifugeSmeltingCompatEnabled.get();
+	/** 在游戏线程发布配置快照，避免监听线程改动运行时配方状态。 */
+	public static void publishSmeltingCompatConfig(boolean enabled) {
+		cachedSmeltingCompatGlobalEnabled = enabled;
+		// ServerConfigRuntime 在重置或发布整份配置时调用，产出缓存共用此代际。
+		runtimeConfigRevision++;
+	}
+
+	static long runtimeConfigRevision() {
+		return runtimeConfigRevision;
 	}
 
 	/**
@@ -94,136 +136,162 @@ public final class MekCentrifugeFactoryHelper {
 	/** 输出检查谓词 — 验证SMELTING配方输出与现有输出槽物品是否可堆叠 */
 	public static final TriPredicate<ItemStackToItemStackRecipe, ItemStack, ItemStack> OUTPUT_CHECK =
 			(recipe, input, output) -> InventoryUtils.areItemsStackable(recipe.getOutput(input), output);
-
 	/**
-	 * 轻量推进熔炼配方，并将本批次的虚拟 tick 能耗合并为一次容器写入。
-	 * <br/>
-	 * 已注入批处理接口的 lane 共享同一个 {@link BatchEnergyLedger}：每次配方计算只从
-	 * 「本地能量 - 已记账能量」读取预算，虚拟 tick 期间不访问 AE2 网络，
-	 * 批次结束后统一从 Mekanism 能量容器提取累计能耗。
-	 *
-	 * @param monitors 工厂的配方缓存监视器
-	 * @param batchMultiplier 批量倍率（≥2 时才有补调意义）
-	 * @param energyContainer 工厂本地能量容器
-	 * @return 是否有任意一次补调执行
+	 * 轻量推进熔炼配方；各车道独立准备与结算，虚拟 tick 共用一次本地能量扣账。
 	 */
 	public static boolean runLightSmeltingTicks(@NotNull RecipeCacheLookupMonitor<?>[] monitors,
-			int batchMultiplier, @NotNull MachineEnergyContainer<?> energyContainer) {
-		if (batchMultiplier <= 1 || monitors.length == 0) {
-			return false;
-		}
+			int batchMultiplier, @NotNull MachineEnergyContainer<?> energyContainer, PbRecipeProcessor processor) {
+		if (batchMultiplier <= 1 || monitors.length == 0) return false;
 		BatchEnergyLedger ledger = new BatchEnergyLedger();
-		List<ICachedRecipeBatchAccel> acceleratedRecipes = new ArrayList<>();
-		List<CachedRecipe<?>> cachedRecipes = currentSmeltingRecipes(monitors);
-		if (cachedRecipes.isEmpty()) {
-			return false;
-		}
-		int extraTicks = batchMultiplier - 1;
-		for (CachedRecipe<?> cached : cachedRecipes) {
-			if (cached instanceof ICachedRecipeBatchAccel accel) {
-				accel.productivebeesgenesis$bindBatchEnergyLedger(ledger);
-				accel.productivebeesgenesis$startBatch(extraTicks);
-				acceleratedRecipes.add(accel);
-			}
-		}
-
-		boolean updated = false;
 		try (BatchEnergyLedger.Scope ignored = BatchEnergyLedger.activate(ledger)) {
-			for (int index = 0; index < cachedRecipes.size(); index++) {
-				CachedRecipe<?> cached = cachedRecipes.get(index);
-				if (cached instanceof ICachedRecipeBatchAccel accel) {
-					// 一次完整计算 + 预算内字段级推进；跨周期时自动回到完整计算。
-					for (int j = 0; j < extraTicks; j++) {
-						cached.process();
-						updated = true;
-						if (accel.productivebeesgenesis$isBatchExhausted()) {
-							break;
-						}
-					}
-				} else {
-					// Mixin 未应用时保留原版逐 tick 回退；正常路径不会进入这里。
-					for (int j = 0; j < extraTicks; j++) {
-						cached.process();
-						updated = true;
-					}
-				}
+			CachedRecipe<?>[] cached = currentSmeltingRecipes(monitors, processor);
+			try {
+				return runSmeltingExtraTicks(cached, batchMultiplier - 1, ledger, processor);
+			} finally {
+				finishSmeltingBatch(cached, ledger, energyContainer, processor);
 			}
-		} finally {
-			for (ICachedRecipeBatchAccel accel : acceleratedRecipes) {
-				accel.productivebeesgenesis$finishBatch();
-			}
-			ledger.flush(energyContainer);
 		}
-		return updated;
 	}
 
-	/**
-	 * Runs one complete SMELTING tick and its accelerated remainder under one energy ledger.
-	 * <p>
-	 * This mirrors the PB batch boundary: the first real tick and all virtual ticks only
-	 * accumulate energy, then the caller's container is charged once. Recipes are read after
-	 * the full tick so newly created or replaced monitor caches receive the accelerated remainder.
-	 */
+	/** 首个真实 tick 与补 tick 共用原账本，车道准备故障不退出后续健康车道。 */
 	public static boolean runSmeltingBatch(@NotNull RecipeCacheLookupMonitor<?>[] monitors,
 			int batchMultiplier, @NotNull MachineEnergyContainer<?> energyContainer,
-			@NotNull BooleanSupplier fullTick) {
-		if (batchMultiplier <= 1 || monitors.length == 0) {
-			return fullTick.getAsBoolean();
-		}
-
+			@NotNull BooleanSupplier fullTick, PbRecipeProcessor processor) {
+		if (batchMultiplier <= 1 || monitors.length == 0) return fullTick.getAsBoolean();
 		BatchEnergyLedger ledger = new BatchEnergyLedger();
-		List<ICachedRecipeBatchAccel> acceleratedRecipes = new ArrayList<>();
-		boolean updated = false;
+		CachedRecipe<?>[] cached = new CachedRecipe<?>[monitors.length];
 		try (BatchEnergyLedger.Scope ignored = BatchEnergyLedger.activate(ledger)) {
-			// AE2 注能是否触发容器 listener 取决于兼容工厂的父类接线；显式解除旧暂停，
-			// 保证本次完整计算能在预算充足时立即清除 NOT_ENOUGH_ENERGY。
-			for (RecipeCacheLookupMonitor<?> monitor : monitors) {
-				monitor.onContentsChanged();
+			try {
+				for (int lane = 0; lane < monitors.length; lane++) {
+					try {
+						monitors[lane].onChange();
+						processor.markLaneRecovery(lane, "熔炼解除旧断电暂停");
+					} catch (RuntimeException | LinkageError failure) {
+						processor.reportLaneFailure(lane, "熔炼解除旧断电暂停", failure);
+					}
+				}
+				boolean updated = fullTick.getAsBoolean();
+				cached = currentSmeltingRecipes(monitors, processor);
+				return runSmeltingExtraTicks(cached, batchMultiplier - 1, ledger, processor) || updated;
+			} finally {
+				finishSmeltingBatch(cached, ledger, energyContainer, processor);
 			}
-			// 先完整执行一次，让监视器创建、替换并正常清除各 lane 的错误状态。
-			// 作用域会让本次完整 tick（包括新建缓存）只向账本记账，不立即写能量容器。
-			updated = fullTick.getAsBoolean();
-			int extraTicks = batchMultiplier - 1;
-			List<CachedRecipe<?>> cachedRecipes = currentSmeltingRecipes(monitors);
-			for (CachedRecipe<?> cached : cachedRecipes) {
-				if (cached instanceof ICachedRecipeBatchAccel accel) {
+		}
+	}
+
+	/** 首 tick 原 monitor 负责缓存更新；准备异常无资产副作用，下一真实 tick 可自然重试。 */
+	public static boolean processSmeltingMonitor(PbRecipeProcessor processor, int lane, BooleanSupplier updateAndProcess) {
+		try {
+			if (!processor.prepareSmeltingLane(lane)) return false;
+			boolean updated = updateAndProcess.getAsBoolean();
+			processor.markLaneRecovery(lane, "熔炼缓存准备");
+			return updated;
+		} catch (RuntimeException | LinkageError failure) {
+			processor.reportLaneFailure(lane, "熔炼缓存准备", failure);
+			return false;
+		}
+	}
+
+	private static CachedRecipe<?>[] currentSmeltingRecipes(@NotNull RecipeCacheLookupMonitor<?>[] monitors,
+			PbRecipeProcessor processor) {
+		CachedRecipe<?>[] cached = new CachedRecipe<?>[monitors.length];
+		for (int lane = 0; lane < monitors.length; lane++) {
+			try {
+				if (processor.canProcessSmeltingLane(lane)) {
+					cached[lane] = monitors[lane].getCachedRecipe(lane);
+					processor.markLaneRecovery(lane, "熔炼缓存快照读取");
+				}
+			} catch (RuntimeException | LinkageError failure) {
+				processor.reportLaneFailure(lane, "熔炼缓存快照读取", failure);
+			}
+		}
+		return cached;
+	}
+
+	private static boolean runSmeltingExtraTicks(CachedRecipe<?>[] cached, int ticks,
+			BatchEnergyLedger ledger, PbRecipeProcessor processor) {
+		boolean updated = false;
+		for (int lane = 0; lane < cached.length; lane++) {
+			CachedRecipe<?> recipe = cached[lane];
+			if (recipe == null) continue;
+			if (recipe instanceof ICachedRecipeBatchAccel accel) {
+				try {
 					accel.productivebeesgenesis$bindBatchEnergyLedger(ledger);
-					accel.productivebeesgenesis$startBatch(extraTicks);
-					acceleratedRecipes.add(accel);
+					accel.productivebeesgenesis$startBatch(ticks);
+					processor.markLaneRecovery(lane, "熔炼加速准备");
+				} catch (RuntimeException | LinkageError failure) {
+					processor.reportLaneFailure(lane, "熔炼加速准备", failure);
+					continue;
 				}
 			}
-			for (int index = 0; index < cachedRecipes.size(); index++) {
-				CachedRecipe<?> cached = cachedRecipes.get(index);
-				if (cached instanceof ICachedRecipeBatchAccel accel) {
-					for (int j = 0; j < extraTicks && !accel.productivebeesgenesis$isBatchExhausted(); j++) {
-						cached.process();
-						updated = true;
-					}
-				} else {
-					for (int j = 0; j < extraTicks; j++) {
-						cached.process();
-						updated = true;
-					}
+			try {
+				for (int tick = 0; tick < ticks && processor.canProcessSmeltingLane(lane); tick++) {
+					if (recipe instanceof ICachedRecipeBatchAccel accel
+							&& accel.productivebeesgenesis$isBatchExhausted()) break;
+					recipe.process();
+					updated = true;
 				}
+			} catch (RuntimeException | LinkageError failure) {
+				// 本模组正式缓存自行核对输入和输出；未知第三方缓存仍保管原车道，不能重跑。
+				processor.smeltingWork().retainUnknownProcess(lane, "processing", failure);
 			}
-		} finally {
-			for (ICachedRecipeBatchAccel accel : acceleratedRecipes) {
-				accel.productivebeesgenesis$finishBatch();
-			}
-			ledger.flush(energyContainer);
 		}
 		return updated;
 	}
 
-	/** 在完整 tick 后读取监视器当前持有的缓存，避免继续处理已被替换的旧引用。 */
-	private static List<CachedRecipe<?>> currentSmeltingRecipes(
-			@NotNull RecipeCacheLookupMonitor<?>[] monitors) {
-		List<CachedRecipe<?>> cachedRecipes = new ArrayList<>(monitors.length);
-		for (int i = 0; i < monitors.length; i++) {
-			CachedRecipe<?> cached = monitors[i].getCachedRecipe(i);
-			if (cached != null) cachedRecipes.add(cached);
+	private static void finishSmeltingBatch(CachedRecipe<?>[] cached, BatchEnergyLedger ledger,
+			MachineEnergyContainer<?> energyContainer, PbRecipeProcessor processor) {
+		for (int lane = 0; lane < cached.length; lane++) {
+			if (!(cached[lane] instanceof ICachedRecipeBatchAccel accel)) continue;
+			try {
+				accel.productivebeesgenesis$finishBatch();
+				processor.markLaneRecovery(lane, "熔炼加速窗口关闭");
+			} catch (RuntimeException | LinkageError failure) {
+				// finishBatch 的正式实现只撤销纯内存窗口，没有输入、输出或费用接收副作用。
+				processor.reportLaneFailure(lane, "熔炼加速窗口关闭", failure);
+			}
 		}
-		return cachedRecipes;
+		long requested = ledger.pendingEnergy();
+		if (requested == 0) return;
+		long before;
+		try {
+			before = ForgeEnergyUnits.toFe(energyContainer.getEnergy());
+		} catch (RuntimeException | LinkageError failure) {
+			processor.smeltingWork().retainEnergy(requested, false, failure);
+			ledger.reset();
+			return;
+		}
+		long charged;
+		try {
+			charged = ForgeEnergyUnits.extractFe(energyContainer, requested, mekanism.api.Action.EXECUTE,
+					mekanism.api.AutomationType.INTERNAL);
+		} catch (RuntimeException | LinkageError failure) {
+			boolean unknown = false;
+			charged = 0;
+			try {
+				charged = before - ForgeEnergyUnits.toFe(((BasicEnergyContainerAccessor) energyContainer).productivebeesgenesis$getStored());
+				if (charged < 0 || charged > requested) throw new IllegalStateException("Smelting energy debit cannot be reconciled");
+			} catch (RuntimeException | LinkageError readFailure) {
+				failure.addSuppressed(readFailure);
+				unknown = true;
+			}
+			if (unknown) {
+				processor.smeltingWork().retainEnergy(requested, true, failure);
+			} else if (charged < requested) {
+				processor.smeltingWork().retainEnergy(requested - charged, false, failure);
+			} else {
+				processor.reportLaneFailure(0, "熔炼能量扣账通知已结算", failure);
+			}
+			ledger.reset();
+			return;
+		}
+		if (charged != requested) {
+			processor.smeltingWork().retainEnergy(requested - charged, false,
+					new IllegalStateException("Smelting batch energy was only partly debited"));
+		} else {
+			processor.markLaneRecovery(0, "熔炼能量扣账通知已结算");
+		}
+		ledger.reset();
 	}
 
 	/** 工厂跟踪的配方错误类型（原版工厂构造函数使用） */
@@ -245,7 +313,6 @@ public final class MekCentrifugeFactoryHelper {
 			SingleItem<ItemStackToItemStackRecipe>> getSmeltingRecipeType() {
 		return MekanismRecipeType.SMELTING;
 	}
-
 	/** 返回SMELTING JEI配方查看器类型 */
 	@NotNull
 	public static MekanismJEIRecipeType<ItemStackToItemStackRecipe> getSmeltingRecipeViewerType() {
@@ -297,7 +364,7 @@ public final class MekCentrifugeFactoryHelper {
 			@NotNull Level level, @NotNull ItemStack stack,
 			@NotNull PbRecipeProcessor pbProcessor, boolean allowSmelting) {
 		// 万象创世蜜脾/蜜脾块由动态特殊路径处理，没有静态 PB CentrifugeRecipe。
-		// 必须在 SMELTING 查询前显式接受，否则整合包为 c:honeycombs 注册的
+		// 必须在 SMELTING 查询前显式接受，否则整合包为 forge:honeycombs 注册的
 		// 熔炼配方会抢占输入，或在熔炼兼容关闭时把万象物品误判为无效。
 		if (MyriadCreationsEventHandler.isMyriadCreationsItem(stack)) {
 			return new InputValidationCache.ValidationResult(true, null,
@@ -385,13 +452,10 @@ public final class MekCentrifugeFactoryHelper {
 		int batchMultiplier = pbProcessor.consumeTickMultiplier();
 		// PB配方独立处理 — 只处理非SMELTING配方且输入不为空的进程
 		int processStart = pbProcessor.getAndAdvanceProcessStart(processes);
-		int remainingInputLanes = 0;
-		for (int i = 0; i < processes; i++) {
-			if (!inputSlots.get(i).getStack().isEmpty()) remainingInputLanes++;
-		}
+		int remainingInputLanes = pbProcessor.countFactoryInputLanes(inputSlots);
 		// Remaining PB energy budget for this tick; debit only actual consumption so
 		// a shared buffer cannot be over-committed across parallel lanes.
-		long remainingEnergy = Math.max(0L, com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy()));
+		long remainingEnergy = Math.max(0L, ForgeEnergyUnits.toFe(energyContainer.getEnergy()));
 		for (int processOffset = 0; processOffset < processes; processOffset++) {
 			int i = (processStart + processOffset) % processes;
 			ItemStack input = inputSlots.get(i).getStack();
@@ -400,7 +464,7 @@ public final class MekCentrifugeFactoryHelper {
 				continue;
 			}
 			// PB配方短路 — 万象创世蜜脾/蜜脾块或有PB离心配方的物品跳过 SMELTING 检查
-			// 原因：modularbees 为 c:honeycombs tag 注册了熔炼配方，导致所有 PB 蜜脾被 hasSmeltingRecipe 误判
+			// 原因：modularbees 为 forge:honeycombs tag 注册了熔炼配方，导致所有 PB 蜜脾被 hasSmeltingRecipe 误判
 			long processEnergyBudget = PbProcessFairness.energyBudget(
 					remainingEnergy, remainingInputLanes);
 			remainingInputLanes--;
@@ -414,14 +478,14 @@ public final class MekCentrifugeFactoryHelper {
 			}
 			if (isMyriad || preFoundRecipe != null) {
 				pbProcessor.setTickMultiplier(batchMultiplier);
-				long energyBeforeProcess = com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy());
+				long energyBeforeProcess = ForgeEnergyUnits.toFe(energyContainer.getEnergy());
 				if (pbProcessor.tryProcessPbRecipe(i, preFoundRecipe, processEnergyBudget)) {
 					context.setPbActiveState(true, i);
 				} else {
 					context.productivebeesgenesis$onProcessDeactivated(i);
 				}
 				remainingEnergy = Math.max(0L,
-						remainingEnergy - Math.max(0L, energyBeforeProcess - com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy())));
+						remainingEnergy - Math.max(0L, energyBeforeProcess - ForgeEnergyUnits.toFe(energyContainer.getEnergy())));
 				continue;
 			}
 			// 缓存SMELTING配方检查结果，输入变更时才重新查询
@@ -435,7 +499,7 @@ public final class MekCentrifugeFactoryHelper {
 				continue;
 			}
 			pbProcessor.setTickMultiplier(batchMultiplier);
-			long energyBeforeProcess = com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy());
+			long energyBeforeProcess = ForgeEnergyUnits.toFe(energyContainer.getEnergy());
 			if (pbProcessor.tryProcessPbRecipe(i, null, processEnergyBudget)) {
 				// setPbActiveState 同时更新激活计数和 Mekanism 状态。
 				context.setPbActiveState(true, i);
@@ -444,7 +508,7 @@ public final class MekCentrifugeFactoryHelper {
 				context.productivebeesgenesis$onProcessDeactivated(i);
 			}
 			remainingEnergy = Math.max(0L,
-					remainingEnergy - Math.max(0L, energyBeforeProcess - com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy())));
+					remainingEnergy - Math.max(0L, energyBeforeProcess - ForgeEnergyUnits.toFe(energyContainer.getEnergy())));
 		}
 
 		// Task 11: 整体激活 = SMELTING 激活（super 后 currentActive）|| PB 激活（计数器 O(1)，替代 O(processes) 遍历）
@@ -457,7 +521,7 @@ public final class MekCentrifugeFactoryHelper {
 		// super.onUpdateServer() 可能从能量槽回填能量（EnergyInventorySlot.fillOrConvert），
 		// 导致当前能量高于 energyBeforeSuper，差值为负。使用 Math.max(0, ...) 保护，
 		// 避免负值传递给 setLastUsage（lastUsage 用于 GUI 显示能耗，负值无意义）
-		long totalUsage = Math.max(0, energyBeforeSuper - com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy()));
+		long totalUsage = Math.max(0, energyBeforeSuper - ForgeEnergyUnits.toFe(energyContainer.getEnergy()));
 		if (totalUsage > 0) {
 			setLastUsage.accept(totalUsage);
 		}

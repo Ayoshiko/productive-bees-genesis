@@ -1,22 +1,22 @@
 package com.ayoshiko.productivebeesgenesis.authoring;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
-import net.minecraft.network.FriendlyByteBuf;
 import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
-import net.minecraftforge.network.NetworkDirection;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraft.network.Connection;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
+import net.minecraftforge.network.NetworkDirection;
 
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 /** 每个请求只处理一只蜂；限制实际 UTF-8 字节，低于原版服务端自定义包上限。 */
 @EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID)
 public final class BeeDesignerProtocol {
 	public static final int MAX_BYTES = 28_000;
-	public static Consumer<Response> clientReceiver = response -> {};
+	static final int MAX_DEPTH = 32;
+	public static BiConsumer<Response, Connection> clientReceiver = (response, connection) -> {};
 
 	private BeeDesignerProtocol() {
 	}
@@ -40,6 +40,10 @@ public final class BeeDesignerProtocol {
 	}
 
 	static void checkDepth(String json) {
+		checkDepth(json, MAX_DEPTH);
+	}
+
+	static void checkDepth(String json, int maxDepth) {
 		int depth = 0;
 		boolean quoted = false;
 		boolean escaped = false;
@@ -56,8 +60,8 @@ public final class BeeDesignerProtocol {
 			} else if (value == '"') {
 				quoted = true;
 			} else if (value == '{' || value == '[') {
-				if (++depth > 32) {
-					throw new IllegalArgumentException("Designer JSON nesting exceeds 32 levels");
+				if (++depth > maxDepth) {
+					throw new IllegalArgumentException("Designer JSON nesting exceeds " + maxDepth + " levels");
 				}
 			} else if (value == '}' || value == ']') {
 				depth--;
@@ -76,6 +80,6 @@ public final class BeeDesignerProtocol {
     }
     public static void register() {
         ForgeNetwork.register(Request.class, Request::encode, Request::decode, (payload, context) -> BeeDesignerServer.handle(context.player(), payload), NetworkDirection.PLAY_TO_SERVER);
-        ForgeNetwork.register(Response.class, Response::encode, Response::decode, (payload, context) -> clientReceiver.accept(payload), NetworkDirection.PLAY_TO_CLIENT);
+		ForgeNetwork.register(Response.class, Response::encode, Response::decode, (payload, context) -> clientReceiver.accept(payload, context.connection()), NetworkDirection.PLAY_TO_CLIENT);
     }
 }

@@ -1,10 +1,12 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
-import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.config.BalanceConfig;
+import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.mek.PbConfigCardDataHelper;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.items.IItemHandlerModifiable;
 import org.jetbrains.annotations.NotNull;
@@ -42,10 +44,10 @@ public class ApiaryPbUpgradeHandler {
 	public static final String NBT_KEY_PB_UPGRADE_COUNTS = "productivebeesgenesis_pb_upgrade_counts";
 
 	/** NBT key — PB升级输入槽 */
-	static final String NBT_KEY_PB_UPGRADE_INPUT = "productivebeesgenesis_pb_upgrade_input";
+	public static final String NBT_KEY_PB_UPGRADE_INPUT = "productivebeesgenesis_pb_upgrade_input";
 
 	/** NBT key — PB升级输出槽 */
-	static final String NBT_KEY_PB_UPGRADE_OUTPUT = "productivebeesgenesis_pb_upgrade_output";
+	public static final String NBT_KEY_PB_UPGRADE_OUTPUT = "productivebeesgenesis_pb_upgrade_output";
 
 	/** PB升级安装阈值（与MEK原版一致，20 ticks = 1秒） */
 	static final int PB_UPGRADE_INSTALL_THRESHOLD = 20;
@@ -117,6 +119,19 @@ public class ApiaryPbUpgradeHandler {
 	@NotNull
 	PbUpgradeInventorySlot getOutputSlot() {
 		return pbUpgradeOutputSlot;
+	}
+
+	boolean applyConfiguration(CompoundTag data, Player player) {
+		if (tile.getLevel() == null || tile.getLevel().isClientSide) {
+			return false;
+		}
+		return PbConfigCardDataHelper.readAndApplyPbUpgrades(
+				data, player, pbUpgradeCounts, this::getPbUpgradeLimit, counts -> {
+					pbUpgradeCounts.clear();
+					pbUpgradeCounts.putAll(counts);
+					tile.upgradeHandler.invalidateUpgradeCache();
+					tile.setChanged();
+				}, PbConfigCardDataHelper.MachineType.APIARY);
 	}
 
 	// ===== 安装/卸载 API =====
@@ -412,6 +427,8 @@ public class ApiaryPbUpgradeHandler {
 	 */
 	void loadPbUpgradeCounts(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
 		pbUpgradeCounts.clear();
+		// Mek 组件可能已按恢复前的 PB 计数刷新缓存，计数重载必须使其失效。
+		tile.upgradeHandler.invalidateUpgradeCache();
 		if (nbt.contains(NBT_KEY_PB_UPGRADE_COUNTS, Tag.TAG_COMPOUND)) {
 			CompoundTag countsTag = nbt.getCompound(NBT_KEY_PB_UPGRADE_COUNTS);
 			for (String typeId : countsTag.getAllKeys()) {

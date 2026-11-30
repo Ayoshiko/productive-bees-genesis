@@ -27,6 +27,7 @@ import mekanism.common.tile.factory.TileEntityFactory;
 import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraftforge.api.distmarker.Dist;
@@ -42,6 +43,7 @@ import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 import net.minecraftforge.client.ConfigScreenHandler;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.client.event.RegisterShadersEvent;
+import net.minecraftforge.client.event.RegisterClientReloadListenersEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.client.event.TextureStitchEvent;
@@ -55,6 +57,7 @@ import net.minecraftforge.client.event.TextureStitchEvent;
 	 */
 @EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
 public final class ProductiveBeesGenesisClient {
+	private static long resourceGeneration;
 
 	@SubscribeEvent
 	public static void onClientSetup(FMLClientSetupEvent event) {
@@ -65,7 +68,18 @@ public final class ProductiveBeesGenesisClient {
 		event.enqueueWork(ScreenRegistry::registerScreens);
 	}
 
-    @SubscribeEvent public static void onReloadListeners(net.minecraftforge.client.event.RegisterClientReloadListenersEvent event) { event.registerReloadListener((net.minecraft.server.packs.resources.ResourceManagerReloadListener) manager -> BeeEntityCache.clearCache()); }
+	@SubscribeEvent
+	public static void onReloadListeners(RegisterClientReloadListenersEvent event) {
+		event.registerReloadListener((ResourceManagerReloadListener) manager -> {
+			BeeEntityCache.clearCache();
+			resourceGeneration++;
+		});
+	}
+
+	public static long resourceGeneration() {
+		return resourceGeneration;
+	}
+
 	@EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID, value = Dist.CLIENT)
 	public static final class WorldCacheLifecycle {
 		@SubscribeEvent

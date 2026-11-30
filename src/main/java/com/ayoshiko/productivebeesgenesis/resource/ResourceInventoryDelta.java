@@ -1,9 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.resource;
 
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.nbt.NbtAccounter;
-import java.util.*;
+import net.minecraft.network.FriendlyByteBuf;
+
 import java.math.BigInteger;
+import java.util.*;
 
 /** 窗口专用目录：身份只在加入或替换时发送，平时只发送槽号和精确整数数量。 */
 public record ResourceInventoryDelta(long revision, boolean reset, List<Entry> entries) {
@@ -54,10 +55,12 @@ public record ResourceInventoryDelta(long revision, boolean reset, List<Entry> e
         private Map<ResourceKey, BigInteger> previous = Map.of();
         private long revision;
         public ResourceInventoryDelta update(Map<ResourceKey, ? extends Number> values, long acknowledged) {
+            boolean reset = acknowledged != revision || revision == 0;
+            if (!reset && values.equals(previous)) {
+                return new ResourceInventoryDelta(revision, false, List.of());
+            }
             Map<ResourceKey, BigInteger> current = ResourceExactAmounts.copy(values);
             if (current.size() > MAX_ENTRIES) throw new IllegalArgumentException("Resource directory exceeds budget");
-            boolean reset = acknowledged != revision || revision == 0;
-            if (!reset && current == previous) return new ResourceInventoryDelta(revision, false, List.of());
             var changes = new ArrayList<Entry>();
             var removed = new BitSet(MAX_ENTRIES);
             var pending = new LinkedHashMap<>(current);

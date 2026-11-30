@@ -1,21 +1,19 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.apiary.ApiaryPbUpgradeHandler;
 import com.ayoshiko.productivebeesgenesis.apiary.ApiarySlotManager;
 import com.ayoshiko.productivebeesgenesis.apiary.ApiarySlotSerializer;
+import com.ayoshiko.productivebeesgenesis.apiary.ApiaryUpgradeRecovery;
 import com.ayoshiko.productivebeesgenesis.apiary.FactoryApiaryConfig;
+import com.ayoshiko.productivebeesgenesis.apiary.FeederSlotManager;
 import com.ayoshiko.productivebeesgenesis.apiary.GeneTreatRestockState;
 import com.ayoshiko.productivebeesgenesis.apiary.MekApiaryBlock;
-import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
 import com.ayoshiko.productivebeesgenesis.compat.emextras.EMEContainerSlotHelper;
 import com.ayoshiko.productivebeesgenesis.compat.mekanism_extras.MEContainerSlotHelper;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeBlock;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugePbUpgradeHandler;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
-import com.ayoshiko.productivebeesgenesis.util.DevLog;
-import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
-import mekanism.api.inventory.IInventorySlot;
+import mekanism.api.NBTConstants;
 import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.interfaces.IHasTileEntity;
 import mekanism.common.tier.FactoryTier;
@@ -24,22 +22,23 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.inventory.CraftingContainer;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.inventory.CraftingContainer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntityType;
-import net.minecraftforge.items.ItemHandlerHelper;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * {@link ApiaryShapedRecipe} 的 BLOCK_ENTITY_DATA 转移/合并工具类（SRP 拆分）
  * <br/>
  * 从 ApiaryShapedRecipe 拆出，集中管理合成升级时的自定义 NBT 数据转移逻辑：
- * 蜜蜂槽取并集、PB 升级数量累加、BlockEntityType id 替换、降级路径深拷贝。
+ * 蜜蜂槽取并集、PB 升级数量累加、BlockEntityType id 替换及单输入完整快照。
  * 所有方法为静态纯函数（不持有状态），便于单独测试。
  */
 final class ApiaryCraftingDataTransfer {
@@ -47,14 +46,11 @@ final class ApiaryCraftingDataTransfer {
 	private ApiaryCraftingDataTransfer() {
 	}
 
-	/** 用于 WARN 日志的 feature 标识（DevLog 节流） */
-	private static final String DEV_FEATURE = "crafting_upgrade";
-
 	/**
 	 * 将机器输入的 BLOCK_ENTITY_DATA 转移到合成结果
 	 * <br/>
 	 * 单输入深拷贝完整数据；多输入按合并策略合并（蜜蜂槽取并集、PB升级累加、其他取首个非空）。
-	 * 正常路径与降级路径共用，保证数据转移逻辑一致。
+	 * 单输入保留全部自定义字段，多输入只合并可证明无损的资产。
 	 * <p>
 	 * 崩溃修复：BLOCK_ENTITY_DATA 组件使用 {@code CustomData.CODEC_WITH_ID} 校验顶层
 	 * {@code "id"}（BlockEntityType 注册键），必须写入目标方块的 BlockEntityType id，
@@ -70,6 +66,11 @@ final class ApiaryCraftingDataTransfer {
         // Forge keeps side/ejector settings in the first input BlockEntityTag,
         // which is preserved by both transfer paths below.
 		if (inputs.size() == 1) {
+			CompoundTag source = readBlockEntityData(inputs.get(0));
+			if (isApiary && source != null && source.contains(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS)) {
+				ApiarySlotSerializer.validatedBeeSlots(source.get(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS),
+						resolveApiaryBeeSlotCapacity(outputBlock));
+			}
 			// 单输入场景：直接深拷贝 BLOCK_ENTITY_DATA 到输出
 			transferBlockEntityDataDirect(inputs.get(0), dest, targetTileId);
 		} else {
@@ -81,18 +82,12 @@ final class ApiaryCraftingDataTransfer {
 		}
 	}
 
-	/** 读取 ItemStack 上的 BLOCK_ENTITY_DATA 深拷贝；无数据或读取失败返回 null。 */
+	/** 读取独立保存快照；新机器没有自定义数据。 */
 	@Nullable
 	private static CompoundTag readBlockEntityData(@Nullable ItemStack stack) {
 		if (stack == null || stack.isEmpty()) return null;
 		CompoundTag data = stack.getTagElement("BlockEntityTag");
-		if (data == null) return null;
-		try {
-			return data.copy();
-		} catch (Exception e) {
-			DevLog.error("合成升级: 读取输出已有 BLOCK_ENTITY_DATA 失败", e);
-			return null;
-		}
+		return data == null ? null : data.copy();
 	}
 
 	/**
@@ -183,8 +178,8 @@ final class ApiaryCraftingDataTransfer {
 	 * <br/>
 	 * 合并规则：
 	 * <ul>
-	 *   <li>蜜蜂槽（仅蜂箱）：取并集，按输入顺序填充到目标容量上限，超出 WARN</li>
-	 *   <li>PB 升级数量：累加所有输入数量，按 {@link PbUpgradeType#getMaxCount()} 上限限制</li>
+	 *   <li>蜜蜂槽（仅蜂箱）：完整迁移并重新编号，容量不足时拒绝合成</li>
+	 *   <li>PB 升级数量：精确累加所有输入的持有数量</li>
 	 *   <li>其他字段：取首个非空（首输入的 NBT 作为 base，后续 merge 仅覆盖合并字段）</li>
 	 *   <li>"id"：替换为目标方块的 BlockEntityType 注册键（不能 remove，见 {@link #transferBlockEntityDataDirect}）</li>
 	 * </ul>
@@ -209,6 +204,12 @@ final class ApiaryCraftingDataTransfer {
 			}
 			try {
 				CompoundTag nbt = data.copy();
+				validateMergeableAssets(nbt);
+				if (isApiary && nbt.contains(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS)) {
+					Block sourceBlock = ((BlockItem) input.getItem()).getBlock();
+					ApiarySlotSerializer.validatedBeeSlots(nbt.get(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS),
+							resolveApiaryBeeSlotCapacity(sourceBlock));
+				}
 				nbts.add(nbt);
 				if (isApiary) {
 					if (nbt.contains(GeneTreatRestockState.NBT_KEY)
@@ -222,14 +223,8 @@ final class ApiaryCraftingDataTransfer {
 			}
 		}
 
-		// base 选择：优先沿用 dest 上已有的 BLOCK_ENTITY_DATA。
-		// 正常路径下它是 MekanismShapedRecipe 已经合并好的结果 —— MEK 的
-		// ItemRecipeData.merge 会把**每一个**输入的物品栏并进同一份 NBT，并已按目标等级
-		// 建立好槽位布局。原实现无条件用「首个输入的原始 NBT」作 base，等于把 MEK 合并
-		// 进来的第 2..N 个输入的物品栏整体覆盖掉：4 个基础蜂箱合成 1 个工厂蜂箱时，
-		// 后 3 个蜂箱输出槽里的物品会静默消失（无日志、无告警）。
-		// 降级路径下 dest 的 NBT 本就是首输入的副本，行为与原先完全一致 ——
-		// 因此这次改动只会「多保留」数据，不会少保留。
+		// 目标模板有自定义默认字段时沿用目标快照，否则沿用首个输入。
+		// 物品和流体附件已经独立按目标布局合并，此处只处理自定义保存状态。
         CompoundTag targetData = readBlockEntityData(dest);
         CompoundTag merged = nbts.isEmpty() ? targetData : nbts.get(0).copy();
         if (merged == null) return null;
@@ -242,7 +237,15 @@ final class ApiaryCraftingDataTransfer {
 			int targetCapacity = resolveApiaryBeeSlotCapacity(outputBlock);
 			mergeBeeSlots(merged, nbts, targetCapacity);
 			merged.put(GeneTreatRestockState.NBT_KEY, GeneTreatRestockState.mergeSaved(restockStates));
+			String slotsKey = FeederSlotManager.NBT_KEY_FEEDER_SLOTS;
+			CompoundTag feeder = uniqueAssetSource(nbts, slotsKey, ApiaryCraftingDataTransfer::hasSavedSlots);
+			if (feeder != null) {
+				copyField(feeder, merged, slotsKey);
+				copyField(feeder, merged, "productivebeesgenesis_feeder_disabled");
+			}
 		}
+		mergeUniqueAsset(merged, nbts, NBTConstants.ENERGY_CONTAINERS, ApiaryCraftingDataTransfer::hasSavedSlots);
+		mergeUniqueAsset(merged, nbts, NBTConstants.COMPONENT_UPGRADE, ApiaryCraftingDataTransfer::hasMekUpgrades);
 
 		// 合并 PB 升级数量（蜂箱用 ApiaryPbUpgradeHandler.NBT_KEY_PB_UPGRADE_COUNTS,离心机用 MekCentrifugePbUpgradeHandler.NBT_KEY_COUNTS）
 		// 同样从全部输入重新求和：若仍沿用「首输入已在 base 中」的假设，一旦 base 换成
@@ -250,6 +253,10 @@ final class ApiaryCraftingDataTransfer {
 		String pbUpgradeKey = isApiary ? ApiaryPbUpgradeHandler.NBT_KEY_PB_UPGRADE_COUNTS
 				: MekCentrifugePbUpgradeHandler.NBT_KEY_COUNTS;
 		mergePbUpgradeCounts(merged, nbts, pbUpgradeKey);
+		mergeUpgradeSlot(merged, nbts, isApiary ? ApiaryPbUpgradeHandler.NBT_KEY_PB_UPGRADE_INPUT
+				: MekCentrifugePbUpgradeHandler.NBT_KEY_INPUT);
+		mergeUpgradeSlot(merged, nbts, isApiary ? ApiaryPbUpgradeHandler.NBT_KEY_PB_UPGRADE_OUTPUT
+				: MekCentrifugePbUpgradeHandler.NBT_KEY_OUTPUT);
         for (var nbt : nbts) {
             if (nbt.contains(com.ayoshiko.productivebeesgenesis.resource.ResourceSidePersistence.KEY)) {
                 merged.put(com.ayoshiko.productivebeesgenesis.resource.ResourceSidePersistence.KEY,
@@ -267,10 +274,10 @@ final class ApiaryCraftingDataTransfer {
 	}
 
 	/**
-	 * 合并蜜蜂槽数据 — 从<b>全部输入</b>重建，取并集并按输入顺序填充到目标容量上限
+	 * 合并蜜蜂槽数据 — 从<b>全部输入</b>重建，按输入顺序完整迁移并分配唯一索引
 	 * <br/>
 	 * 原理：清空 merged 中已有的 {@link ApiarySlotSerializer#NBT_KEY_BEE_SLOTS}，按输入顺序
-	 * 依次追加每个输入的蜜蜂槽 CompoundTag，达到目标容量上限后停止追加，超出部分记录 WARN。
+	 * 依次追加每个输入的蜜蜂槽 CompoundTag，超出目标容量时整体拒绝。
 	 * <p>
 	 * <b>为什么从零重建而不是「base 续接」</b>：base 可能是首输入的原始 NBT，也可能是 MEK 的
 	 * 合并结果（见 {@link #mergeMachineInputs}）。若沿用「首输入已在 base 中」的假设，
@@ -285,36 +292,28 @@ final class ApiaryCraftingDataTransfer {
 	 */
 	static void mergeBeeSlots(CompoundTag merged, List<CompoundTag> inputs, int targetCapacity) {
 		ListTag mergedBeeSlots = new ListTag();
-		int dropped = 0;
 		for (CompoundTag inputNbt : inputs) {
-			if (!inputNbt.contains(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS, Tag.TAG_LIST)) continue;
-			ListTag inputBeeSlots = inputNbt.getList(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS, Tag.TAG_COMPOUND);
-			for (int j = 0; j < inputBeeSlots.size(); j++) {
-				if (mergedBeeSlots.size() >= targetCapacity) {
-					// 剩余蜜蜂全部丢弃
-					dropped += (inputBeeSlots.size() - j);
-					break;
-				}
-				mergedBeeSlots.add(inputBeeSlots.getCompound(j).copy());
+			Tag raw = inputNbt.get(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS);
+			if (raw == null) continue;
+			ListTag inputBeeSlots = ApiarySlotSerializer.validatedBeeSlots(raw, Integer.MAX_VALUE);
+			if ((long) mergedBeeSlots.size() + inputBeeSlots.size() > targetCapacity) {
+				throw new IllegalArgumentException("Target apiary cannot hold every input bee");
+			}
+			for (Tag entry : inputBeeSlots) {
+				CompoundTag transferred = ((CompoundTag) entry).copy();
+				transferred.putInt("slot_index", mergedBeeSlots.size());
+				mergedBeeSlots.add(transferred);
 			}
 		}
-
-		// 超出容量警告
-		if (dropped > 0) {
-			DevLog.warn(DEV_FEATURE,
-					"合成升级合并蜜蜂槽超出目标容量,丢弃 {} 只蜜蜂 (目标容量={})",
-					dropped, targetCapacity);
-		}
-
-		// 写回合并后的蜜蜂槽（空列表也写入,确保字段存在）
 		merged.put(ApiarySlotSerializer.NBT_KEY_BEE_SLOTS, mergedBeeSlots);
+		merged.putInt("productivebeesgenesis_selected_bee", -1);
 	}
 
 	/**
-	 * 合并 PB 升级数量 — 从<b>全部输入</b>重新求和，按类型上限限制
+	 * 合并 PB 升级数量 — 从<b>全部输入</b>精确求和
 	 * <br/>
 	 * 原理：清空 merged 中已有的升级计数，遍历所有输入 NBT 的 PB 升级数量 CompoundTag
-	 * （key=类型id,value=数量），按类型累加，超过 {@link PbUpgradeType#getMaxCount()} 时截断并 WARN。
+	 * （key=类型id,value=数量），按类型累加，错误类型或整数溢出时整体拒绝。
 	 * <p>
 	 * 与 {@link #mergeBeeSlots} 同理：从零求和不依赖 base 来源，避免 base 换成 MEK 合并结果后
 	 * 首输入升级数被漏算。
@@ -325,54 +324,159 @@ final class ApiaryCraftingDataTransfer {
 	 */
 	static void mergePbUpgradeCounts(CompoundTag merged, List<CompoundTag> inputs, String pbUpgradeKey) {
 		CompoundTag mergedCounts = new CompoundTag();
-		boolean overflowed = false;
 		for (CompoundTag inputNbt : inputs) {
-			if (!inputNbt.contains(pbUpgradeKey, Tag.TAG_COMPOUND)) continue;
+			if (!inputNbt.contains(pbUpgradeKey)) continue;
+			if (!inputNbt.contains(pbUpgradeKey, Tag.TAG_COMPOUND)) {
+				throw new IllegalArgumentException("Invalid PB upgrade counts");
+			}
 			CompoundTag inputCounts = inputNbt.getCompound(pbUpgradeKey);
 			for (String typeId : inputCounts.getAllKeys()) {
-				int inputValue = inputCounts.getInt(typeId);
-				if (inputValue <= 0) continue;
-				int current = Math.max(0, mergedCounts.getInt(typeId));
-				mergedCounts.putInt(typeId, SaturatingMath.saturatingToInt(
-						SaturatingMath.saturatingAdd(current, inputValue)));
+				if (!inputCounts.contains(typeId, Tag.TAG_INT) || inputCounts.getInt(typeId) < 0) {
+					throw new IllegalArgumentException("Invalid PB upgrade count");
+				}
+				int count = Math.addExact(mergedCounts.getInt(typeId), inputCounts.getInt(typeId));
+				if (count > 0) mergedCounts.putInt(typeId, count);
 			}
 		}
-
-		// 按类型上限截断（PB 升级类型限制由 PbUpgradeType.getMaxCount 决定）
-		for (String typeId : mergedCounts.getAllKeys()) {
-			PbUpgradeType type = PbUpgradeType.byId(typeId);
-			if (type == null) {
-				// 未知类型 ID（可能来自未来版本）,保留原值不截断
-				continue;
-			}
-			int current = mergedCounts.getInt(typeId);
-			int max = type.getMaxCount();
-			if (current > max) {
-				mergedCounts.putInt(typeId, max);
-				overflowed = true;
-				DevLog.warn(DEV_FEATURE,
-						"合成升级合并 PB 升级 {} 超出上限,截断为 {} (输入合计={})",
-						typeId, max, current);
-			}
-		}
-
-		if (overflowed) {
-			ProductiveBeesGenesis.LOGGER.debug(
-					"[CraftingUpgrade] PB 升级合并发生超限截断,详见 DEV 日志");
-		}
-
-		// 写回合并后的 PB 升级数量（空 CompoundTag 也写入,确保字段存在）
+		// 安装上限影响新安装；已经持有的升级数量必须完整保留。
 		merged.put(pbUpgradeKey, mergedCounts);
 	}
 
-	/**
-	 * 回退合成路径复制第一个输入的组件后，继续把其余机器的 ATTACHED_ITEMS 合并进去。
-	 * <br/>
-	 * 正常路径由 MekanismShapedRecipe 完成相同工作；回退路径必须显式补齐，
-	 * 否则第二个及后续输入中的基因小食、能量物品和输出物品会静默丢失。
-	 */
-	static boolean mergeAttachedItemDataIntoFallback(List<ItemStack> inputs, ItemStack fallback) {
-		return LegacyMachineInventory.transferCentrifuge(inputs, fallback);
+	/** 多台机器不能共享同一笔未结算资产；未完成的工作留在原机器。 */
+	private static void validateMergeableAssets(CompoundTag nbt) {
+		requireEmptyCompound(nbt, ApiaryUpgradeRecovery.NBT_KEY);
+		requireEmptyCompound(nbt, "output_custody");
+		if (nbt.contains("productivebeesgenesis_ae_input_transfer")
+				|| nbt.contains("productivebeesgenesis_ae_energy_transfer")) {
+			throw new IllegalArgumentException("Unsettled AE transfer cannot be merged");
+		}
+		requireEmptyList(nbt, "productivebeesgenesis_pb_committed_pending");
+		if (nbt.contains("productivebeesgenesis_pb_progress")) {
+			if (!nbt.contains("productivebeesgenesis_pb_progress", Tag.TAG_INT_ARRAY)) {
+				throw new IllegalArgumentException("Invalid centrifuge paid progress");
+			}
+			for (int progress : nbt.getIntArray("productivebeesgenesis_pb_progress")) {
+				if (progress != 0) throw new IllegalArgumentException("Unsettled centrifuge progress");
+			}
+		}
+		if (nbt.contains("productivebeesgenesis_pb_paid_work")) {
+			if (!(nbt.get("productivebeesgenesis_pb_paid_work") instanceof CompoundTag work)
+					|| !Set.of("version", "entries", "paused").containsAll(work.getAllKeys())
+					|| !work.contains("version", Tag.TAG_INT)
+					|| work.getInt("version") != 1 && work.getInt("version") != 2
+					|| work.getInt("version") == 1 && work.contains("paused")
+					|| !work.contains("entries", Tag.TAG_LIST)
+					|| work.getInt("version") == 2 && !work.contains("paused", Tag.TAG_LIST)) {
+				throw new IllegalArgumentException("Invalid centrifuge paid work");
+			}
+			requireEmptyList(work, "entries");
+			requireEmptyList(work, "paused");
+		}
+		if (nbt.contains("productivebeesgenesis_output_buffer")) {
+			Tag raw = nbt.get("productivebeesgenesis_output_buffer");
+			if (!(raw instanceof CompoundTag buffer)
+					|| !Set.of("version", "production", "stacks").containsAll(buffer.getAllKeys())) {
+				throw new IllegalArgumentException("Unresolved apiary output buffer");
+			}
+			requireEmptyList(buffer, "stacks");
+			if (buffer.contains("production")) {
+				if (!(buffer.get("production") instanceof CompoundTag production)
+						|| !Set.of("version", "live_slots", "pending", "retained", "items", "fluid_amount")
+								.containsAll(production.getAllKeys())) {
+					throw new IllegalArgumentException("Unresolved apiary production");
+				}
+				requireEmptyList(production, "pending");
+				requireEmptyList(production, "retained");
+				requireEmptyList(production, "items");
+				if (production.contains("fluid_amount") && (!production.contains("fluid_amount", Tag.TAG_LONG)
+						|| production.getLong("fluid_amount") != 0)) {
+					throw new IllegalArgumentException("Unsettled apiary fluid");
+				}
+			}
+		}
+		for (String key : Set.of("productivebeesgenesis_apiary_fluid",
+				"productivebeesgenesis_ae_pending_items", "productivebeesgenesis_ae_output_ledger")) {
+			Tag value = nbt.get(key);
+			if (value != null && (!(value instanceof CompoundTag compound) || !compound.isEmpty())
+					&& (!(value instanceof ListTag list) || !list.isEmpty())) {
+				throw new IllegalArgumentException("Unsettled machine asset: " + key);
+			}
+		}
+		validateResourceHost(nbt.get("ForgeCaps"));
+		validateResourceHost(nbt.get("neoforge:attachments"));
+	}
+
+	private static void validateResourceHost(@Nullable Tag rawAttachments) {
+		if (rawAttachments == null) return;
+		if (!(rawAttachments instanceof CompoundTag attachments)) {
+			throw new IllegalArgumentException("Invalid machine attachments");
+		}
+		Tag raw = attachments.get("productivebeesgenesis:resource_host");
+		if (raw != null && (!(raw instanceof CompoundTag host) || !host.isEmpty()
+				&& (!host.contains("version", Tag.TAG_INT) || host.getInt("version") != 1
+				|| !Set.of("version", "native_output").containsAll(host.getAllKeys())))) {
+			throw new IllegalArgumentException("Resource identity cannot be merged");
+		}
+	}
+
+	private static void mergeUpgradeSlot(CompoundTag merged, List<CompoundTag> inputs, String key) {
+		mergeUniqueAsset(merged, inputs, key, raw -> {
+			if (!(raw instanceof CompoundTag slot)) throw new IllegalArgumentException("Invalid PB upgrade slot: " + key);
+			return !slot.isEmpty();
+		});
+	}
+
+	private static void mergeUniqueAsset(CompoundTag merged, List<CompoundTag> inputs, String key, Predicate<Tag> occupied) {
+		CompoundTag source = uniqueAssetSource(inputs, key, occupied);
+		if (source != null) copyField(source, merged, key);
+	}
+
+	@Nullable
+	private static CompoundTag uniqueAssetSource(List<CompoundTag> inputs, String key, Predicate<Tag> occupied) {
+		CompoundTag source = null;
+		for (CompoundTag input : inputs) {
+			Tag raw = input.get(key);
+			if (raw != null && occupied.test(raw)) {
+				if (source != null) throw new IllegalArgumentException("Conflicting machine contents: " + key);
+				source = input;
+			}
+		}
+		return source;
+	}
+
+	private static void copyField(CompoundTag source, CompoundTag target, String key) {
+		Tag value = source.get(key);
+		if (value == null) target.remove(key); else target.put(key, value.copy());
+	}
+
+	private static boolean hasSavedSlots(Tag raw) {
+		if (!(raw instanceof ListTag slots) || !slots.isEmpty() && slots.getElementType() != Tag.TAG_COMPOUND) {
+			throw new IllegalArgumentException("Invalid machine slots");
+		}
+		return slots.stream().anyMatch(slot -> !((CompoundTag) slot).isEmpty());
+	}
+
+	private static boolean hasMekUpgrades(Tag raw) {
+		if (!(raw instanceof CompoundTag upgrades)) throw new IllegalArgumentException("Invalid Mekanism upgrades");
+		for (String key : upgrades.getAllKeys()) {
+			Tag value = upgrades.get(key);
+			if (!(value instanceof ListTag list) || !list.isEmpty()) return true;
+		}
+		return false;
+	}
+
+	private static void requireEmptyCompound(CompoundTag parent, String key) {
+		Tag raw = parent.get(key);
+		if (raw != null && (!(raw instanceof CompoundTag compound) || !compound.isEmpty())) {
+			throw new IllegalArgumentException("Unsettled machine asset: " + key);
+		}
+	}
+
+	private static void requireEmptyList(CompoundTag parent, String key) {
+		Tag raw = parent.get(key);
+		if (raw != null && (!(raw instanceof ListTag list) || !list.isEmpty())) {
+			throw new IllegalArgumentException("Unsettled machine asset: " + key);
+		}
 	}
 
 	/**

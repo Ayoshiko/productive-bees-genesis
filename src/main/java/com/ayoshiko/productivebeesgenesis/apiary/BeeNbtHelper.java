@@ -1,9 +1,13 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
+import cy.jdkdigital.productivebees.util.BeeAttributes;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
+import org.jetbrains.annotations.Nullable;
 
 /**
 	 * 蜜蜂 NBT 数据解析工具类
@@ -23,9 +27,23 @@ import net.minecraft.world.entity.EntityType;
 	 * </ul>
 	 */
 public final class BeeNbtHelper {
+	private static final String ATTRIBUTE_TRANSLATION_PREFIX = "productivebees.information.attribute.";
 
 	/** 工具类禁止实例化 */
 	private BeeNbtHelper() {
+	}
+
+	/** PB 12 uses root integers. Imported snapshots can still contain attachment names. */
+	public static String geneName(@Nullable CompoundTag bee, String gene) {
+		if (bee == null) return "";
+		String key = "bee_" + gene;
+		if (bee.contains(key, Tag.TAG_INT)) {
+			var values = BeeAttributes.keyMap.get(BeeAttributes.getAttributeByName(gene));
+			String translation = values == null ? "" : values.getOrDefault(bee.getInt(key), "");
+			return translation.startsWith(ATTRIBUTE_TRANSLATION_PREFIX)
+					? translation.substring(ATTRIBUTE_TRANSLATION_PREFIX.length()) : translation;
+		}
+		return bee.getCompound("neoforge:attachments").getCompound("productivebees:attributes_handler").getString(key);
 	}
 
 	/**
@@ -86,7 +104,9 @@ public final class BeeNbtHelper {
 			String type = beeData.getString("type");
 			if (!type.isEmpty()) {
 				ResourceLocation rl = ResourceLocation.tryParse(type);
-				if (rl != null) return rl;
+				if (rl != null) {
+					return BeeDesignerIdentity.resolve(rl);
+				}
 			}
 		}
 		// 兜底1：蜂笼格式的 "entity" 字段

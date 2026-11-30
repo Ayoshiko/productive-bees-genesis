@@ -1,22 +1,22 @@
 package com.ayoshiko.productivebeesgenesis.resource;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
+import com.ayoshiko.productivebeesgenesis.port.StreamCodec;
+import com.ayoshiko.productivebeesgenesis.util.PbCombItemRefs;
 import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import cy.jdkdigital.productivebees.init.ModItems;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
-import com.ayoshiko.productivebeesgenesis.port.StreamCodec;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeSerializer;
 import net.minecraft.world.item.crafting.RecipeType;
-import net.minecraft.world.Container;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
@@ -87,19 +87,20 @@ public record ResourceCentrifugeRecipe(ResourceLocation bee, List<ResourceProduc
 
 	/** 输入中的真实单蜜脾份数；不按 Item 相同就忽略 bee_type。 */
 	public int units(ItemStack input) {
-		return bee.equals(PbDataComponents.getBeeType(input)) ? unitsForItem(input) : 0;
+		return BeeDesignerIdentity.resolve(bee).equals(BeeDesignerIdentity.resolve(PbDataComponents.getBeeType(input)))
+				? unitsForItem(input) : 0;
 	}
 
 	static int unitsForItem(ItemStack input) {
 		if (input.isEmpty()) return 0;
-		if (input.is(ModItems.CONFIGURABLE_HONEYCOMB.get())) return 1;
-		return input.is(ModItems.CONFIGURABLE_COMB_BLOCK.get()) ? 4 : 0;
+		if (input.is(PbCombItemRefs.honeycomb())) return 1;
+		return input.is(PbCombItemRefs.combBlock()) ? 4 : 0;
 	}
 
 	/** 返回独立输入样本，供 JEI、数据生成和第三方配方转换使用。 */
 	public ItemStack input(boolean block) {
-		var stack = new ItemStack(block ? ModItems.CONFIGURABLE_COMB_BLOCK.get() : ModItems.CONFIGURABLE_HONEYCOMB.get());
-		PbDataComponents.setBeeType(stack, bee);
+		var stack = new ItemStack(block ? PbCombItemRefs.combBlock() : PbCombItemRefs.honeycomb());
+		PbDataComponents.setBeeType(stack, BeeDesignerIdentity.resolve(bee));
 		return stack;
 	}
 

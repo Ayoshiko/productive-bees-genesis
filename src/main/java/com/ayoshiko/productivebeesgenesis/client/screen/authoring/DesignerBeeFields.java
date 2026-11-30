@@ -3,13 +3,9 @@ package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerSelections;
 import com.google.gson.JsonObject;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.fluids.FluidStack;
 
 import java.util.ArrayList;
@@ -23,7 +19,11 @@ final class DesignerBeeFields {
 	static void appearance(DesignerFormScreen screen, JsonObject document, boolean advanced) {
 		var mc = Minecraft.getInstance();
 		screen.section("identity");
-		screen.note("id", Component.literal(document.get("id").getAsString()));
+		if (screen instanceof BeeDesignerScreen editor) {
+			editor.identityField();
+		} else {
+			screen.note("id", Component.literal(document.get("id").getAsString()));
+		}
 		JsonObject names = BeeDesignerDocument.object(document, "names");
 		screen.scope("names");
 		screen.field("name_zh", names, "zh_cn", "");
@@ -128,7 +128,8 @@ final class DesignerBeeFields {
 			}));
 		} else if (flower.equals("flowerTag")) {
 			flowerTag(screen, definition);
-		} else {
+		} else if (!screen.invalidField("flower", definition, "flowerResource", "object")) {
+			screen.note("", DesignerFormScreen.tr("compat.container_help"));
 			DesignerResourceFields.add(screen, definition.getAsJsonObject("flowerResource"), true);
 		}
 		screen.section("breeding_section");
@@ -197,7 +198,13 @@ final class DesignerBeeFields {
 			}
 			Component help = DesignerFormScreen.tr("breeding_food_help");
 			screen.button(x + 6, y, sizes[0], DesignerFormScreen.tr(actions[0]), () -> Minecraft.getInstance().setScreen(new BeeDesignerItemPicker(screen,
-					stack -> definition.addProperty("breedingItem", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString()))))
+					stack -> {
+						try {
+							definition.addProperty("breedingItem", BeeDesignerSelections.plainItemId(stack));
+						} catch (IllegalArgumentException invalid) {
+							screen.status = invalid.getMessage();
+						}
+					})))
 					.setTooltip(Tooltip.create(DesignerFormScreen.tr(actions[0]).copy().append("\n").append(help)));
 			screen.button(x + 10 + sizes[0], y, sizes[1], DesignerFormScreen.tr(actions[1]), () -> Minecraft.getInstance().setScreen(
 					DesignerResourcePicker.open(screen, "item_tag", value -> definition.addProperty("breedingItem", "#" + value.get("id").getAsString()))))

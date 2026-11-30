@@ -1,17 +1,20 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
+import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
+import com.ayoshiko.productivebeesgenesis.util.PbRecipeOutputs;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
-import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
-import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import net.minecraftforge.fluids.FluidStack;
-import com.ayoshiko.productivebeesgenesis.port.SizedFluidIngredient;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import java.util.ArrayList;
 import java.util.Set;
@@ -20,23 +23,50 @@ import java.util.Set;
 final class PbCentrifugeRecipeSnapshot {
     private PbCentrifugeRecipeSnapshot() {}
 
+    record Snapshot(CompoundTag tag, CentrifugeRecipe recipe) {}
+
     static CompoundTag capture(CentrifugeRecipe selected, HolderLookup.Provider provider) {
+        return capture(selected, null, provider).tag();
+    }
+
+    /** 新建工作同时冻结运行值和存档值；外部存档仍只由 restore 严格解码。 */
+    static Snapshot capture(CentrifugeRecipe selected, ItemStack input,
+            HolderLookup.Provider provider) {
         var tag = new CompoundTag();
         tag.putInt("version", 2);
         tag.putString("id", selected.getId().toString());
         var items = new ListTag();
+        var outputs = input == null ? null : new LinkedHashMap<ItemStack, IntArrayTag>();
         for (var entry : PbRecipeCompleter.getRecipeOutputsCached(selected).entrySet()) {
             var item = new CompoundTag();
-            item.put("stack", entry.getKey().copyWithCount(1).save(new CompoundTag()));
+            ItemStack source = entry.getKey().copyWithCount(1);
+            Tag encoded = source.save(new CompoundTag());
+            item.put("stack", encoded);
+            var amount = entry.getValue();
             // 固定三个数值合并存放，避免每个字段的 NBT 对象开销挤占已付工作预算。
-            item.putIntArray("amounts", new int[]{entry.getValue().min(), entry.getValue().max(),
-                    Float.floatToRawIntBits(entry.getValue().chance())});
+            item.putIntArray("amounts", new int[]{amount.min(), amount.max(),
+                    Float.floatToRawIntBits(amount.chance())});
             items.add(item);
+            if (outputs != null) {
+                if (!Float.isFinite(amount.chance())) {
+                    throw new IllegalArgumentException("Invalid frozen PB output");
+                }
+                // Keep the same capability state in memory and across a save.
+                ItemStack frozen = ForgeNbt.readItem(encoded).orElseThrow();
+                if (frozen.getCount() != 1) {
+                    throw new IllegalArgumentException("Invalid frozen PB template");
+                }
+                outputs.put(frozen, encodeLegacyOutput(amount.min(), amount.max(), amount.chance()));
+            }
         }
         tag.put("items", items);
-        var fluid = com.ayoshiko.productivebeesgenesis.util.PbRecipeOutputs.fluid(selected);
-        if (!fluid.isEmpty()) tag.put("fluid", fluid.writeToNBT(new CompoundTag()));
-        return tag;
+        FluidStack fluid = PbRecipeOutputs.fluid(selected);
+        if (!fluid.isEmpty()) {
+            Tag encoded = ForgeNbt.save(fluid, provider);
+            tag.put("fluid", encoded);
+        }
+        CentrifugeRecipe recipe = outputs == null ? null : new FrozenRecipe(selected.getId(), input, outputs, fluid);
+        return new Snapshot(tag, recipe);
     }
 
     static CentrifugeRecipe restore(CompoundTag tag, ItemStack input, HolderLookup.Provider provider) {
@@ -67,7 +97,7 @@ final class PbCentrifugeRecipeSnapshot {
                 throw new IllegalArgumentException("Invalid frozen PB output");
             var stack = java.util.Optional.of(ItemStack.of(entry.getCompound("stack"))).filter(parsedStack -> !parsedStack.isEmpty()).orElseThrow();
             if (stack.getCount() != 1) throw new IllegalArgumentException("Invalid frozen PB template");
-            outputs.put(stack,new net.minecraft.nbt.IntArrayTag(new int[]{min,max,Math.round(chance*100)-1}));
+            outputs.put(stack, encodeLegacyOutput(min, max, chance));
         }
         FluidStack fluid;
         if (tag.contains("fluid")) {
@@ -75,17 +105,26 @@ final class PbCentrifugeRecipeSnapshot {
             fluid = java.util.Optional.of(FluidStack.loadFluidStackFromNBT(tag.getCompound("fluid"))).filter(parsedStack -> !parsedStack.isEmpty()).orElseThrow();
         } else fluid = FluidStack.EMPTY;
         // 原配方的计时不再执行；组合统一由资源配方计时。这里只复用真实生成算法。
-        var recipe = new FrozenRecipe(input, outputs, fluid);
-        return recipe;
+        return new FrozenRecipe(new ResourceLocation(tag.getString("id")), input, outputs, fluid);
+    }
+
+    private static IntArrayTag encodeLegacyOutput(int min, int max, float chance) {
+        return new IntArrayTag(new int[]{min, max, Math.round(chance * 100) - 1});
     }
 
     /** 工作快照自身拥有输出表，不能把每次解码的配方塞进全局配方缓存。 */
     static final class FrozenRecipe extends CentrifugeRecipe {
         private final java.util.Map<ItemStack,net.minecraft.nbt.IntArrayTag> resolved;
-        FrozenRecipe(ItemStack input,java.util.Map<ItemStack,net.minecraft.nbt.IntArrayTag> outputs,FluidStack fluid){
-            super(new ResourceLocation("productivebeesgenesis:frozen"),Ingredient.of(input.copyWithCount(1)),java.util.Map.of(),com.mojang.datafixers.util.Pair.of(net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(fluid.getFluid()).toString(),fluid.getAmount()),1);
-            resolved=outputs;
+        FrozenRecipe(ResourceLocation id, ItemStack input, Map<ItemStack, IntArrayTag> outputs, FluidStack fluid) {
+            super(id, Ingredient.of(input.copyWithCount(1)), Map.of(),
+                    com.mojang.datafixers.util.Pair.of(net.minecraft.core.registries.BuiltInRegistries.FLUID
+                            .getKey(fluid.getFluid()).toString(), fluid.getAmount()), 1);
+            resolved = outputs;
         }
-        @Override public java.util.Map<ItemStack,net.minecraft.nbt.IntArrayTag> getRecipeOutputs(){return resolved;}
+
+        @Override
+        public Map<ItemStack, IntArrayTag> getRecipeOutputs() {
+            return resolved;
+        }
     }
 }

@@ -1,7 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerSelections;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerEggs;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerSelections;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
@@ -80,6 +80,11 @@ final class DesignerIngredientScreen extends DesignerFormScreen {
 		} else {
 			snapshot.replaceValue(originalIngredient, selected);
 		}
+	}
+
+	@Override
+	protected boolean showsInventory() {
+		return true;
 	}
 
 	@Override

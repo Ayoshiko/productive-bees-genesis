@@ -7,7 +7,6 @@ import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
-import mekanism.api.MekanismAPI;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -17,9 +16,10 @@ import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.material.Fluids;
-import net.minecraftforge.fml.ModList;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.fml.ModList;
 
+import java.math.BigDecimal;
 import java.util.Set;
 
 /** 不消费花源：每次查询只访问单件容器副本；数量不能跨物品或槽位拼接。 */
@@ -149,7 +149,7 @@ public final class ContainerFlower {
             if (matched || tagged || registries == null || !ModList.get().isLoaded("ae2")) return matched;
             return com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2ContainerFlower.matchesRequirement(stack, registries, this);
         } catch (RuntimeException | LinkageError failure) {
-            LogThrottle.warnWithCooldown("container_flower", 10000, "Container flower query failed for {}", original.getItem(), failure);
+            LogThrottle.warnWithCooldown("container_flower", 60_000L, "Container flower query failed for {}", original.getItem(), failure);
             return false;
         }
     }
@@ -222,9 +222,12 @@ public final class ContainerFlower {
             if (!conversion.isEnabled()) return false;
             int containers = strict.getEnergyContainerCount();
             if (containers < 0 || containers > MAX_TANKS) return false;
+            var requiredJoules = conversion.convertFrom(mekanism.api.math.FloatingLong.create(amount));
             for (int i = 0; i < containers; i++) {
-                // 使用 Mekanism 的当前 FE 换算，不能把内部焦耳数直接当成 FE。
-                if (conversion.convertToAsLong(strict.getEnergy(i)) >= amount) return true;
+                // 比较原始整数 J，避免大数先转 double 后把不足额容器舍入为达标。
+                if (strict.getEnergy(i).greaterOrEqual(requiredJoules)) {
+                    return true;
+                }
             }
             return false;
         }

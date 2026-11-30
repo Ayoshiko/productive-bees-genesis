@@ -1,12 +1,7 @@
 # Forge 1.20.1 port snapshot
 
-This branch contains the Forge 1.20.1 backport of the upstream 1.2.1 feature set,
-including the resource bee editor, resource production and optional integrations.
-The packaged version is `1.2.1-forge-1.20.1`.
-
-The release JAR and SHA-256 are tracked under [releases/1.2.1](releases/1.2.1/).
-This release also includes editor smoothing/Chinese translation improvements,
-Forge recipe publication/recovery fixes and the Mekanism Extras factory accessor fix.
+The packaged version is `1.2.8-forge-1.20.1`. It includes upstream 1.2.8 updates
+for the bee designer, resource production and JEI search. [Forge 1.20.1 release](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.8-forge-1.20.1)
 
 ## Build
 
@@ -20,7 +15,7 @@ python tools/verify_forge_artifact.py
 ```
 
 On Windows use `gradlew.bat`. The output is
-`build/libs/productivebeesgenesis-1.2.1-forge-1.20.1-all.jar`.
+`build/libs/productivebeesgenesis-1.2.8-forge-1.20.1-all.jar`.
 Do not distribute an artifact before `reobfJarJar` finishes.
 
 The new optional integrations additionally require six compile-only inputs, listed
@@ -34,9 +29,8 @@ python tools/prepare_optional_compile_inputs.py /path/to/mods /path/to/useless/b
 
 These dependencies remain local, excluded from Git and from the Genesis JAR.
 Useless integration targets the local Forge 1.20.1 project's actual API.
-The existing CI bootstrap restores the base inputs only; a clean CI worker also
-needs the six pinned optional inputs. A passing hosted CI run is not claimed for
-this source snapshot. The release JAR was built and reobfuscated locally.
+The CI bootstrap prepares the pinned optional inputs alongside the base dependencies.
+The release JAR was built and reobfuscated locally.
 
 JDTE's exact 1.20.1 interface is compiled in a separate compile-only source set
 and is never bundled. Java 17 and Forge 47.4.0 remain the build targets.
@@ -49,14 +43,13 @@ and is never bundled. Java 17 and Forge 47.4.0 remain the build targets.
   optional integration interfaces have been backported to 1.20.1.
 - The legacy JUnit source tree is retained. The packaging command above does
   not compile or run it; `build`/`test` are not claimed to pass.
-- Successful packaging is not an in-game compatibility test. Optional mod
-  combinations and gameplay still require runtime verification.
+- Thirteen checks passed on a dedicated Forge server. They cover native recipe
+  loading, PB12 bee genes, centrifuge upgrades, resource accounts, and the local
+  Useless integration. Client rendering and Multiblocked2 gameplay remain to be tested.
 
 CI checks Forge metadata, Java 17 bytecode, MixinExtras, project license notices,
-and exclusion of JDTE API classes. Its job has a five-minute time limit; a timeout
-is not a successful build. The old NeoForge CurseForge workflow and unused
-NeoForge metadata template have been removed from this branch. Forge publishing
-requires a separate, reviewed release workflow after runtime acceptance.
+and exclusion of JDTE API classes. The packaging job has a five-minute time limit.
+Forge builds are published to GitHub Releases under Forge-specific version tags.
 
 See [PORT-COMPATIBILITY.md](PORT-COMPATIBILITY.md) for source references and
 integration decisions. [README.md](README.md) and [README_zh.md](README_zh.md)

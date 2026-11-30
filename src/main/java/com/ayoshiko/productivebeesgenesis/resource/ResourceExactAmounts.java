@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.resource;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -53,6 +54,23 @@ public final class ResourceExactAmounts {
         var result = new LinkedHashMap<>(copy(first));
         second.forEach((key, value) -> result.merge(key, number(value), BigInteger::add));
         return copy(result);
+    }
+
+    /** 包内两份数量表均已校验并封闭；只核对本次增量的累计量和新身份，不重扫未变余额。 */
+    static Map<ResourceKey, BigInteger> plusValidated(Map<ResourceKey, BigInteger> first,
+            Map<ResourceKey, BigInteger> second) {
+        if (second.isEmpty()) return first;
+        var result = new LinkedHashMap<>(first);
+        for (var entry : second.entrySet()) {
+            var key = entry.getKey();
+            var previous = result.get(key);
+            if (previous == null && result.size() >= ResourceAmounts.MAX_KEYS) {
+                throw new IllegalArgumentException("Too many resource identities");
+            }
+            BigInteger amount = previous == null ? entry.getValue() : previous.add(entry.getValue());
+            result.put(key, validate(key, amount));
+        }
+        return Map.copyOf(result);
     }
 
     public static void checkAddition(Map<ResourceKey, BigInteger> first, Map<ResourceKey, ? extends Number> second) {

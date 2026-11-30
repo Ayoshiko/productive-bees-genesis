@@ -1,14 +1,14 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerSelections;
+import com.ayoshiko.productivebeesgenesis.port.ForgeIngredientCodecs;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Ingredient;
-import com.ayoshiko.productivebeesgenesis.port.ForgeIngredientCodecs;
 
 final class DesignerRecipeFields {
 	private final DesignerFormScreen screen;
@@ -38,10 +38,12 @@ final class DesignerRecipeFields {
 				ingredient("ingredient", recipe, "ingredient");
 				screen.rows.add(new DesignerFormScreen.Row("fluid", (x, y, w) -> screen.addRenderableWidget(new DesignerResourceButton(
 						x, y, w, recipe.getAsJsonObject("fluid"), true, () -> minecraft.setScreen(DesignerResourcePicker.open(screen, "fluid", chosen -> {
-							JsonObject fluid = new JsonObject();
-							fluid.add("fluid", chosen.get("id"));
-							fluid.addProperty("amount", 250);
-							recipe.add("fluid", fluid);
+							try {
+								recipe.add("fluid", BeeDesignerSelections.bottlerFluid(chosen,
+										recipe.getAsJsonObject("fluid"), minecraft.level.registryAccess()));
+							} catch (IllegalArgumentException invalid) {
+								screen.status = invalid.getMessage();
+							}
 						}))))));
 				screen.number("fluid_amount", recipe.getAsJsonObject("fluid"), "amount", "250", DesignerNumberRange.of(1, Integer.MAX_VALUE, true));
 				screen.rows.add(new DesignerFormScreen.Row("egg_output", (x, y, w) -> screen.stackButton(x, y, w,
@@ -73,10 +75,8 @@ final class DesignerRecipeFields {
 				screen.number("chance", recipe, "chance", "0.05");
 			}
 			case "minecraft:crafting_shapeless", "minecraft:crafting_shaped" -> {
-				screen.anchor("ingredients");
-				screen.anchor("pattern");
-				screen.anchor("key");
-				screen.rows.add(new DesignerFormScreen.Row("crafting_grid", (x, y, w) -> screen.button(x, y, w, DesignerFormScreen.tr("edit_crafting"),
+				DesignerCraftingGrid.add(screen, recipe);
+				screen.rows.add(new DesignerFormScreen.Row("", (x, y, w) -> screen.button(x, y, w, DesignerFormScreen.tr("crafting_expand_grid"),
 						() -> minecraft.setScreen(new DesignerCraftingScreen(screen, recipe)))));
 				screen.anchor("result");
 				screen.rows.add(new DesignerFormScreen.Row("egg_output", (x, y, w) -> screen.stackButton(x, y, w,
@@ -88,9 +88,9 @@ final class DesignerRecipeFields {
 		screen.anchor("advanced");
 		screen.rows.add(new DesignerFormScreen.Row("advanced", (x, y, w) -> screen.button(x, y, w, DesignerFormScreen.tr("edit_json"), () -> minecraft.setScreen(
 				new DesignerJsonScreen(screen, recipe, id)))));
-		screen.anchor("neoforge:conditions");
+		screen.anchor("conditions");
 		screen.rows.add(new DesignerFormScreen.Row("conditions", (x, y, w) -> screen.button(x, y, w, DesignerFormScreen.tr("edit_conditions"), () ->
-				minecraft.setScreen(new DesignerConditionsScreen(screen, recipe, "neoforge:conditions")))));
+				minecraft.setScreen(new DesignerConditionsScreen(screen, recipe, "conditions")))));
 		screen.scope("");
 	}
 

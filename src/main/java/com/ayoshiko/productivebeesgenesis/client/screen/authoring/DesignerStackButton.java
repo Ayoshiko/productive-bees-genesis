@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
+import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
@@ -7,7 +8,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
-import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 
@@ -51,6 +51,11 @@ final class DesignerStackButton extends Button {
 		beginOutputDrag = beginDrag;
 	}
 
+	DesignerStackButton clearable(Runnable clear) {
+		removeOutput = clear;
+		return this;
+	}
+
 	boolean outputPressed() {
 		return outputPressed;
 	}
@@ -62,7 +67,7 @@ final class DesignerStackButton extends Button {
 				removeOutput.run();
 				return true;
 			}
-			if (button == 0) {
+			if (button == 0 && beginOutputDrag != null) {
 				outputPressed = true;
 				pressedX = x;
 				pressedY = y;
@@ -131,7 +136,7 @@ final class DesignerStackButton extends Button {
 	}
 
 	void renderDetails(GuiGraphics graphics, int mouseX, int mouseY) {
-		if (!stack.isEmpty()) {
+		if (!stack.isEmpty() && getTooltip() == null) {
 			ItemStack display = stack.copy();
 			com.ayoshiko.productivebeesgenesis.port.ForgeComponents.set(display, DataComponents.CUSTOM_NAME, name);
 			graphics.renderTooltip(DesignerFonts.body(), display, mouseX, mouseY);

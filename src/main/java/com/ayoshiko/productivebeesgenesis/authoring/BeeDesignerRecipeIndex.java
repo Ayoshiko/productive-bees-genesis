@@ -166,7 +166,7 @@ final class BeeDesignerRecipeIndex {
 		if (cached != null) {
 			return cached.source.deepCopy();
 		}
-		JsonObject source = BeeDesignerReader.encode(recipe, server.registryAccess());
+		JsonObject source = BeeDesignerReader.encode(recipe, server);
 		int size = source.toString().getBytes(StandardCharsets.UTF_8).length;
 		if (size <= BeeDesignerProtocol.MAX_BYTES) {
 			while (!encoded.isEmpty() && (encoded.size() >= 4096 || bytes + size > 2 * 1024 * 1024)) {

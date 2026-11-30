@@ -1,13 +1,11 @@
 package com.ayoshiko.productivebeesgenesis.mek.ae2;
 
-import appeng.api.networking.energy.IEnergySource;
 import appeng.api.stacks.AEItemKey;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
-import mekanism.common.capabilities.energy.MachineEnergyContainer;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,8 +18,7 @@ import java.util.Set;
  * 职责单一：只做「对象池 + 缓存 + 版本标记」的容器，不含任何推送/拉取决策逻辑。
  * <p>
  * <b>生命周期</b>：与宿主方块实体一致，方块销毁时由 {@code Ae2OutputStateHolder.clear()} 释放。
- * <b>线程安全</b>：绝大多数字段仅服务端 tick 线程访问；能量适配器用 volatile +
- * double-checked locking，候选缓存版本标记用 volatile（网格回调可能在非 tick 线程置位）。
+ * <b>线程归属</b>：缓冲区由服务端 tick 线程使用；候选缓存版本标记由网格回调置位。
  */
 final class Ae2PushBuffers {
 
@@ -39,14 +36,6 @@ final class Ae2PushBuffers {
 	/** 输入尝试的成本预算，与机器及输出成本统计同生命周期。 */
 	final Ae2ExtractBudget extractBudget = new Ae2ExtractBudget();
 
-	/**
-	 * 懒初始化的能量适配器 — container 引用在宿主生命周期内固定不变
-	 * <p>
-	 * volatile 保证多线程可见性，配合 {@link #getEnergyAdapter} 的 double-checked locking
-	 * 确保仅创建一个实例。
-	 */
-	private volatile MekEnergyToAeSource energyAdapter;
-
 	/** 复用的槽位条目列表 — 容量自动增长到峰值后零扩容 */
 	final List<Ae2SlotEntry> entries = new ArrayList<>();
 	final List<Ae2SlotEntry> entryPool = new ArrayList<>();
@@ -62,10 +51,10 @@ final class Ae2PushBuffers {
 	final Object2LongLinkedOpenHashMap<AEItemKey> keyToTotalCount = new Object2LongLinkedOpenHashMap<>();
 
 	/** 拉取列表缓冲区 — 复用避免每 tick 分配（供 Ae2InputPuller 使用） */
-	final List<Ae2InputPuller.PullEntry> pullList = new ArrayList<>();
-	final List<Ae2InputPuller.PullEntry> pullEntryPool = new ArrayList<>();
+	final List<Ae2InputExecution.PullEntry> pullList = new ArrayList<>();
+	final List<Ae2InputExecution.PullEntry> pullEntryPool = new ArrayList<>();
 	int pullEntryPoolCursor;
-	final Set<AEItemKey> pullKeys = new HashSet<>();
+	final Set<AEItemKey> pullKeys = new ObjectOpenHashSet<>();
 
 	/** Bounded wraparound prefix for the AE2 input cursor scan. */
 	final List<AEItemKey> scanPrefixKeys = new ArrayList<>();
@@ -79,7 +68,7 @@ final class Ae2PushBuffers {
 	 * 线性去重会使整轮扫描付出 O(候选数 × 选中上限) 次 {@code AEItemKey.equals}
 	 * （spark BkTP3d9oSc 中该方法自身 self 时间 1416ms / 2.36%）。
 	 */
-	final Set<AEItemKey> scanSeenKeys = new HashSet<>();
+	final Set<AEItemKey> scanSeenKeys = new ObjectOpenHashSet<>();
 	final Ae2PullCandidateAmounts scanCandidateAmounts = new Ae2PullCandidateAmounts();
 	final Ae2PullDecision pullDecision = new Ae2PullDecision();
 	/**
@@ -90,6 +79,10 @@ final class Ae2PushBuffers {
 	final List<AEItemKey> scanSmeltingCandidateKeys = new ArrayList<>();
 	/** Cached Productive Bees comb keys used as the lower-priority candidate group. */
 	final List<AEItemKey> scanCandidateKeys = new ArrayList<>();
+	final Ae2InputCandidateIndex scanSmeltingInputIndex = new Ae2InputCandidateIndex();
+	final Ae2InputCandidateIndex scanCombInputIndex = new Ae2InputCandidateIndex();
+	final Ae2CursorScan.CursorPosition scanSmeltingPosition = new Ae2CursorScan.CursorPosition();
+	final Ae2CursorScan.CursorPosition scanCombPosition = new Ae2CursorScan.CursorPosition();
 	volatile Object scanCandidateSource;
 	volatile long scanCandidateRecipeVersion = Long.MIN_VALUE;
 	volatile boolean scanCandidateSmeltingEnabled;
@@ -97,6 +90,11 @@ final class Ae2PushBuffers {
 	volatile int scanCandidateTagGeneration = Integer.MIN_VALUE;
 	/** 当前 per-network 基础目录代号；共享目录重建后宿主分类缓存必须同步刷新。 */
 	volatile long scanCandidateDirectoryGeneration = Long.MIN_VALUE;
+	/** 普通键集合不变时，数量刷新不使宿主熔炼分类失效。 */
+	volatile Object scanSmeltingSource;
+	volatile long scanSmeltingRecipeVersion = Long.MIN_VALUE;
+	volatile boolean scanSmeltingEnabled;
+	volatile int scanSmeltingTagGeneration = Integer.MIN_VALUE;
 	/** Per-host Mekanism recipe lookup cache; released with the reusable buffers. */
 	final Ae2SmeltingInputCache smeltingInputCache = new Ae2SmeltingInputCache();
 	/** Per-host 标签过滤判定缓存；与配方缓存同生命周期。 */
@@ -133,31 +131,8 @@ final class Ae2PushBuffers {
 		return inputLaneSnapshot;
 	}
 
-	/**
-	 * 获取能量适配器（懒初始化，volatile + double-checked locking 保证线程安全）
-	 * <br/>
-	 * MekEnergyToAeSource 无状态，container 引用在宿主生命周期内固定不变，可安全复用。
-	 * 物品推送和流体推送共享同一适配器实例。
-	 *
-	 * @param container 宿主的 Mekanism 能量容器
-	 * @return 复用的能量适配器（包装为 AE2 {@link IEnergySource}）
-	 */
-	IEnergySource getEnergyAdapter(MachineEnergyContainer<?> container) {
-		MekEnergyToAeSource local = energyAdapter;
-		if (local == null) {
-			synchronized (this) {
-				local = energyAdapter;
-				if (local == null) {
-					local = new MekEnergyToAeSource(container);
-					energyAdapter = local;
-				}
-			}
-		}
-		return local;
-	}
-
 	/** 借用拉取列表（调用方使用后应 clear，跨 tick 复用避免每 tick 分配） */
-	List<Ae2InputPuller.PullEntry> borrowPullList() {
+	List<Ae2InputExecution.PullEntry> borrowPullList() {
 		return pullList;
 	}
 
@@ -165,16 +140,16 @@ final class Ae2PushBuffers {
 		pullEntryPoolCursor = 0;
 	}
 
-	Ae2InputPuller.PullEntry borrowPullEntry(AEItemKey key, int amount) {
+	Ae2InputExecution.PullEntry borrowPullEntry(AEItemKey key, int amount) {
 		return borrowPullEntry(key, amount, false);
 	}
 
-	Ae2InputPuller.PullEntry borrowPullEntry(AEItemKey key, int amount, boolean unlimited) {
-		Ae2InputPuller.PullEntry entry;
+	Ae2InputExecution.PullEntry borrowPullEntry(AEItemKey key, int amount, boolean unlimited) {
+		Ae2InputExecution.PullEntry entry;
 		if (pullEntryPoolCursor < pullEntryPool.size()) {
 			entry = pullEntryPool.get(pullEntryPoolCursor++);
 		} else {
-			entry = new Ae2InputPuller.PullEntry(key, amount);
+			entry = new Ae2InputExecution.PullEntry(key, amount);
 			pullEntryPool.add(entry);
 			pullEntryPoolCursor++;
 		}
@@ -195,6 +170,23 @@ final class Ae2PushBuffers {
 		return scanSmeltingCandidateKeys;
 	}
 
+	boolean needsScanSmeltingRefresh(Object source, long recipeVersion,
+			boolean smeltingEnabled, int tagGeneration) {
+		return scanSmeltingSource != source
+				|| scanSmeltingRecipeVersion != recipeVersion
+				|| scanSmeltingEnabled != smeltingEnabled
+				|| scanSmeltingTagGeneration != tagGeneration;
+	}
+
+	void markScanSmeltingRefresh(Object source, long recipeVersion,
+			boolean smeltingEnabled, int tagGeneration) {
+		scanSmeltingPosition.clear();
+		scanSmeltingSource = source;
+		scanSmeltingRecipeVersion = recipeVersion;
+		scanSmeltingEnabled = smeltingEnabled;
+		scanSmeltingTagGeneration = tagGeneration;
+	}
+
 	boolean needsScanCandidateRefresh(Object source, long directoryGeneration,
 			long recipeVersion, boolean smeltingEnabled, int tagGeneration) {
 		return scanCandidateSource != source
@@ -206,6 +198,7 @@ final class Ae2PushBuffers {
 
 	void markScanCandidateRefresh(Object source, long directoryGeneration, long recipeVersion,
 			boolean smeltingEnabled, int tagGeneration) {
+		scanCombPosition.clear();
 		scanCandidateSource = source;
 		scanCandidateDirectoryGeneration = directoryGeneration;
 		scanCandidateRecipeVersion = recipeVersion;
@@ -220,6 +213,9 @@ final class Ae2PushBuffers {
 		scanCandidateDirectoryGeneration = Long.MIN_VALUE;
 		scanCandidateRecipeVersion = Long.MIN_VALUE;
 		scanCandidateTagGeneration = Integer.MIN_VALUE;
+		scanSmeltingSource = null;
+		scanSmeltingRecipeVersion = Long.MIN_VALUE;
+		scanSmeltingTagGeneration = Integer.MIN_VALUE;
 		smeltingInputCache.clear();
 		tagFilterCache.clear();
 		combProcessableCache.clear();

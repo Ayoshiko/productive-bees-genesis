@@ -1,9 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
-import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
 import net.minecraft.nbt.CompoundTag;
+
+import java.util.function.Supplier;
 
 /** 原离心聚合器的准备／交接边界；账户只持有资源，剩余物品和流体由原 pending 独占。 */
 final class PbCentrifugeOutputPlan implements ResourceCentrifugeProcessor.LocalPlan {
@@ -45,12 +46,20 @@ final class PbCentrifugeOutputPlan implements ResourceCentrifugeProcessor.LocalP
                 return saved == null ? new CompoundTag() : saved;
             }
 
+            @Override
+            public boolean defer(Supplier<Completion> completion) {
+                if (committed) throw new IllegalStateException("Local batch already handed off");
+                boolean deferred = owner.deferPrepared(batch, lane, completion);
+                if (deferred) committed = true;
+                return deferred;
+            }
+
             @Override public void commit() {
                 if (committed) throw new IllegalStateException("Local batch already handed off");
                 committed = true;
                 owner.acceptPrepared(batch);
                 owner.flushPendingPbOutputs(lane);
-                if (OutputCustody.of(owner.getContext()).blocked())
+                if (PbRecipeFlusher.outputBlocked(owner.getContext(), lane))
                     throw new IllegalStateException("Combined centrifuge output outcome uncertain");
             }
         };

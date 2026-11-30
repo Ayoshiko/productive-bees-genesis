@@ -1,15 +1,16 @@
 package com.ayoshiko.productivebeesgenesis.resource.emc;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.api.resource.ResourceHostApi;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceOutputAccess;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceScalarOutput;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceTypes;
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import moze_intel.projecte.api.capabilities.block_entity.IEmcStorage;
 import net.minecraft.core.Direction;
-import java.math.BigInteger;
 import net.minecraft.server.level.ServerLevel;
+
+import java.math.BigInteger;
 
 /** 独立 EMC 产物能力；只出不入，并向邻接 ProjectE 接收者提交账户交接。 */
 public final class ResourceEmcOutput implements IEmcStorage {
@@ -94,7 +95,7 @@ public final class ResourceEmcOutput implements IEmcStorage {
 			nextAttempt = now + 200;
 			if (!reportedFailure) {
 				reportedFailure = true;
-				ProductiveBeesGenesis.LOGGER.error("EMC 产物输出失败，位置 {}，保留未决结果", current.getBlockPos(), failure);
+				LogThrottle.error("resource_emc_output", "EMC 产物输出失败，位置 {}，保留未决结果", current.getBlockPos(), failure);
 			}
 		}
 	}

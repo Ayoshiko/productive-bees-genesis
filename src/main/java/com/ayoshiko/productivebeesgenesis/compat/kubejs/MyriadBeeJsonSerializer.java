@@ -52,7 +52,7 @@ public final class MyriadBeeJsonSerializer {
 	 * <br/>
 	 * 支持以下输入：
 	 * <ul>
-	 *   <li>String — 标签（"#c:is_ocean"）或单个群系 ID（"minecraft:ocean"）</li>
+	 *   <li>String — 标签（"#minecraft:is_ocean"）或单个群系 ID（"minecraft:ocean"）</li>
 	 *   <li>List&lt;?&gt; — 群系 ID 列表，转为 JSON 数组</li>
 	 * </ul>
 	 * Biome.LIST_CODEC 接受字符串（标签）或数组（群系列表）两种格式。

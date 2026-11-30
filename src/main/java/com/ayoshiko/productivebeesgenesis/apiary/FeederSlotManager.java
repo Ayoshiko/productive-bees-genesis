@@ -458,7 +458,7 @@ public class FeederSlotManager {
 	}
 
 	/** NBT key — 喂食槽列表 */
-	private static final String NBT_KEY_FEEDER_SLOTS = "productivebeesgenesis_feeder_slots";
+	public static final String NBT_KEY_FEEDER_SLOTS = "productivebeesgenesis_feeder_slots";
 
 	/**
 	 * 从喂食槽中随机获取一个匹配指定方块标签的 BlockItem（模块 1 修复）

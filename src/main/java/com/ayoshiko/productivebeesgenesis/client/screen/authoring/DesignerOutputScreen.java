@@ -1,8 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerSelections;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
@@ -23,6 +23,11 @@ final class DesignerOutputScreen extends DesignerFormScreen {
 	}
 
 	@Override
+	protected boolean showsInventory() {
+		return true;
+	}
+
+	@Override
 	protected void init() {
 		begin();
 		addFields(this, output, resource);
@@ -36,6 +41,7 @@ final class DesignerOutputScreen extends DesignerFormScreen {
 
 	static void addFields(DesignerFormScreen screen, JsonObject output, boolean resource, JsonArray outputs) {
 		if (resource) {
+			screen.note("", DesignerFormScreen.tr("compat.resource_help"));
 			DesignerResourceFields.add(screen, output, false);
 		} else {
 			var mc = net.minecraft.client.Minecraft.getInstance();

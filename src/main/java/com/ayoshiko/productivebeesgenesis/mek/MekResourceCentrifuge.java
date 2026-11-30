@@ -1,10 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
+import com.ayoshiko.productivebeesgenesis.resource.ResourceAccount.CentrifugeLaneState;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
-import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -15,7 +15,7 @@ final class MekResourceCentrifuge {
 
 	static boolean accepts(PbRecipeContext context, ItemStack input) {
 		return context instanceof BlockEntity entity && context.level() instanceof ServerLevel level
-				&& (ResourceRuntime.recipes(level.getServer()).centrifuge(input) != null
+				&& (ResourceRuntime.centrifugeAdmission(level.getServer(), input) != ResourceRuntime.CentrifugeAdmission.UNMANAGED
 				|| ResourceCentrifugeProcessor.hasPendingInput(entity, input));
 	}
 
@@ -33,7 +33,7 @@ final class MekResourceCentrifuge {
 		var input = context.inputSlot(lane).getStack();
 		if (context.level() instanceof ServerLevel level && !hasWork(context, lane)
 				&& input.getItem() instanceof net.minecraft.world.item.HoneycombItem
-				&& ResourceRuntime.recipes(level.getServer()).centrifuge(input) == null
+				&& ResourceRuntime.centrifugeAdmission(level.getServer(), input) == ResourceRuntime.CentrifugeAdmission.UNMANAGED
 				&& finder.findPbRecipe(input) == null
 				&& !com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler.isMyriadCreationsItem(input)) {
 			new Access(context, lane, 0, progress, completer, finder).returnInput();
@@ -43,21 +43,13 @@ final class MekResourceCentrifuge {
 	}
 
 	static boolean suspended(PbRecipeContext context, int lane) {
-		if (!(context instanceof BlockEntity entity)) return false;
-		var host = com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.existing(entity);
-		if (host == null || host.reference() == null) return false;
-		try {
-			var account = host.account(entity);
-			if (account.laneSuspended(lane)) return true;
-			if (account.canExtract(host.reference())) return false;
-			var ticket = account.productionTicket();
-			if (ticket == null) return false;
-			var production = account.productionContext(ticket);
-			// 扣费后尚未交给普通 pending 的车道也必须保管；其它普通车道不受账户隔离牵连。
-			return "resource_centrifuging".equals(production.getString("host"))
-					&& production.contains("lane", Tag.TAG_INT) && production.getInt("lane") == lane;
-		}
-		catch (IllegalStateException invalid) { return false; }
+		return context instanceof BlockEntity entity
+				&& ResourceCentrifugeProcessor.laneState(entity, lane) == CentrifugeLaneState.UNRESOLVED;
+	}
+
+	static boolean blocked(PbRecipeContext context, int lane) {
+		return context instanceof BlockEntity entity
+				&& ResourceCentrifugeProcessor.laneState(entity, lane) != CentrifugeLaneState.READY;
 	}
 
 	record Access(PbRecipeContext context, int lane, long budget, Progress display,
@@ -103,7 +95,7 @@ final class MekResourceCentrifuge {
 		@Override public int productivity() { return Math.max(1, context.productivityModifier()); }
 		@Override public double stability() { return context.stabilityBonus(); }
 		@Override public boolean canOperate() { return context.canFunction()
-				&& !com.ayoshiko.productivebeesgenesis.logistics.OutputCustody.of(entity()).blocked(); }
+				&& !PbRecipeFlusher.outputBlocked(context, lane); }
 		@Override public void progress(int paid, int required, boolean working) { display.set(paid, required, working); }
 		@Override public net.minecraft.nbt.CompoundTag ordinaryRecipe() {
 			return finder.frozenRecipe(input());

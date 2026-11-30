@@ -34,8 +34,7 @@ import java.util.function.Function;
 	 * 按住 Shift：显示完整属性（年龄/血量/生产力/耐力/脾气/行为/天气耐受性）
 	 * 及生产进度、当前状态、花蜜信息。
 	 * <p>
-	 * 属性数据来源于 PB 原生 {@code neoforge:attachments} 中的
-	 * {@code productivebees:attributes_handler}，参考 BeeHelper.populateBeeInfoFromTag。
+	 * 生产和工具提示共用 {@link BeeNbtHelper} 的 PB 基因读取方式。
 	 * <p>
 	 * 设计原则：单一职责，仅负责 tooltip 渲染与 NBT 读取展示。
 	 * <br/>
@@ -54,19 +53,6 @@ public class BeeTooltipRenderer {
 
 	/** 花蜜-有 的颜色（黄色） */
 	private static final int COLOR_NECTAR_YES = 0xFFFFFF66;
-
-	/** NeoForge 附件数据键（PB 原生存储位置） */
-	private static final String KEY_ATTACHMENTS = "neoforge:attachments";
-
-	/** PB 属性处理器键 */
-	private static final String KEY_ATTRIBUTES_HANDLER = "productivebees:attributes_handler";
-
-	/** 属性 NBT 键 */
-	private static final String KEY_BEE_PRODUCTIVITY = "bee_productivity";
-	private static final String KEY_BEE_ENDURANCE = "bee_endurance";
-	private static final String KEY_BEE_TEMPER = "bee_temper";
-	private static final String KEY_BEE_BEHAVIOR = "bee_behavior";
-	private static final String KEY_BEE_WEATHER_TOLERANCE = "bee_weather_tolerance";
 
 	/** 翻译键前缀 */
 	private static final String TOOLTIP_PREFIX = "gui.productivebeesgenesis.bee_tooltip.";
@@ -163,19 +149,11 @@ public class BeeTooltipRenderer {
 		}
 
 		// PB 属性（生产力/耐力/脾气/行为/天气耐受性）
-		CompoundTag attributes = resolveAttributes(beeData);
-		if (attributes != null) {
-			addAttributeLine(lines, attributes, KEY_BEE_PRODUCTIVITY, KEY_PRODUCTIVITY,
-					TOOLTIP_PREFIX + "productivity.", BeeTooltipRenderer::getProductivityColor);
-			addAttributeLine(lines, attributes, KEY_BEE_ENDURANCE, KEY_ENDURANCE,
-					TOOLTIP_PREFIX + "endurance.", BeeTooltipRenderer::getEnduranceColor);
-			addAttributeLine(lines, attributes, KEY_BEE_TEMPER, KEY_TEMPER,
-					TOOLTIP_PREFIX + "temper.", BeeTooltipRenderer::getTemperColor);
-			addAttributeLine(lines, attributes, KEY_BEE_BEHAVIOR, KEY_BEHAVIOR,
-					TOOLTIP_PREFIX + "behavior.", BeeTooltipRenderer::getBehaviorColor);
-			addAttributeLine(lines, attributes, KEY_BEE_WEATHER_TOLERANCE, KEY_WEATHER_TOLERANCE,
-					TOOLTIP_PREFIX + "weather_tolerance.", BeeTooltipRenderer::getWeatherToleranceColor);
-		}
+		addAttributeLine(lines, beeData, "productivity", KEY_PRODUCTIVITY, BeeTooltipRenderer::getProductivityColor);
+		addAttributeLine(lines, beeData, "endurance", KEY_ENDURANCE, BeeTooltipRenderer::getEnduranceColor);
+		addAttributeLine(lines, beeData, "temper", KEY_TEMPER, BeeTooltipRenderer::getTemperColor);
+		addAttributeLine(lines, beeData, "behavior", KEY_BEHAVIOR, BeeTooltipRenderer::getBehaviorColor);
+		addAttributeLine(lines, beeData, "weather_tolerance", KEY_WEATHER_TOLERANCE, BeeTooltipRenderer::getWeatherToleranceColor);
 
 		// 保留原有：生产进度、状态、花蜜
 		addProgressLine(lines, beeSlot);
@@ -218,25 +196,15 @@ public class BeeTooltipRenderer {
 	/**
 	 * 添加单个属性行
 	 * <br/>
-	 * 从 attributes 读取 nbtKey 对应的属性值（如 "productivity.normal"），
-	 * 提取等级部分构建值翻译键，应用等级颜色，生成 "标签: 值" 格式行。
-	 * 属性缺失时跳过。
-	 *
-	 * @param lines          tooltip 行列表
-	 * @param attributes     属性 CompoundTag
-	 * @param nbtKey         NBT 属性键（如 "bee_productivity"）
-	 * @param labelKey       标签翻译键（如 "...productivity"）
-	 * @param valueKeyPrefix 值翻译键前缀（如 "...productivity."）
-	 * @param colorResolver  等级颜色解析器
+	 * 以当前语言显示基因值，跳过没有记录的基因。
 	 */
-	private void addAttributeLine(List<FormattedCharSequence> lines, CompoundTag attributes,
-			String nbtKey, String labelKey, String valueKeyPrefix,
+	private void addAttributeLine(List<FormattedCharSequence> lines, @Nullable CompoundTag beeData,
+			String gene, String labelKey,
 			Function<String, ChatFormatting> colorResolver) {
-		if (!attributes.contains(nbtKey)) return;
-		String rawValue = attributes.getString(nbtKey);
+		String rawValue = BeeNbtHelper.geneName(beeData, gene);
 		if (rawValue.isEmpty()) return;
 		String level = extractLevel(rawValue);
-		Component valueComponent = Component.translatable(valueKeyPrefix + level)
+		Component valueComponent = Component.translatable(TOOLTIP_PREFIX + gene + "." + level)
 				.withStyle(colorResolver.apply(level));
 		lines.add(Component.translatable(labelKey, valueComponent)
 				.withStyle(ChatFormatting.DARK_GRAY)
@@ -260,9 +228,8 @@ public class BeeTooltipRenderer {
 	 */
 	private void addStateLine(List<FormattedCharSequence> lines, BeeSlot beeSlot) {
 		Component stateComponent = getStateComponent(beeSlot.getState());
-		lines.add(Component.translatable(KEY_STATE, stateComponent)
-				.withStyle(s -> s.withColor(COLOR_WHITE))
-				.getVisualOrderText());
+		lines.addAll(Minecraft.getInstance().font.split(Component.translatable(KEY_STATE, stateComponent)
+				.withStyle(s -> s.withColor(COLOR_WHITE)), 300));
 	}
 
 	/**
@@ -388,22 +355,6 @@ public class BeeTooltipRenderer {
 			DevLog.warn("bee_tooltip", "解析蜜蜂类型键失败, 返回 null: {}", e.toString());
 			return null;
 		}
-	}
-
-	/**
-	 * 从蜜蜂 NBT 解析 PB 属性 CompoundTag
-	 * <br/>
-	 * 路径：neoforge:attachments → productivebees:attributes_handler
-	 *
-	 * @param beeData 蜜蜂 NBT
-	 * @return 属性 CompoundTag，不存在返回 null
-	 */
-	@Nullable
-	private CompoundTag resolveAttributes(@Nullable CompoundTag beeData) {
-		if (beeData == null || !beeData.contains(KEY_ATTACHMENTS)) return null;
-		CompoundTag attachments = beeData.getCompound(KEY_ATTACHMENTS);
-		if (!attachments.contains(KEY_ATTRIBUTES_HANDLER)) return null;
-		return attachments.getCompound(KEY_ATTRIBUTES_HANDLER);
 	}
 
 	/**

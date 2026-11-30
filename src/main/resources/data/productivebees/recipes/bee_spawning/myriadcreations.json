@@ -3,7 +3,7 @@
   "ingredient": {
     "item": "productivebees:stone_nest"
   },
-  "biomes": "#c:is_plains",
+  "biomes": "#forge:is_plains",
   "results": [
     {
       "bee": "productivebees:myriadcreations"

@@ -4,6 +4,7 @@ import com.ayoshiko.productivebeesgenesis.inventory.CentrifugeInputStackMultipli
 import com.ayoshiko.productivebeesgenesis.inventory.CentrifugeOutputStackMultipliers;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredInputSlot;
 import mekanism.api.IContentsListener;
+import mekanism.api.providers.IBlockProvider;
 import mekanism.api.recipes.cache.CachedRecipe.OperationTracker.RecipeError;
 import mekanism.api.recipes.inputs.IInputHandler;
 import mekanism.api.recipes.inputs.InputHelper;
@@ -14,8 +15,6 @@ import mekanism.common.inventory.slot.FactoryInputInventorySlot;
 import mekanism.common.inventory.slot.OutputInventorySlot;
 import mekanism.common.inventory.warning.WarningTracker.WarningType;
 import net.minecraft.core.BlockPos;
-import mekanism.api.providers.IBlockProvider;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.function.IntSupplier;
@@ -97,6 +96,9 @@ public class TileEntityMekCentrifugeFactory extends AbstractMekCentrifugeFactory
 			((TieredInputSlot) inputSlot).productivebeesgenesis$markInputSlot();
 
 			int index = i;
+			// 槽装配发生在父构造期间；缓存和处理器只能在回调执行时从宿主读取。
+			((TieredInputSlot) inputSlot).productivebeesgenesis$setInputInsertionAdmission(
+					stack -> isInputValidForInsertion(index, stack, outputSlot, secondaryOutputSlot));
 			builder.addSlot(inputSlot).tracksWarnings(slot -> slot.warning(WarningType.NO_MATCHING_RECIPE,
 					getWarningCheck(RecipeError.NOT_ENOUGH_INPUT,
 							index)));

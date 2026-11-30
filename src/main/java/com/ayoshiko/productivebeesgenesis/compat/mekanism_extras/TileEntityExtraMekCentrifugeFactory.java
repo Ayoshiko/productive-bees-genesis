@@ -15,8 +15,8 @@ import com.ayoshiko.productivebeesgenesis.mek.IFactoryPbDelegateAccess;
 import com.ayoshiko.productivebeesgenesis.mek.IJdteCentrifugeFactory;
 import com.ayoshiko.productivebeesgenesis.mek.IMekCentrifugePbUpgradeHost;
 import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
-import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeFactoryHelper;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeEnergyScaling;
+import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeFactoryHelper;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
 import com.ayoshiko.productivebeesgenesis.mek.MekUpgradeSupport;
 import com.ayoshiko.productivebeesgenesis.mek.MultiFluidTankHostDelegate;
@@ -25,8 +25,8 @@ import com.ayoshiko.productivebeesgenesis.mek.PbRecipeProcessor;
 import com.ayoshiko.productivebeesgenesis.mek.TickAccelTracker;
 import com.ayoshiko.productivebeesgenesis.mek.TickBatchSkipState;
 import com.ayoshiko.productivebeesgenesis.mek.ZeroTickCoalesceState;
-import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputStateHolder;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.MekAe2LifecycleHandler;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.TileEntityExtraFactoryAccessor;
@@ -41,6 +41,7 @@ import mekanism.api.IContentsListener;
 import mekanism.api.Upgrade;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
+import mekanism.api.providers.IBlockProvider;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.cache.CachedRecipe.OperationTracker.RecipeError;
 import mekanism.api.recipes.cache.CachedRecipe;
@@ -60,12 +61,11 @@ import mekanism.common.recipe.lookup.cache.InputRecipeCache.SingleItem;
 import mekanism.common.recipe.lookup.monitor.FactoryRecipeCacheLookupMonitor;
 import mekanism.common.upgrade.IUpgradeData;
 import net.minecraft.core.BlockPos;
-import mekanism.api.providers.IBlockProvider;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.items.IItemHandlerModifiable;
@@ -133,7 +133,7 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 	/** PB 升级委托 — 封装 PB 升级安装/卸载/同步/持久化/倍率计算 */
 	private final FactoryPbUpgradeDelegate pbUpgradeDelegate;
 	/** 输入槽有效性校验缓存 */
-	private final InputValidationCache validInputCache = new InputValidationCache();
+	private final InputValidationCache validInputCache = new InputValidationCache(InputValidationCache.DEFAULT_TTL, 128);
 	/** 输入-输出兼容性校验缓存 */
 	private final InputOutputCompatibilityCache inputProducesOutputCache = new InputOutputCompatibilityCache();
 	/** Per-tile 批量收获状态 — skipPb "虚拟 tick 银行"策略,256x JDTE 加速下避免每 gameTick 256 次完整 PB 处理 */
@@ -170,6 +170,7 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 	public TileEntityExtraMekCentrifugeFactory(IBlockProvider blockProvider, BlockPos pos, BlockState state) {
 		super(blockProvider, pos, state);
 		pbProcessor = new PbRecipeProcessor(this, "ME工厂离心机");
+		MekCentrifugeFactoryHelper.bindSettlements(this, pbProcessor);
 		pbUpgradeDelegate = new FactoryPbUpgradeDelegate(this);
 		EnergyInventorySlot energySlot = ((TileEntityExtraFactoryAccessor) this).productivebeesgenesis$getEnergySlot();
 		// Task 13: 传入 fluidOutputHolder 和 fluidOutputTank,在 MULTI_PER_FLUID 模式下让 Ejector 自动遍历所有槽
@@ -231,6 +232,9 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 			((TieredInputSlot) inputSlot).productivebeesgenesis$markInputSlot();
 
 			int index = i;
+			// 槽装配发生在父构造期间；缓存和处理器只能在回调执行时从宿主读取。
+			((TieredInputSlot) inputSlot).productivebeesgenesis$setInputInsertionAdmission(
+					stack -> isInputValidForInsertion(index, stack, outputSlot, secondaryOutputSlot));
 			builder.addSlot(inputSlot).tracksWarnings(slot -> slot.warning(WarningType.NO_MATCHING_RECIPE,
 				getWarningCheck(RecipeError.NOT_ENOUGH_INPUT,
 				index)));
@@ -305,6 +309,15 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 			fallbackInput, outputSlot, secondaryOutputSlot, tertiaryOutputSlot(process), inputProducesOutputCache, pbProcessor,
 			() -> super.inputProducesOutput(process, fallbackInput, outputSlot, secondaryOutputSlot, updateCache));
 	}
+
+	private boolean isInputValidForInsertion(int process, @NotNull ItemStack stack,
+			@NotNull IInventorySlot outputSlot, @Nullable IInventorySlot secondaryOutputSlot) {
+		return CentrifugeFactoryCommonLogic.isItemValidForInsertion(this, stack,
+				outputSlot, secondaryOutputSlot, tertiaryOutputSlot(process), validInputCache,
+				inputProducesOutputCache, pbProcessor, getRecipeType(),
+				MekCentrifugeFactoryHelper.isSmeltingCompatEnabled(this),
+				() -> super.inputProducesOutput(process, stack, outputSlot, secondaryOutputSlot, false));
+	}
 	/** 配置卡兼容性检查 — 支持EME/ME工厂跨等级粘贴配置 */
 	@Override public boolean isConfigurationDataCompatible(@NotNull net.minecraft.world.level.block.entity.BlockEntityType<?> blockType) {
 		return super.isConfigurationDataCompatible(blockType) ||
@@ -327,6 +340,8 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 
 	/** 扳手拆卸隐式组件 — 覆盖父类用 isSorting() 写入的 false，持久化实际 sorting 字段值 */
 
+	/** 流体组件覆盖 NBT 恢复后，生产路由必须与最终罐内容一致。 */
+
 	/** 从配置卡数据读取 — 恢复AE2 per-tile状态 */
 	public void readSustainedData(CompoundTag data) { readSustainedData(portRegistryAccess(), data); }
 	public void readSustainedData(@NotNull HolderLookup.Provider provider, @NotNull CompoundTag data) {
@@ -336,9 +351,10 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 	@Override public void setConfigurationData(net.minecraft.world.entity.player.Player player, CompoundTag data) { setConfigurationData(portRegistryAccess(), player, data); }
 	public void setConfigurationData(@NotNull HolderLookup.Provider provider,
 			@Nullable net.minecraft.world.entity.player.Player player, @NotNull CompoundTag data) {
-		super.setConfigurationData(player, data);
+		if (pbUpgradeDelegate.applyConfiguration(data, player)) {
+			super.setConfigurationData(player, data);
 		readSustainedData(portRegistryAccess(), data);
-		CentrifugeFactoryCommonLogic.setConfigurationData(data, player, pbUpgradeDelegate);
+		}
 	}
 @NotNull @Override public IMekanismRecipeTypeProvider<ItemStackToItemStackRecipe,
 		SingleItem<ItemStackToItemStackRecipe>> getRecipeType() { return TileEntityExtraFactoryDelegates.getRecipeType(); }
@@ -363,7 +379,7 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 						&& !pbProcessor.acceptsResourceInput(inputSlot(cacheIndex).getStack()),
 				this::setActiveState, () -> MekUpgradeSupport.hasCreativeUpgrade(this), energyContainer,
 				this::getTicksRequired, this::markForSave, this::getOperationsPerTick, progress,
-				productivebeesgenesis$zeroTickCoalesceStates[cacheIndex]);
+				productivebeesgenesis$zeroTickCoalesceStates[cacheIndex], pbProcessor, this);
 	}
 
 	/**
@@ -423,6 +439,7 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 		}
 		productivebeesgenesis$injectAe2Energy(batchMultiplier);
 		TileEntityExtraFactoryAccessor accessor = (TileEntityExtraFactoryAccessor) this;
+		pbProcessor.reconcileInputWork();
 		long energyBeforeSuper = com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy());
 		boolean sendUpdatePacket = batchMultiplier > 1
 				? productivebeesgenesis$runSmeltingBatch(batchMultiplier)
@@ -460,7 +477,7 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 	 */
 	public boolean productivebeesgenesis$runSmeltingBatch(int batchMultiplier) {
 		return MekCentrifugeFactoryHelper.runSmeltingBatch(recipeCacheLookupMonitors, batchMultiplier,
-				energyContainer, () -> portSuperOnUpdateServer());
+				energyContainer, () -> portSuperOnUpdateServer(), pbProcessor);
 	}
 
 	/** PB处理时返回PB进度 */
@@ -535,17 +552,20 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 	@NotNull
 	@Override public CentrifugeUpgradeData getUpgradeData() { return getUpgradeData(portRegistryAccess()); }
 	public CentrifugeUpgradeData getUpgradeData(HolderLookup.Provider provider) {
-        if(!com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.canUpgrade(this))return null;
+		if(!productivebeesgenesis$canUpgradeProduction()
+				|| !com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.canUpgrade(this))return null;
         var resourceUpgrade=com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.prepareUpgrade(this);
 		EnergyInventorySlot energySlot = ((TileEntityExtraFactoryAccessor) this).productivebeesgenesis$getEnergySlot();
 		var data = CentrifugeFactoryCommonLogic.getUpgradeData(provider, redstone, getControlType(),
 				getEnergyContainer(), progress, energySlot, inputSlots, outputSlots, isSorting(),
 				getComponents(), pbUpgradeDelegate, productivebeesgenesis$getAe2StateHolder(),
 				getOrCreateDelegate().getFluidOutputHolder());
-
-        data.resourceUpgrade=resourceUpgrade;
-        return data;
-}
+		data.pbWorkState = new CompoundTag();
+		pbProcessor.saveAdditional(data.pbWorkState, provider);
+		data.unresolvedFluidState = getOrphanedMultiFluidTanksNbt();
+		data.resourceUpgrade = resourceUpgrade;
+		return data;
+	}
 
 	/** 应用升级数据 — 先委托父类恢复标准字段，再恢复PB升级/AE2设置/多流体槽和深拷贝槽位内容 */
 	@Override public void parseUpgradeData(IUpgradeData data) { parseUpgradeData(portRegistryAccess(), data); }
@@ -555,9 +575,28 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 				productivebeesgenesis$getAe2StateHolder(), getOrCreateDelegate().getFluidOutputHolder(),
 				inputSlots, outputSlots, energySlot,
 				data -> super.parseUpgradeData(data));
+		if (upgradeData instanceof CentrifugeUpgradeData data) {
+			if (data.pbWorkState != null) pbProcessor.loadAdditional(data.pbWorkState, provider);
+			setOrphanedMultiFluidTanksNbt(data.unresolvedFluidState);
+			if (data.resourceUpgrade != null) data.resourceUpgrade.apply(this);
+		}
+	}
 
-        if(upgradeData instanceof CentrifugeUpgradeData data && data.resourceUpgrade!=null)data.resourceUpgrade.apply(this);
-}
+	@Override
+	public boolean productivebeesgenesis$canUpgradeProduction() {
+		return !pbProcessor.hasUnresolvedWork() && !pbUpgradeDelegate.hasUnresolvedData()
+				&& getOrphanedMultiFluidTanksNbt() == null
+				&& !(getOrCreateDelegate().getFluidOutputHolder() instanceof com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder multi
+				&& multi.hasUnresolvedSavedData());
+	}
+
+	@Override
+	public boolean hasUnresolvedInput() {
+		return productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
+				|| pbUpgradeDelegate.hasUnresolvedData() || getOrphanedMultiFluidTanksNbt() != null
+				|| getOrCreateDelegate().getFluidOutputHolder() instanceof com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder multi
+				&& multi.hasUnresolvedSavedData();
+	}
 
 	// ===== PbRecipeContext 接口实现 =====
 
@@ -596,11 +635,11 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 	}
 	@Override public boolean areAllFluidTanksFull() { return getOrCreateDelegate().areAllFluidTanksFull(); }
 	@Override public boolean canAllocateNewFluidTank() { return getOrCreateDelegate().canAllocateNewFluidTank(); }
-	@Override public void setOrphanedMultiFluidTanksNbt(@Nullable CompoundTag nbt) {
+	@Override public void setOrphanedMultiFluidTanksNbt(@Nullable Tag nbt) {
 		getOrCreateDelegate().setOrphanedMultiFluidTanksNbt(nbt);
 	}
 	@Override
-	public @Nullable CompoundTag getOrphanedMultiFluidTanksNbt() {
+	public @Nullable Tag getOrphanedMultiFluidTanksNbt() {
 		return getOrCreateDelegate().getOrphanedMultiFluidTanksNbt();
 	}
 	@Override public int processes() { return tier.processes; }

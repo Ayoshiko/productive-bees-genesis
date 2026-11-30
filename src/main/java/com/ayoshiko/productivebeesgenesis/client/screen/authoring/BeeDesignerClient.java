@@ -4,33 +4,38 @@ import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerEggs;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerProtocol;
+import com.ayoshiko.productivebeesgenesis.mixin.client.DesignerLanguageAccess;
+import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
+import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
-import com.ayoshiko.productivebeesgenesis.port.DataComponents;
 import net.minecraft.locale.Language;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FormattedText;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.event.TickEvent.ClientTickEvent;
-import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
-import java.util.HashSet;
 import java.util.Set;
 
 /** 客户端接收器在客户端初始化时安装，共用协议类不加载 Screen 或 Minecraft。 */
 @EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID, value = Dist.CLIENT)
 public final class BeeDesignerClient {
-	private static final Map<String, JsonObject> NAMES = new HashMap<>();
-	private static final Set<String> RETIRED = new HashSet<>();
+	private static Map<String, JsonObject> NAMES = Map.of();
+	private static Set<String> RETIRED = Set.of();
+	private static DesignerNameBatch nameBatch;
+	private static Connection namesConnection;
+	private static long namesGeneration = -1;
 	private static BeeDesignerScreen screen;
 	private static UUID session;
 	private static long sequence;
@@ -89,6 +94,23 @@ public final class BeeDesignerClient {
 
 	public static boolean retired(String id) {
 		return RETIRED.contains(id);
+	}
+
+	public static long registeredNamesGeneration() {
+		return namesGeneration;
+	}
+
+	public static long resourceNamesGeneration() {
+		return DesignerEnglishNames.generation();
+	}
+
+	public static List<String> registeredSearchNames(String id) {
+		JsonObject names = NAMES.get(id);
+		String english = names == null ? "" : BeeDesignerDocument.text(names, "en_us", "");
+		if (english.isBlank()) {
+			english = DesignerEnglishNames.name(BeeDesignerDocument.translationKey(id));
+		}
+		return english.isBlank() ? List.of(id) : List.of(id, english);
 	}
 
 	static Component itemName(ItemStack stack) {
@@ -164,38 +186,43 @@ public final class BeeDesignerClient {
 		}
 	}
 
-	private static void receive(BeeDesignerProtocol.Response response) {
+	private static void receive(BeeDesignerProtocol.Response response, Connection connection) {
+		var listener = Minecraft.getInstance().getConnection();
+		if (listener == null || listener.getConnection() != connection) {
+			return;
+		}
+		if (response.action().equals("names_reset") || response.action().equals("names")
+				|| response.action().equals("names_complete")) {
+			receiveNames(response, connection);
+			return;
+		}
 		if (session != null && session.equals(response.session()) && CANCELLED.remove(response.sequence())) {
 			return;
 		}
-		JsonObject data = JsonParser.parseString(response.json()).getAsJsonObject();
-		if (response.action().equals("names_reset")) {
-			NAMES.clear();
-			RETIRED.clear();
-			namesDirty = true;
-			return;
-		}
-		if (response.action().equals("names")) {
-			if (NAMES.size() < com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCollection.MAX_BEES || NAMES.containsKey(data.get("id").getAsString())) {
-				NAMES.put(data.get("id").getAsString(), data.getAsJsonObject("names"));
-				if (data.has("deleted") && data.get("deleted").getAsBoolean()) {
-					RETIRED.add(data.get("id").getAsString());
-				}
-				namesDirty = true;
-			}
-			return;
-		}
+		JsonObject data = BeeDesignerProtocol.parse(response.json());
 		if (response.action().equals("open")) {
+			if (screen != null) {
+				screen.disconnected();
+			}
 			session = response.session();
 			sequence = 0;
 			REQUESTS.clear();
 			CANCELLED.clear();
+			DesignerBatchImportScreen.connected();
 			screen = new BeeDesignerScreen(data.get("can_publish").getAsBoolean());
+			screen.initialPublication(data.getAsJsonObject("publication"));
 			Minecraft.getInstance().setScreen(screen);
 			DesignerDraftIndex.ensureLoaded();
 			return;
 		}
 		if (session != null && session.equals(response.session())) {
+			DesignerFormScreen recentForm = Minecraft.getInstance().screen instanceof DesignerFormScreen form ? form : null;
+			for (int depth = 0; recentForm != null && !(recentForm instanceof DesignerRecentApplicationScreen) && depth < 16; depth++) {
+				recentForm = recentForm.editorParent instanceof DesignerFormScreen form ? form : null;
+			}
+			if (recentForm instanceof DesignerRecentApplicationScreen recent && recent.receive(response.sequence(), response.action(), data)) {
+				return;
+			}
 			DesignerFormScreen importing = Minecraft.getInstance().screen instanceof DesignerFormScreen form ? form : null;
 			for (int depth = 0; importing != null && !(importing instanceof DesignerBatchImportScreen) && depth < 16; depth++) {
 				importing = importing.editorParent instanceof DesignerFormScreen form ? form : null;
@@ -216,6 +243,17 @@ public final class BeeDesignerClient {
 						&& collecting.failed(response.sequence(), data.get("message").getAsString())) {
 					return;
 				}
+			}
+			if (Minecraft.getInstance().screen instanceof NewBeeScreen copy && response.action().equals("result")
+					&& !data.get("success").getAsBoolean() && copy.failed(response.sequence(), data.get("message").getAsString())) {
+				return;
+			}
+			if (response.action().equals("publication_state")) {
+				DesignerBatchImportScreen.recordPublicationState(data);
+				if (screen != null) {
+					screen.receive(response.sequence(), response.action(), data);
+				}
+				return;
 			}
 			if (Minecraft.getInstance().screen instanceof NewBeeScreen copy && response.action().equals("copy_id")) {
 				copy.receive(response.sequence(), data);
@@ -267,21 +305,46 @@ public final class BeeDesignerClient {
 			return;
 		}
 		if (session != null && session.equals(response.session()) && screen != null) {
-			if (response.action().equals("applied") && data.has("names")
-					&& (NAMES.size() < com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCollection.MAX_BEES || NAMES.containsKey(data.get("id").getAsString()))) {
-				NAMES.put(data.get("id").getAsString(), data.getAsJsonObject("names").deepCopy());
-				if (com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerLifecycle.deleted(data)) {
-					RETIRED.add(data.get("id").getAsString());
-				} else {
-					RETIRED.remove(data.get("id").getAsString());
-				}
-				refreshLanguage();
-			}
 			if (response.action().equals("result") && !data.get("success").getAsBoolean()
 					&& Minecraft.getInstance().screen instanceof DesignerFormScreen current) {
 				current.status = data.get("message").getAsString();
 			}
 			screen.receive(response.sequence(), response.action(), data);
+		}
+	}
+
+	private static void receiveNames(BeeDesignerProtocol.Response response, Connection connection) {
+		if (namesConnection != connection) {
+			namesConnection = connection;
+			nameBatch = null;
+			namesGeneration = -1;
+			NAMES = Map.of();
+			RETIRED = Set.of();
+			namesDirty = true;
+		}
+		boolean starting = response.action().equals("names_reset");
+		if (response.sequence() < namesGeneration
+				|| starting && nameBatch != null && response.sequence() < nameBatch.generation()
+				|| !starting && (nameBatch == null || !nameBatch.matches(response.session(), response.sequence()))) {
+			return;
+		}
+		try {
+			JsonObject data = BeeDesignerProtocol.parse(response.json());
+			if (starting) {
+				nameBatch = new DesignerNameBatch(response.session(), response.sequence(), data);
+			} else if (response.action().equals("names")) {
+				nameBatch.add(data);
+			} else {
+				DesignerNameBatch.Snapshot snapshot = nameBatch.finish(data);
+				NAMES = snapshot.names();
+				RETIRED = snapshot.retired();
+				namesGeneration = response.sequence();
+				nameBatch = null;
+				namesDirty = true;
+			}
+		} catch (RuntimeException failure) {
+			nameBatch = null;
+			ProductiveBeesGenesis.LOGGER.warn("Rejected bee name batch {}", response.session(), failure);
 		}
 	}
 
@@ -296,7 +359,12 @@ public final class BeeDesignerClient {
 				translations.put(BeeDesignerDocument.translationKey(id), names.get(locale).getAsString());
 			}
 		});
-		Language.inject(new NamesLanguage(base, Map.copyOf(translations), language));
+		injectLanguage(new NamesLanguage(base, Map.copyOf(translations), language));
+	}
+
+	private static void injectLanguage(Language language) {
+		Language.inject(language);
+		DesignerLanguageAccess.productivebeesgenesis$setLanguage(language);
 	}
 
 	@SubscribeEvent
@@ -308,6 +376,9 @@ public final class BeeDesignerClient {
 	public static void frameFinished(net.minecraftforge.event.TickEvent.RenderTickEvent event) {
         if(event.phase!=net.minecraftforge.event.TickEvent.Phase.END)return;
 		DesignerFonts.betweenFrames();
+		if (Minecraft.getInstance().screen instanceof DesignerFormScreen) {
+			DesignerIngredientCatalog.warmup();
+		}
 	}
 
 	@SubscribeEvent
@@ -334,11 +405,15 @@ public final class BeeDesignerClient {
 	public static void logout(ClientPlayerNetworkEvent.LoggingOut event) {
 		DesignerSearch.clear();
 		DesignerIngredientCatalog.clear();
+		DesignerBeeCatalog.clear();
 		if (net.minecraftforge.fml.ModList.get().isLoaded("ae2")) {
 			DesignerAeKeyPicker.clear();
 		}
-		NAMES.clear();
-		RETIRED.clear();
+		NAMES = Map.of();
+		RETIRED = Set.of();
+		nameBatch = null;
+		namesConnection = null;
+		namesGeneration = -1;
 		namesDirty = false;
 		DesignerCatalogMetrics.clear();
 		DesignerDraftIndex.clear();
@@ -350,7 +425,7 @@ public final class BeeDesignerClient {
 		screen = null;
 		session = null;
 		if (Language.getInstance() instanceof NamesLanguage names) {
-			Language.inject(names.base);
+			injectLanguage(names.base);
 		}
 	}
 
@@ -359,6 +434,7 @@ public final class BeeDesignerClient {
 		Minecraft.getInstance().execute(() -> {
 			DesignerSearch.clear();
 			DesignerIngredientCatalog.clear();
+		DesignerBeeCatalog.clear();
 			if (net.minecraftforge.fml.ModList.get().isLoaded("ae2")) {
 				DesignerAeKeyPicker.clear();
 			}

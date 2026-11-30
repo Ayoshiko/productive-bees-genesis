@@ -1,11 +1,15 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import mekanism.api.inventory.IInventorySlot;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayDeque;
@@ -48,6 +52,11 @@ public final class ApiaryOutputBuffer {
 	private final ListTag quarantined = new ListTag();
 	private CompoundTag invalidRoot;
 	private boolean draining;
+	private long recoveryVersion = Long.MIN_VALUE;
+	private int recoveryRemaining;
+	private boolean productionRecoveryPending;
+	private boolean recoveryQueued;
+	private static final int RECOVERY_ENTRIES_PER_CALL = 8;
 	public int freeGroups() { return Math.max(0, MAX_BUFFER_GROUPS - getBufferedGroupCount()); }
 	public boolean hasInvalidData() { return invalidRoot != null || !quarantined.isEmpty(); }
 	public boolean productionBlocked() { return hasInvalidData() || bufferedStacks.size() >= MAX_BUFFER_GROUPS; }
@@ -204,7 +213,7 @@ public final class ApiaryOutputBuffer {
 	public synchronized void tickRedistribute(List<? extends IInventorySlot> outputSlots) {
 		if (outputSlots == null || outputSlots.isEmpty() || redistributeBackoffUntilNanos > System.nanoTime()) return;
 		var custody = com.ayoshiko.productivebeesgenesis.logistics.OutputCustody.of(tile);
-		var result = pushToSink(stack -> com.ayoshiko.productivebeesgenesis.logistics.LocalOutputTransfer.insert(outputSlots, stack, custody), null);
+		var result = pushToSink(stack -> com.ayoshiko.productivebeesgenesis.logistics.LocalOutputTransfer.insert(outputSlots, stack, custody), null, true);
 		if (result.pushed() == 0) enterBackoff(); else resetBackoff();
 	}
 
@@ -231,7 +240,7 @@ public final class ApiaryOutputBuffer {
 			Predicate<ItemStack> validator) {
 		if (externalSlots == null || externalSlots.isEmpty()) return 0;
 		var custody = com.ayoshiko.productivebeesgenesis.logistics.OutputCustody.of(tile);
-		return pushToSink(stack -> com.ayoshiko.productivebeesgenesis.logistics.LocalOutputTransfer.insert(externalSlots, stack, custody),
+		return pushToSink(stack -> com.ayoshiko.productivebeesgenesis.logistics.LocalOutputTransfer.insertExternal(externalSlots, stack, custody),
 				validator == null ? null : validator.negate()).pushed();
 	}
 
@@ -243,15 +252,20 @@ public final class ApiaryOutputBuffer {
 	/** 扫描和外部调用共用 32 组预算，队列原地轮转；拒收或 hold 不使队尾饥饿。 */
 	public synchronized AeBufferPushResult pushToSink(java.util.function.ToIntFunction<ItemStack> pushSingle,
 			Predicate<ItemStack> holdFilter) {
+		return pushToSink(pushSingle, holdFilter, false);
+	}
+
+	private AeBufferPushResult pushToSink(java.util.function.ToIntFunction<ItemStack> pushSingle,
+			Predicate<ItemStack> holdFilter, boolean local) {
 		if (bufferedStacks.isEmpty() || draining) return AeBufferPushResult.EMPTY;
         var custody = com.ayoshiko.productivebeesgenesis.logistics.OutputCustody.of(tile);
-        if (custody.blocked()) return AeBufferPushResult.EMPTY;
+		if (local ? custody.localOutputBlocked() : custody.blocked()) return AeBufferPushResult.EMPTY;
         draining = true;
         int pushedTotal = 0, held = 0;
         boolean changed = false;
         try {
             int budget = Math.min(bufferedStacks.size(), MAX_AE_BUFFER_GROUPS_PER_CALL);
-            for (int scanned = 0; scanned < budget && !custody.blocked(); scanned++) {
+			for (int scanned = 0; scanned < budget && !(local ? custody.localOutputBlocked() : custody.blocked()); scanned++) {
                 ItemStack stack = bufferedStacks.peekFirst();
                 if (stack == null) break;
                 if (holdFilter != null && holdFilter.test(stack)) {
@@ -331,6 +345,9 @@ public final class ApiaryOutputBuffer {
 	}
 
 	public synchronized void load(HolderLookup.Provider provider, CompoundTag tag) {
+		recoveryVersion = Long.MIN_VALUE;
+		recoveryRemaining = 0;
+		productionRecoveryPending = false;
 		bufferedStacks.clear(); clearIndex(); quarantined.clear(); invalidRoot = null;
 		tile.productionState().load(provider, new CompoundTag());
 		if (tag == null) return;
@@ -346,15 +363,67 @@ public final class ApiaryOutputBuffer {
 		for (var raw : list) {
 			CompoundTag entry = (CompoundTag) raw;
 			try {
-				if (entry.contains(NBT_KEY_STACK_COUNT) && !entry.contains(NBT_KEY_STACK_COUNT, Tag.TAG_INT))
-					throw new IllegalArgumentException("Invalid buffered count type");
-				ItemStack stack = java.util.Optional.of(ItemStack.of(entry)).filter(parsedStack -> !parsedStack.isEmpty()).orElseThrow();
-				int count = entry.contains(NBT_KEY_STACK_COUNT) ? entry.getInt(NBT_KEY_STACK_COUNT) : stack.getCount();
-				if (stack.isEmpty() || count <= 0) throw new IllegalArgumentException("Invalid buffered item");
-				bufferedStacks.addLast(stack.copyWithCount(count));
-			} catch (RuntimeException error) { quarantined.add(entry.copy()); }
+				bufferedStacks.addLast(parseEntry(provider, entry));
+			} catch (RuntimeException | LinkageError error) { quarantined.add(entry.copy()); }
 		}
 		rebuildIndex();
+	}
+
+	private static ItemStack parseEntry(HolderLookup.Provider provider, CompoundTag entry) {
+		if (entry.contains(NBT_KEY_STACK_COUNT) && !entry.contains(NBT_KEY_STACK_COUNT, Tag.TAG_INT)) {
+			throw new IllegalArgumentException("Invalid buffered count type");
+		}
+		ItemStack stack = ForgeNbt.readItem(entry).orElseThrow();
+		int count = entry.contains(NBT_KEY_STACK_COUNT) ? entry.getInt(NBT_KEY_STACK_COUNT) : stack.getCount();
+		if (stack.isEmpty() || count <= 0) throw new IllegalArgumentException("Invalid buffered item");
+		return stack.copyWithCount(count);
+	}
+
+	/** 读档或重载后按原文校验一次；每调用最多八个条目，失败条目不删、不逐刻重试。 */
+	public synchronized void tickRecovery(ServerLevel level) {
+		if (invalidRoot != null || quarantined.isEmpty() && !tile.productionState().hasInvalidData()) {
+			if (recoveryQueued) stopRecovery();
+			return;
+		}
+		if (ResourceRuntime.reloadInProgress(level.getServer())) return;
+		long version = ProductiveBeesGenesis.RECIPE_VERSION.get();
+		if (recoveryVersion != version) {
+			recoveryVersion = version;
+			recoveryRemaining = quarantined.size();
+			productionRecoveryPending = tile.productionState().hasInvalidData();
+		}
+		if (recoveryRemaining == 0 && !productionRecoveryPending) return;
+		recoveryQueued = true;
+		if (!ResourceRuntime.claimRecovery(level.getServer(), tile)) return;
+		recoveryQueued = false;
+		boolean recovered = false;
+		if (productionRecoveryPending) {
+			productionRecoveryPending = false;
+			recovered = tile.productionState().retryInvalid(level.registryAccess());
+		}
+		int attempted = Math.min(RECOVERY_ENTRIES_PER_CALL, recoveryRemaining);
+		for (int i = 0; i < attempted; i++) {
+			CompoundTag original = (CompoundTag) quarantined.remove(0);
+			try {
+				bufferedStacks.addLast(parseEntry(level.registryAccess(), original));
+				recovered = true;
+			} catch (RuntimeException | LinkageError unavailable) {
+				// 解析尚未提交任何交接；保存同一原文，等待下一次实际重载。
+				quarantined.add(original);
+			}
+		}
+		recoveryRemaining -= attempted;
+		if (recovered) {
+			rebuildIndex();
+			markContentsChanged();
+		}
+	}
+
+	void stopRecovery() {
+		if (tile.getLevel() instanceof ServerLevel level) {
+			ResourceRuntime.releaseRecovery(level.getServer(), tile);
+		}
+		recoveryQueued = false;
 	}
 
 	public synchronized void retryQuarantined(HolderLookup.Provider provider) {

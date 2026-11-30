@@ -4,8 +4,8 @@ import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCredits;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerImportConflicts;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerWorldConversions;
 import com.google.gson.JsonObject;
-import net.minecraft.network.chat.Component;
 import cy.jdkdigital.productivebees.setup.BeeReloadListener;
+import net.minecraft.network.chat.Component;
 
 /** 重名先让作者选择覆盖草稿或复制；缺失依赖留到诊断，不伪造注册资产。 */
 final class DesignerImportReviewScreen extends DesignerFormScreen {
@@ -76,9 +76,10 @@ final class DesignerImportReviewScreen extends DesignerFormScreen {
 			status = "designer.status.loading";
 			rebuild();
 			var connection = minecraft.getConnection();
+			var identity = editor.editIdentity();
 			DesignerProjectFiles.preserveImportedDraft(document, () -> {
 				importing = false;
-				if (minecraft.screen == this && minecraft.getConnection() == connection && minecraft.player != null) {
+				if (editor.currentEdit(identity) && minecraft.getConnection() == connection && minecraft.player != null) {
 					editor.importDocument(document);
 				}
 			}, message -> {

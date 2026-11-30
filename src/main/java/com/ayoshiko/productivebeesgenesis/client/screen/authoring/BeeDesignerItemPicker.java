@@ -2,8 +2,8 @@ package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
 import mekanism.api.chemical.ChemicalStack;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
@@ -63,6 +63,11 @@ final class BeeDesignerItemPicker extends DesignerFormScreen {
     }
 
     @Override
+    protected boolean showsInventory() {
+        return true;
+    }
+
+    @Override
     protected void init() {
         begin();
         source = DesignerIngredientCatalog.source(kind, nestsFirst);
@@ -84,7 +89,8 @@ final class BeeDesignerItemPicker extends DesignerFormScreen {
             query = value;
             gridScroll.jump(0);
             highlighted = -1;
-            searchAt = System.currentTimeMillis() + 150;
+            searchAt = 0;
+            filter();
         });
         addRenderableWidget(search);
         gridTop = searchY + 24;

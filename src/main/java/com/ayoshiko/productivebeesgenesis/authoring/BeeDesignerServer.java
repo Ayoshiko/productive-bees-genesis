@@ -1,30 +1,32 @@
 package com.ayoshiko.productivebeesgenesis.authoring;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.init.ModItems;
+import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import cy.jdkdigital.productivebees.setup.BeeReloadListener;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
+import net.minecraftforge.event.TickEvent.ServerTickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
-import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
 
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -45,15 +47,18 @@ public final class BeeDesignerServer {
 		private final BeeDesignerPublication publication;
 		private final ExecutorService io;
 		private boolean busy;
+		private boolean detailLoading;
 		private boolean uncertain;
 		private boolean stopped;
 		private int exportReads;
 
 		private State(MinecraftServer server) {
-			publication = new BeeDesignerPublication(server);
+			publication = new BeeDesignerPublication(server, () -> publicationChanged(server, this));
 			io = publication.io;
 		}
 	}
+
+	private record PendingDetail(long sequence, JsonObject query) {}
 
 	private static final class Session {
 		private final UUID token = UUID.randomUUID();
@@ -62,12 +67,15 @@ public final class BeeDesignerServer {
 		private long lastAccess = System.nanoTime();
 		private long sourceVersion;
 		private JsonObject original;
+		private String managedSource;
 		private boolean exporting;
 		private BeeDesignerImportBatch importBatch;
-		private UUID importToken;
-		private JsonObject importReceipt;
-		private String importFailure;
 		private BeeDesignerLifecycle.Confirmation deletion;
+		private UUID preparingToken;
+		private String preparingDigest = "";
+		private boolean preparingSingle;
+		private Set<String> preparingBees = Set.of();
+		private PendingDetail pendingDetail;
 	}
 
 	public static boolean canPublish(ServerPlayer player) {
@@ -89,7 +97,7 @@ public final class BeeDesignerServer {
 		state.sessions.put(player.getUUID(), session);
 		JsonObject info = new JsonObject();
 		info.addProperty("can_publish", canPublish(player));
-		info.add("publication", state.publication.status());
+		info.add("publication", status(state));
 		send(player, session, 0, "open", info);
 	}
 
@@ -99,9 +107,13 @@ public final class BeeDesignerServer {
 		}
 		State state = STATES.get(player.server);
 		Session session = state == null ? null : state.sessions.get(player.getUUID());
-		if (session == null || !session.token.equals(request.session()) || !holding(player)
-				|| request.sequence() <= session.lastSequence
-				|| System.nanoTime() - session.lastAccess > SESSION_LIFETIME_NANOS) {
+		if (session == null) {
+			return;
+		}
+		if (!active(player, state, session)) {
+			return;
+		}
+		if (!session.token.equals(request.session()) || request.sequence() <= session.lastSequence) {
 			return;
 		}
 		long now = System.nanoTime();
@@ -123,35 +135,26 @@ public final class BeeDesignerServer {
 						throw new IllegalArgumentException(state.uncertain ? "designer.error.myriad_unknown" : "designer.error.permission_or_busy");
 					}
 					state.publication.reconcile(() -> active(player, state, session) && canPublish(player),
-							response -> send(player, session, request.sequence(), "status", response),
-							message -> result(player, session, request.sequence(), false, message));
+							response -> publicationChanged(player.server, state),
+							message -> {
+								publicationChanged(player.server, state);
+								result(player, session, request.sequence(), false, message);
+							});
+					publicationChanged(player.server, state);
 				}
-				case "catalog" -> catalog(player, session, request.sequence(), data);
+				case "catalog" -> send(player, session, request.sequence(), "catalog", BeeDesignerCatalog.bees(data));
 				case "materials" -> send(player, session, request.sequence(), "materials", BeeDesignerCatalog.page(player.server, data, session.materials));
 				case "bee_data" -> send(player, session, request.sequence(), "bee_data",
 						BeeDesignerReader.beeData(player.server, new ResourceLocation(data.get("id").getAsString())));
 				case "detail" -> detail(player, state, session, request.sequence(), data);
 				case "export_snapshot" -> exportSnapshot(player, state, session, request.sequence(), data);
 				case "copy_id" -> copyId(player, session, request.sequence(), data);
-				case "import_begin" -> {
-					if (!canPublish(player) || state.busy || state.publication.blocked() || session.exporting) {
-						throw new IllegalArgumentException("designer.error.permission_or_busy");
-					}
-					session.importBatch = new BeeDesignerImportBatch(data);
-					importReceipt(player, session, request.sequence(), "import_ready", null);
-				}
+				case "import_begin" -> importBegin(player, state, session, request.sequence(), data);
 				case "import_entry" -> importEntry(player, state, session, request.sequence(), data);
 				case "import_commit" -> importCommit(player, state, session, request.sequence(), data);
-				case "import_status" -> {
-					if (session.importToken == null || !session.importToken.toString().equals(BeeDesignerDocument.text(data, "token", ""))) {
-						throw new IllegalArgumentException("designer.error.collection_changed");
-					}
-					if (session.importFailure != null) {
-						send(player, session, request.sequence(), "import_rejected", session.importReceipt);
-					} else {
-						send(player, session, request.sequence(), session.importReceipt.has("done") ? "import_applied" : "import_state", session.importReceipt);
-					}
-				}
+				case "import_status" -> operationStatus(player, state, session, request.sequence(), data, false);
+				case "apply_status" -> operationStatus(player, state, session, request.sequence(), data, true);
+				case "import_document" -> operationDocument(player, state, session, request.sequence(), data);
 				case "import_cancel" -> {
 					if (session.importBatch != null) {
 						if (session.importBatch.token.toString().equals(BeeDesignerDocument.text(data, "token", ""))) {
@@ -181,67 +184,32 @@ public final class BeeDesignerServer {
 				JsonObject rejected = new JsonObject();
 				rejected.addProperty("token", data == null ? "" : BeeDesignerDocument.text(data, "token", ""));
 				rejected.addProperty("message", safeMessage(exception));
-				rejected.addProperty("uncertain", false);
-				send(player, session, request.sequence(), "import_rejected", rejected);
+				boolean unknown = request.action().equals("import_status") || request.action().equals("import_commit")
+						|| request.action().equals("import_document");
+				rejected.addProperty("uncertain", unknown);
+				rejected.addProperty("phase", unknown ? "unknown" : "rejected");
+				send(player, session, request.sequence(), unknown ? "import_state" : "import_rejected", rejected);
+			} else if (request.action().equals("apply_status")) {
+				JsonObject unknown = new JsonObject();
+				unknown.addProperty("token", data == null ? "" : BeeDesignerDocument.text(data, "token", ""));
+				unknown.addProperty("phase", "unknown");
+				unknown.addProperty("uncertain", true);
+				unknown.addProperty("message", safeMessage(exception));
+				send(player, session, request.sequence(), "publication_state", unknown);
 			} else {
 				result(player, session, request.sequence(), false, safeMessage(exception));
 			}
 		}
 	}
 
-	private static void catalog(ServerPlayer player, Session session, long sequence, JsonObject query) {
-		String search = BeeDesignerDocument.text(query, "search", "").toLowerCase(java.util.Locale.ROOT);
-		if (search.length() > 128 || query.has("names") && query.getAsJsonArray("names").size() > 128) {
-			throw new IllegalArgumentException("Search exceeds the catalog budget");
-		}
-		Set<String> names = new HashSet<>();
-		Map<String, Integer> preferred = new LinkedHashMap<>();
-		if (query.has("preferred")) {
-			if (query.getAsJsonArray("preferred").size() > 256) {
-				throw new IllegalArgumentException("designer.error.draft_limit");
-			}
-			for (var value : query.getAsJsonArray("preferred")) {
-				String id = new ResourceLocation(value.getAsString()).toString();
-				preferred.putIfAbsent(id, preferred.size());
-			}
-		}
-		if (query.has("names")) {
-			query.getAsJsonArray("names").forEach(value -> names.add(value.getAsString()));
-		}
-		Set<String> candidates = new HashSet<>(preferred.keySet());
-		BeeReloadListener.INSTANCE.getData().keySet().forEach(id -> candidates.add(id.toString()));
-		boolean trash = query.has("trash") && query.get("trash").getAsBoolean();
-		List<String> ids = candidates.stream().filter(id -> BeeDesignerLifecycle.deleted(new ResourceLocation(id)) == trash
-					|| !trash && preferred.containsKey(id))
-				.filter(id -> !trash || !BeeDesignerLifecycle.purged(new ResourceLocation(id)))
-				.filter(id -> id.contains(search) || names.contains(id))
-				.sorted(java.util.Comparator.comparingInt((String id) -> preferred.getOrDefault(id, Integer.MAX_VALUE)).thenComparing(id -> id)).toList();
-		int pages = Math.max(1, (ids.size() + 31) / 32);
-		int page = Math.max(0, Math.min(pages - 1, query.has("page") ? query.get("page").getAsInt() : 0));
-		JsonObject data = new JsonObject();
-		JsonArray entries = new JsonArray();
-		ids.stream().skip((long) page * 32).limit(32).forEach(entries::add);
-		data.add("ids", entries);
-		JsonObject origins = new JsonObject();
-		ids.stream().skip((long) page * 32).limit(32).forEach(id -> origins.add(id, BeeDesignerOrigins.describe(new ResourceLocation(id))));
-		data.add("origins", origins);
-		data.addProperty("page", page);
-		data.addProperty("pages", pages);
-		data.addProperty("total", ids.size());
-		data.addProperty("generation", BeeDesignerSources.generation);
-		send(player, session, sequence, "catalog", data);
-	}
-
 	private static void copyId(ServerPlayer player, Session session, long sequence, JsonObject document) {
 		Set<String> reserved = new HashSet<>(BeeDesignerSources.managed.keySet());
-		BeeReloadListener.INSTANCE.getData().keySet().forEach(id -> reserved.add(id.toString()));
-		if (document.has("_copy_reserved_ids")) {
-			JsonArray drafts = document.remove("_copy_reserved_ids").getAsJsonArray();
-			if (drafts.size() > BeeDesignerCollection.MAX_BEES) {
-				throw new IllegalArgumentException("designer.error.draft_limit");
-			}
-			drafts.forEach(value -> reserved.add(new ResourceLocation(value.getAsString()).toString()));
+		reserved.addAll(BeeDesignerEggs.bees());
+		int attempt = document.has("_copy_attempt") ? document.remove("_copy_attempt").getAsInt() : 0;
+		if (attempt < 0 || attempt >= 4096) {
+			throw new IllegalArgumentException("designer.error.copy_limit");
 		}
+		document.remove("_copy_reserved_ids");
 		ResourceLocation source = new ResourceLocation(document.get("id").getAsString());
 		if (!source.getPath().matches("[a-z0-9_.-]{1,96}")) {
 			throw new IllegalArgumentException("designer.error.id");
@@ -251,8 +219,18 @@ public final class BeeDesignerServer {
 		for (String project : BeeDesignerSources.managed.values()) {
 			recipes.addAll(JsonParser.parseString(project).getAsJsonObject().getAsJsonObject("recipes").keySet());
 		}
+		String base = source.getNamespace() + ":" + source.getPath().substring(0, Math.min(80, source.getPath().length())) + "_copy";
+		for (int skipped = 0; skipped < attempt; skipped++) {
+			reserved.add(skipped == 0 ? base : base + "_" + (skipped + 1));
+		}
+		String candidate = BeeDesignerDocument.nextCopyId(document, reserved, recipes);
+		int chosen = candidate.equals(base) ? 0 : Integer.parseInt(candidate.substring(base.length() + 1)) - 1;
+		if (chosen >= 4096) {
+			throw new IllegalArgumentException("designer.error.copy_limit");
+		}
 		JsonObject response = new JsonObject();
-		response.addProperty("id", BeeDesignerDocument.nextCopyId(document, reserved, recipes));
+		response.addProperty("id", candidate);
+		response.addProperty("attempt", chosen);
 		send(player, session, sequence, "copy_id", response);
 	}
 
@@ -269,6 +247,7 @@ public final class BeeDesignerServer {
 			throw new IllegalArgumentException("designer.error.already_deleted");
 		}
 		BeeDesignerReader.Snapshot snapshot = BeeDesignerReader.snapshot(player.server, bee);
+		String managedSource = BeeDesignerSources.managed.get(bee.toString());
 		state.busy = true;
 		session.deletion = null;
 		CompletableFuture.supplyAsync(() -> BeeDesignerReader.readSources(snapshot), state.io)
@@ -286,6 +265,7 @@ public final class BeeDesignerServer {
 						loaded.addProperty("baseline", BeeDesignerDocument.fingerprint(loaded));
 					}
 					session.original = loaded.deepCopy();
+					session.managedSource = managedSource;
 					session.sourceVersion = snapshot.generation();
 					session.deletion = new BeeDesignerLifecycle.Confirmation(loaded, snapshot.generation(), purging);
 					send(player, session, sequence, "delete_review", session.deletion.review());
@@ -384,11 +364,70 @@ public final class BeeDesignerServer {
 		}));
 	}
 
+	private static void publicationChanged(MinecraftServer server, State state) {
+		if (state.stopped || STATES.get(server) != state) {
+			return;
+		}
+		JsonObject publication = status(state);
+		var sessions = List.copyOf(state.sessions.entrySet());
+		for (var entry : sessions) {
+			ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+			if (player != null) {
+				send(player, entry.getValue(), 0, "status", publication);
+			}
+		}
+		if (state.publication.running()) {
+			return;
+		}
+		if (state.publication.blocked()) {
+			for (var entry : sessions) {
+				Session session = entry.getValue();
+				PendingDetail pending = session.pendingDetail;
+				session.pendingDetail = null;
+				ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+				if (pending != null && player != null) {
+					result(player, session, pending.sequence(), false, publication.get("message").getAsString());
+				}
+			}
+			return;
+		}
+		resumeDetails(server, state);
+	}
+
+	private static void resumeDetails(MinecraftServer server, State state) {
+		if (state.busy || state.publication.blocked() || state.stopped) {
+			return;
+		}
+		for (var entry : List.copyOf(state.sessions.entrySet())) {
+			Session session = entry.getValue();
+			PendingDetail pending = session.pendingDetail;
+			if (pending == null) {
+				continue;
+			}
+			session.pendingDetail = null;
+			ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+			if (player == null || !active(player, state, session)) {
+				continue;
+			}
+			try {
+				detail(player, state, session, pending.sequence(), pending.query());
+			} catch (RuntimeException failure) {
+				ProductiveBeesGenesis.LOGGER.debug("Queued bee designer detail rejected for {}", player.getUUID(), failure);
+				result(player, session, pending.sequence(), false, safeMessage(failure));
+			}
+			if (state.busy) {
+				return;
+			}
+		}
+	}
+
 	private static JsonObject status(State state) {
 		JsonObject status = state.publication.status();
 		status.addProperty("busy", state.busy || status.get("busy").getAsBoolean());
+		status.addProperty("detail_loading", state.detailLoading);
 		if (state.uncertain) {
 			status.addProperty("uncertain", true);
+			status.addProperty("ready", false);
 			status.addProperty("phase", "myriad_uncertain");
 			status.addProperty("message", "designer.error.myriad_unknown");
 		}
@@ -456,8 +495,9 @@ public final class BeeDesignerServer {
 		receipt.addProperty("token", session.importBatch.token.toString());
 		receipt.addProperty("count", session.importBatch.size());
 		receipt.addProperty("expected", session.importBatch.expected());
+		receipt.addProperty("request_digest", session.importBatch.requestDigest());
 		if (staged != null) {
-			receipt.add("document", staged);
+			receipt.add("id", staged.get("id"));
 		}
 		send(player, session, sequence, action, receipt);
 	}
@@ -470,10 +510,11 @@ public final class BeeDesignerServer {
 		BeeDesignerImportBatch batch = session.importBatch;
 		batch.check(query);
 		JsonObject source = query.getAsJsonObject("document").deepCopy();
-		ResourceLocation bee = new ResourceLocation(source.get("id").getAsString());
-		if (BeeReloadListener.INSTANCE.getData(bee.toString()) == null) {
+		String target = source.get("id").getAsString();
+		ResourceLocation bee = new ResourceLocation(BeeDesignerIdentity.sourceId(source));
+		if (BeeReloadListener.INSTANCE.getData(bee.toString()) == null && !BeeDesignerNativeBees.contains(bee)) {
 			batch.add(source, null);
-			importReceipt(player, session, sequence, "import_staged", batch.document(bee.toString()));
+			importReceipt(player, session, sequence, "import_staged", batch.document(target));
 			return;
 		}
 		BeeDesignerReader.Snapshot snapshot = BeeDesignerReader.snapshot(player.server, bee);
@@ -496,43 +537,256 @@ public final class BeeDesignerServer {
 							BeeDesignerMyriad.prepareRecipes(original);
 						}
 						batch.add(source, original);
-						importReceipt(player, session, sequence, "import_staged", batch.document(bee.toString()));
+						importReceipt(player, session, sequence, "import_staged", batch.document(target));
 					} catch (RuntimeException invalid) {
 						result(player, session, sequence, false, safeMessage(invalid));
 					}
 				}));
 	}
 
+	private static void importBegin(ServerPlayer player, State state, Session session, long sequence, JsonObject query) {
+		if (!canPublish(player)) {
+			throw new IllegalArgumentException("designer.error.permission");
+		}
+		UUID token = UUID.fromString(query.get("token").getAsString());
+		if (preparingReceipt(player, session, sequence, token, "", false)) {
+			return;
+		}
+		state.publication.query(token, player.getUUID(), "", () -> active(player, state, session) && canPublish(player), record -> {
+			if (record != null) {
+				operationReceipt(player, session, sequence, record, false);
+				return;
+			}
+			try {
+				if (state.busy || state.publication.blocked() || session.exporting) {
+					throw new IllegalArgumentException("designer.error.permission_or_busy");
+				}
+				session.importBatch = new BeeDesignerImportBatch(query);
+				importReceipt(player, session, sequence, "import_ready", null);
+			} catch (RuntimeException failure) {
+				operationRejected(player, session, sequence, token, false, safeMessage(failure));
+			}
+		}, failure -> operationUnknown(player, session, sequence, token, false, failure));
+	}
+
 	private static void importCommit(ServerPlayer player, State state, Session session, long sequence, JsonObject query) {
-		if (!canPublish(player) || state.busy || state.publication.blocked() || session.exporting || session.importBatch == null) {
+		if (!canPublish(player)) {
+			throw new IllegalArgumentException("designer.error.permission");
+		}
+		UUID token = UUID.fromString(query.get("token").getAsString());
+		String requestDigest = BeeDesignerDocument.text(query, "request_digest", "");
+		if (!requestDigest.matches("[a-f0-9]{64}")) {
+			throw new IllegalArgumentException("designer.error.collection_changed");
+		}
+		if (preparingReceipt(player, session, sequence, token, requestDigest, false)) {
+			return;
+		}
+		state.publication.query(token, player.getUUID(), requestDigest, () -> active(player, state, session) && canPublish(player), record -> {
+			if (record != null) {
+				operationReceipt(player, session, sequence, record, false);
+				return;
+			}
+			try {
+				if (preparingReceipt(player, session, sequence, token, requestDigest, false)) {
+					return;
+				}
+				if (state.busy || state.publication.blocked() || session.exporting || state.exportReads >= 4 || session.importBatch == null) {
+					throw new IllegalArgumentException("designer.error.permission_or_busy");
+				}
+				BeeDesignerImportBatch batch = session.importBatch;
+				batch.check(query);
+				if (!requestDigest.equals(batch.requestDigest())) {
+					throw new IllegalArgumentException("designer.error.collection_changed");
+				}
+				var snapshots = batch.sharedOwnerSnapshots(player.server);
+				if (snapshots.isEmpty()) {
+					publishImport(player, state, session, sequence, query, batch, requestDigest, Map.of());
+					return;
+				}
+				state.busy = true;
+				session.exporting = true;
+				state.exportReads++;
+				session.preparingToken = token;
+				session.preparingDigest = requestDigest;
+				session.preparingSingle = false;
+				session.preparingBees = batch.baselines().keySet();
+				CompletableFuture.supplyAsync(() -> BeeDesignerIdentity.readSharedOwners(snapshots), state.io)
+						.whenComplete((related, failure) -> player.server.execute(() -> {
+							state.busy = false;
+							session.exporting = false;
+							state.exportReads--;
+							clearPreparing(session);
+							if (!active(player, state, session) || session.importBatch != batch) {
+								Map<String, String> cancelled = new LinkedHashMap<>();
+								batch.baselines().keySet().forEach(id -> cancelled.put(id, batch.document(id).toString()));
+								BeeDesignerOperation identity = BeeDesignerOperation.create(token, player.getUUID(), requestDigest,
+										"import", batch.baselines(), cancelled);
+								rejectPreparation(player, state, session, sequence, identity, false, failure);
+								return;
+							}
+							try {
+								if (failure != null) {
+									throw new IllegalArgumentException(safeMessage(failure), failure);
+								}
+								publishImport(player, state, session, sequence, query, batch, requestDigest, related);
+							} catch (RuntimeException invalid) {
+								if (state.publication.running()) {
+									operationUnknown(player, session, sequence, token, false, safeMessage(invalid));
+								} else {
+									operationRejected(player, session, sequence, token, false, safeMessage(invalid));
+								}
+							}
+						}));
+			} catch (RuntimeException failure) {
+				if (state.publication.running()) {
+					operationUnknown(player, session, sequence, token, false, safeMessage(failure));
+				} else {
+					operationRejected(player, session, sequence, token, false, safeMessage(failure));
+				}
+			}
+		}, failure -> operationUnknown(player, session, sequence, token, false, failure));
+	}
+
+	private static void publishImport(ServerPlayer player, State state, Session session, long sequence,
+			JsonObject query, BeeDesignerImportBatch batch, String requestDigest, Map<String, JsonObject> related) {
+		if (!canPublish(player) || state.publication.blocked() || session.importBatch != batch) {
 			throw new IllegalArgumentException("designer.error.permission_or_busy");
 		}
-		BeeDesignerImportBatch batch = session.importBatch;
 		batch.check(query);
-		Map<String, String> projects = batch.validate(player.server);
+		Map<String, String> projects = batch.validate(player.server, related);
 		Map<String, String> files = BeeDesignerCompiler.files(projects);
-		JsonObject receipt = new JsonObject();
-		receipt.addProperty("token", batch.token.toString());
-		receipt.addProperty("count", batch.size());
+		BeeDesignerOperation identity = BeeDesignerOperation.create(batch.token, player.getUUID(), requestDigest, "import",
+				batch.baselines(), publishedDocuments(files));
 		session.importBatch = null;
-		session.importToken = batch.token;
-		session.importReceipt = receipt;
-		session.importFailure = null;
-		state.publication.start(batch.first(), files, false, () -> active(player, state, session) && canPublish(player),
+		state.publication.start(batch.first(), files, false, identity,
+				() -> active(player, state, session) && canPublish(player),
 				() -> batch.generation == BeeDesignerSources.generation, path -> {}, loaded -> {
-					receipt.addProperty("done", true);
 					if (active(player, state, session)) {
-						send(player, session, sequence, "import_applied", receipt);
+						operationStatus(player, state, session, sequence, query, false);
 					}
 					player.server.getPlayerList().getPlayers().forEach(BeeDesignerServer::sendNames);
 				}, message -> {
-					session.importFailure = message;
-					receipt.addProperty("message", message);
-					receipt.add("uncertain", state.publication.status().get("uncertain"));
 					if (active(player, state, session)) {
-						send(player, session, sequence, "import_rejected", receipt);
+						operationStatus(player, state, session, sequence, query, false);
 					}
 				});
+	}
+
+	private static boolean preparingReceipt(ServerPlayer player, Session session, long sequence,
+			UUID token, String digest, boolean single) {
+		if (!token.equals(session.preparingToken)) {
+			return false;
+		}
+		if (!digest.isEmpty() && !digest.equals(session.preparingDigest) || single != session.preparingSingle) {
+			throw new IllegalArgumentException("designer.error.collection_changed");
+		}
+		JsonObject data = new JsonObject();
+		data.addProperty("token", token.toString());
+		data.addProperty("request_digest", session.preparingDigest);
+		data.addProperty("phase", "preparing");
+		data.addProperty("kind", single ? "apply" : "import");
+		data.addProperty("message", "designer.status.applying");
+		JsonObject fingerprints = new JsonObject();
+		session.preparingBees.forEach(id -> fingerprints.addProperty(id, ""));
+		data.add("fingerprints", fingerprints);
+		operationReceipt(player, session, sequence, data, single);
+		return true;
+	}
+
+	private static void rejectPreparation(ServerPlayer player, State state, Session session, long sequence,
+			BeeDesignerOperation identity, boolean single, Throwable cause) {
+		String detail = cause == null ? "designer.error.designer_session" : safeMessage(cause);
+		if (cause != null) {
+			ProductiveBeesGenesis.LOGGER.warn("Bee designer preparation {} for {} failed before cancellation",
+					identity.token(), identity.owner(), cause);
+		}
+		state.publication.rejectPreparation(identity, detail, record -> {
+			if (active(player, state, session)) {
+				operationReceipt(player, session, sequence, record, single);
+			}
+		}, failure -> {
+			if (active(player, state, session)) {
+				operationUnknown(player, session, sequence, identity.token(), single, failure);
+			}
+		});
+	}
+
+	private static void clearPreparing(Session session) {
+		session.preparingToken = null;
+		session.preparingDigest = "";
+		session.preparingBees = Set.of();
+	}
+
+	private static Map<String, String> publishedDocuments(Map<String, String> files) {
+		JsonObject index = JsonParser.parseString(files.get("data/productivebeesgenesis/bee_designer/index.json")).getAsJsonObject();
+		Map<String, String> documents = new LinkedHashMap<>();
+		for (var entry : index.entrySet()) {
+			JsonObject document = entry.getValue().getAsJsonObject().deepCopy();
+			document.addProperty("baseline", BeeDesignerDocument.fingerprint(document));
+			BeeDesignerProtocol.parse(document.toString());
+			documents.put(entry.getKey(), entry.getValue().toString());
+		}
+		return Map.copyOf(documents);
+	}
+
+	private static void operationStatus(ServerPlayer player, State state, Session session, long sequence, JsonObject query, boolean single) {
+		if (!canPublish(player)) {
+			throw new IllegalArgumentException("designer.error.permission");
+		}
+		UUID token = UUID.fromString(query.get("token").getAsString());
+		String digest = BeeDesignerDocument.text(query, "request_digest", "");
+		if (preparingReceipt(player, session, sequence, token, digest, single)) {
+			return;
+		}
+		state.publication.query(token, player.getUUID(), digest, () -> active(player, state, session) && canPublish(player),
+				record -> operationReceipt(player, session, sequence, record == null ? BeeDesignerOperation.unknown(token) : record, single),
+				failure -> operationUnknown(player, session, sequence, token, single, failure));
+	}
+
+	private static void operationDocument(ServerPlayer player, State state, Session session, long sequence, JsonObject query) {
+		if (!canPublish(player)) {
+			throw new IllegalArgumentException("designer.error.permission");
+		}
+		UUID token = UUID.fromString(query.get("token").getAsString());
+		String digest = BeeDesignerDocument.text(query, "request_digest", "");
+		String id = new ResourceLocation(query.get("id").getAsString()).toString();
+		int offset = query.has("offset") ? query.get("offset").getAsInt() : 0;
+		state.publication.document(token, player.getUUID(), digest, id, offset, () -> active(player, state, session) && canPublish(player),
+				document -> {
+					if (document == null) {
+						operationUnknown(player, session, sequence, token, false, "designer.error.collection_changed");
+					} else {
+						send(player, session, sequence, "import_document", document);
+					}
+				}, failure -> operationUnknown(player, session, sequence, token, false, failure));
+	}
+
+	private static void operationReceipt(ServerPlayer player, Session session, long sequence, JsonObject record, boolean single) {
+		JsonObject receipt = BeeDesignerOperation.receipt(record);
+		String phase = BeeDesignerDocument.text(receipt, "phase", "unknown");
+		String action = "import_state";
+		if (single) {
+			action = "publication_state";
+		} else if (phase.equals("committed")) {
+			action = "import_applied";
+		} else if (phase.equals("rejected")) {
+			action = "import_rejected";
+		}
+		send(player, session, sequence, action, receipt);
+	}
+
+	private static void operationRejected(ServerPlayer player, Session session, long sequence, UUID token, boolean single, String message) {
+		JsonObject rejected = new JsonObject();
+		rejected.addProperty("token", token.toString());
+		rejected.addProperty("phase", "rejected");
+		rejected.addProperty("message", message);
+		operationReceipt(player, session, sequence, rejected, single);
+	}
+
+	private static void operationUnknown(ServerPlayer player, Session session, long sequence, UUID token, boolean single, String message) {
+		JsonObject unknown = BeeDesignerOperation.unknown(token);
+		unknown.addProperty("message", message);
+		operationReceipt(player, session, sequence, unknown, single);
 	}
 
 	private static void exportSnapshot(ServerPlayer player, State state, Session session, long sequence, JsonObject query) {
@@ -570,10 +824,21 @@ public final class BeeDesignerServer {
 	}
 
 	private static void detail(ServerPlayer player, State state, Session session, long sequence, JsonObject query) {
+		ResourceLocation bee = new ResourceLocation(query.get("id").getAsString());
+		if (state.publication.initializing() || state.detailLoading) {
+			session.pendingDetail = new PendingDetail(sequence, query.deepCopy());
+			JsonObject waiting = status(state);
+			waiting.addProperty("detail_pending", bee.toString());
+			send(player, session, sequence, "status", waiting);
+			return;
+		}
 		if (state.busy || state.publication.blocked()) {
+			JsonObject publication = state.publication.status();
+			if (publication.get("uncertain").getAsBoolean()) {
+				throw new IllegalStateException(publication.get("message").getAsString());
+			}
 			throw new IllegalArgumentException("designer.error.busy");
 		}
-		ResourceLocation bee = new ResourceLocation(query.get("id").getAsString());
 		if (bee.equals(PBConstants.MYRIADCREATIONS_TYPE) && !BeeDesignerLifecycle.deleted(bee)
 				&& !(query.has("lifecycle") && query.get("lifecycle").getAsBoolean())
 				&& !(query.has("recipes_only") && query.get("recipes_only").getAsBoolean())) {
@@ -585,48 +850,111 @@ public final class BeeDesignerServer {
 			return;
 		}
 		BeeDesignerReader.Snapshot snapshot = BeeDesignerReader.snapshot(player.server, bee);
+		String managedSource = BeeDesignerSources.managed.get(bee.toString());
 		state.busy = true;
+		state.detailLoading = true;
 		CompletableFuture.supplyAsync(() -> BeeDesignerReader.readSources(snapshot), state.io)
 				.whenComplete((loaded, failure) -> player.server.execute(() -> {
 					state.busy = false;
-					if (state.stopped || state.sessions.get(player.getUUID()) != session) {
-						return;
+					state.detailLoading = false;
+					try {
+						if (!active(player, state, session)) {
+							return;
+						}
+						if (failure != null || snapshot.generation() != BeeDesignerSources.generation) {
+							result(player, session, sequence, false, failure == null ? "designer.error.conflict" : safeMessage(failure));
+							return;
+						}
+						if (bee.equals(PBConstants.MYRIADCREATIONS_TYPE) && query.has("recipes_only") && query.get("recipes_only").getAsBoolean()) {
+							BeeDesignerMyriad.prepareRecipes(loaded);
+						} else if (bee.equals(PBConstants.MYRIADCREATIONS_TYPE) && query.has("lifecycle") && query.get("lifecycle").getAsBoolean()) {
+							loaded.remove(BeeDesignerMyriad.RECIPES_ONLY);
+							loaded.addProperty("baseline", BeeDesignerDocument.fingerprint(loaded));
+						}
+						session.original = loaded.deepCopy();
+						session.managedSource = managedSource;
+						session.sourceVersion = snapshot.generation();
+						send(player, session, sequence, "detail", loaded);
+					} catch (RuntimeException processingFailure) {
+						ProductiveBeesGenesis.LOGGER.warn("Bee designer detail could not be completed for {} at {}", player.getUUID(), bee, processingFailure);
+						result(player, session, sequence, false, safeMessage(processingFailure));
+					} finally {
+						resumeDetails(player.server, state);
 					}
-					if (failure != null || snapshot.generation() != BeeDesignerSources.generation) {
-						result(player, session, sequence, false, failure == null ? "designer.error.conflict" : safeMessage(failure));
-						return;
-					}
-					if (bee.equals(PBConstants.MYRIADCREATIONS_TYPE) && query.has("recipes_only") && query.get("recipes_only").getAsBoolean()) {
-						BeeDesignerMyriad.prepareRecipes(loaded);
-					} else if (bee.equals(PBConstants.MYRIADCREATIONS_TYPE) && query.has("lifecycle") && query.get("lifecycle").getAsBoolean()) {
-						loaded.remove(BeeDesignerMyriad.RECIPES_ONLY);
-						loaded.addProperty("baseline", BeeDesignerDocument.fingerprint(loaded));
-					}
-					session.original = loaded.deepCopy();
-					session.sourceVersion = snapshot.generation();
-					send(player, session, sequence, "detail", loaded);
 				}));
 	}
 
 	private static void publish(ServerPlayer player, State state, Session session, BeeDesignerProtocol.Request request, JsonObject document) {
-        boolean check = request.action().equals("check");
-        if (state.busy || state.publication.running()) {
-            throw new IllegalArgumentException("designer.error.busy");
-        }
-        if (!check && (state.uncertain || state.publication.blocked())) {
-            send(player, session, request.sequence(), "status", status(state));
-            throw new IllegalArgumentException(state.uncertain ? "designer.error.myriad_unknown" : "designer.error.publication_unknown");
-        }
-		boolean export = request.action().equals("export");
+		JsonElement exportInput = document.remove("export_name");
+		String exportName;
+		if (request.action().equals("export")) {
+			if (exportInput == null) {
+				exportName = BeeDesignerExportName.suggest(List.of(document.get("id").getAsString()), "datapack");
+			} else if (exportInput.isJsonPrimitive() && exportInput.getAsJsonPrimitive().isString()) {
+				exportName = BeeDesignerExportName.validate(exportInput.getAsString());
+			} else {
+				throw new IllegalArgumentException("designer.error.export_name");
+			}
+		} else {
+			exportName = null;
+		}
+		if (!request.action().equals("apply")) {
+			publishNew(player, state, session, request, document, exportName, null, "");
+			return;
+		}
+		if (!canPublish(player)) {
+			throw new IllegalArgumentException("designer.error.permission");
+		}
+		UUID token = document.has("_publication_token") ? UUID.fromString(document.remove("_publication_token").getAsString()) : UUID.randomUUID();
+		JsonObject submitted = new JsonObject();
+		submitted.add("document", document.deepCopy());
+		String digest = BeeDesignerDocument.fingerprint(submitted);
+		if (preparingReceipt(player, session, request.sequence(), token, digest, true)) {
+			return;
+		}
+		state.publication.query(token, player.getUUID(), digest, () -> active(player, state, session) && canPublish(player), record -> {
+			if (record != null) {
+				operationReceipt(player, session, request.sequence(), record, true);
+				return;
+			}
+			try {
+				publishNew(player, state, session, request, document, exportName, token, digest);
+			} catch (RuntimeException failure) {
+				if (state.publication.running()) {
+					operationUnknown(player, session, request.sequence(), token, true, safeMessage(failure));
+				} else {
+					operationRejected(player, session, request.sequence(), token, true, safeMessage(failure));
+				}
+			}
+		}, failure -> operationUnknown(player, session, request.sequence(), token, true, failure));
+	}
+
+	private static void publishNew(ServerPlayer player, State state, Session session, BeeDesignerProtocol.Request request,
+			JsonObject document, String exportName, UUID token, String requestDigest) {
+		if (token != null && preparingReceipt(player, session, request.sequence(), token, requestDigest, true)) {
+			return;
+		}
+		if (state.busy || state.uncertain || state.publication.blocked() || session.exporting || state.exportReads >= 4) {
+			throw new IllegalArgumentException("designer.error.busy");
+		}
+		boolean check = request.action().equals("check");
 		String checkedFingerprint = check ? BeeDesignerDocument.fingerprint(document) : "";
 		if (!check && !canPublish(player)) {
 			throw new IllegalArgumentException("designer.error.permission");
 		}
 		String id = document.get("id").getAsString();
 		ResourceLocation bee = new ResourceLocation(id);
-		if (BeeReloadListener.INSTANCE.getData().keySet().stream().anyMatch(other -> !other.equals(bee)
-				&& BeeDesignerDocument.translationKey(other.toString()).equals(BeeDesignerDocument.translationKey(id)))) {
+		boolean migrating = document.has(BeeDesignerIdentity.MIGRATION);
+		String sourceId = BeeDesignerIdentity.prepareMigration(session.original, document);
+		if (migrating && (BeeReloadListener.INSTANCE.getData(bee.toString()) != null || BeeDesignerSources.managed.containsKey(id))) {
+			throw new IllegalArgumentException("designer.error.exists");
+		}
+		if (BeeDesignerEggs.bees().stream().anyMatch(other -> !other.equals(id) && !other.equals(sourceId)
+				&& BeeDesignerDocument.translationKey(other).equals(BeeDesignerDocument.translationKey(id)))) {
 			throw new IllegalArgumentException("Another bee already uses the PB display name key: " + bee.getPath());
+		}
+		if (BeeDesignerNativeBees.contains(bee) || BeeDesignerNativeBees.recipesOnly(document)) {
+			BeeDesignerNativeBees.validate(document);
 		}
 		if (bee.equals(PBConstants.MYRIADCREATIONS_TYPE)) {
 			if (session.original != null && BeeDesignerMyriad.recipesOnly(session.original) && !BeeDesignerLifecycle.deleted(document)) {
@@ -637,28 +965,30 @@ public final class BeeDesignerServer {
 		}
 		String baseline = BeeDesignerDocument.text(document, "baseline", "new");
 		BeeDesignerLifecycle.validateTransition(session.original, document, session.deletion);
-		BeeDesignerWorldConversions.validateChanges(baseline.equals("new") ? null : session.original, document);
 		boolean deleting = BeeDesignerLifecycle.deleted(document);
 		if (deleting && (session.original == null || !BeeDesignerLifecycle.deleted(session.original))
 				&& (session.deletion == null || !session.deletion.permits(document))) {
 			throw new IllegalArgumentException("designer.error.delete_confirmation");
 		}
 		if (baseline.equals("new")) {
-			if (BeeReloadListener.INSTANCE.getData(bee.toString()) != null || BeeDesignerSources.managed.containsKey(id)) {
+			if (BeeReloadListener.INSTANCE.getData(bee.toString()) != null || BeeDesignerNativeBees.contains(bee) || BeeDesignerSources.managed.containsKey(id)) {
 				throw new IllegalArgumentException("designer.error.exists");
 			}
 			document.addProperty("definition_path", id);
 			document.remove("disabled_recipes");
 		} else {
 			JsonObject original = session.original;
-			if (original == null || !id.equals(original.get("id").getAsString())
+			if (original == null || !sourceId.equals(original.get("id").getAsString())
 					|| !baseline.equals(original.get("baseline").getAsString())
 					|| (session.sourceVersion != BeeDesignerSources.generation
-							&& (BeeDesignerMyriad.recipesOnly(original) || !BeeDesignerReader.unchanged(player.server, original)))) {
+							&& (!Objects.equals(session.managedSource, BeeDesignerSources.managed.get(sourceId))
+									|| BeeDesignerMyriad.recipesOnly(original) || !BeeDesignerReader.unchanged(player.server, original)))) {
 				throw new IllegalArgumentException("designer.error.conflict");
 			}
 			session.sourceVersion = BeeDesignerSources.generation;
-			document.add("definition_path", original.get("definition_path"));
+			if (!migrating) {
+				document.add("definition_path", original.get("definition_path"));
+			}
 			document.add("_editor_origin", original.get("_editor_origin").deepCopy());
 			JsonArray disabled = original.has("disabled_recipes") ? original.getAsJsonArray("disabled_recipes").deepCopy() : new JsonArray();
 			for (String recipe : original.getAsJsonObject("recipes").keySet()) {
@@ -676,6 +1006,68 @@ public final class BeeDesignerServer {
 				throw new IllegalArgumentException("Recipe ID already belongs to other content: " + recipe);
 			}
 		}
+		Map<String, JsonObject> submitted = Map.of(id, document);
+		Map<String, JsonObject> originals = baseline.equals("new") ? Map.of() : Map.of(id, session.original);
+		Map<String, BeeDesignerReader.Snapshot> snapshots = migrating
+				? BeeDesignerIdentity.sharedOwnerSnapshots(player.server, submitted, originals) : Map.of();
+		if (snapshots.isEmpty()) {
+			publishPrepared(player, state, session, request, document, exportName, token, requestDigest, checkedFingerprint, originals, Map.of());
+			return;
+		}
+		long preparationVersion = BeeDesignerSources.generation;
+		state.busy = true;
+		session.exporting = true;
+		state.exportReads++;
+		session.preparingToken = token;
+		session.preparingDigest = requestDigest;
+		session.preparingSingle = true;
+		session.preparingBees = Set.of(id);
+		CompletableFuture.supplyAsync(() -> BeeDesignerIdentity.readSharedOwners(snapshots), state.io)
+				.whenComplete((related, failure) -> player.server.execute(() -> {
+					state.busy = false;
+					session.exporting = false;
+					state.exportReads--;
+					clearPreparing(session);
+					if (!active(player, state, session)) {
+						if (token != null) {
+							BeeDesignerOperation identity = BeeDesignerOperation.create(token, player.getUUID(), requestDigest,
+									"apply", Map.of(id, baseline), Map.of(id, document.toString()));
+							rejectPreparation(player, state, session, request.sequence(), identity, true, failure);
+						}
+						return;
+					}
+					try {
+						if (failure != null || preparationVersion != BeeDesignerSources.generation) {
+							throw new IllegalArgumentException(failure == null ? "designer.error.conflict" : safeMessage(failure), failure);
+						}
+						publishPrepared(player, state, session, request, document, exportName, token, requestDigest, checkedFingerprint, originals, related);
+					} catch (RuntimeException invalid) {
+						if (token == null) {
+							result(player, session, request.sequence(), false, safeMessage(invalid));
+						} else if (state.publication.running()) {
+							operationUnknown(player, session, request.sequence(), token, true, safeMessage(invalid));
+						} else {
+							operationRejected(player, session, request.sequence(), token, true, safeMessage(invalid));
+						}
+					}
+				}));
+	}
+
+	private static void publishPrepared(ServerPlayer player, State state, Session session, BeeDesignerProtocol.Request request,
+			JsonObject document, String exportName, UUID token, String requestDigest, String checkedFingerprint,
+			Map<String, JsonObject> originals, Map<String, JsonObject> related) {
+		boolean check = request.action().equals("check");
+		boolean export = request.action().equals("export");
+		if (!check && !canPublish(player) || state.publication.blocked()) {
+			throw new IllegalArgumentException("designer.error.permission_or_busy");
+		}
+		String id = document.get("id").getAsString();
+		JsonObject original = originals.get(id);
+		if (original != null && original != session.original) {
+			throw new IllegalArgumentException("designer.error.conflict");
+		}
+		String baseline = BeeDesignerDocument.text(document, "baseline", "new");
+		Map<String, String> documents = BeeDesignerIdentity.coordinateMigration(player.server, Map.of(id, document), originals, related);
 		if (check) {
 			JsonObject diagnostics = BeeDesignerDiagnostics.check(document, player.server);
 			// 诊断对应客户端提交；服务端补齐的停用配方等受管字段不应使刚通过的结果失效。
@@ -684,24 +1076,23 @@ public final class BeeDesignerServer {
 			return;
 		}
 		BeeDesignerCompiler.validate(document, player.server);
-		Map<String, String> documents = new LinkedHashMap<>(BeeDesignerSources.managed);
-		if (!documents.containsKey(id) && documents.size() >= BeeDesignerCollection.MAX_BEES) {
-			throw new IllegalArgumentException("designer.error.collection_count");
-		}
-		documents.put(id, document.toString());
 		Map<String, String> files = BeeDesignerCompiler.files(documents);
 		long version = BeeDesignerSources.generation;
 		result(player, session, request.sequence(), true, export ? "designer.status.exporting" : "designer.status.applying");
-		state.publication.start(document, files, export, () -> active(player, state, session) && canPublish(player),
+		BeeDesignerOperation identity = export ? null : BeeDesignerOperation.create(token, player.getUUID(), requestDigest, "apply",
+				Map.of(id, baseline), publishedDocuments(files));
+		state.publication.start(document, files, export, exportName, identity, () -> active(player, state, session) && canPublish(player),
 				() -> version == BeeDesignerSources.generation, path -> {
 					JsonObject response = new JsonObject();
 					response.addProperty("path", path.toString());
-					response.addProperty("names_path", path.resolveSibling(path.getFileName().toString().replace(".zip", "-names.zip")).toString());
+					String archiveName = path.getFileName().toString();
+					response.addProperty("names_path", path.resolveSibling(archiveName.substring(0, archiveName.length() - 4) + "-names.zip").toString());
 					send(player, session, request.sequence(), "exported", response);
 				}, loaded -> {
 					loaded.addProperty("baseline", BeeDesignerDocument.fingerprint(loaded));
 					if (active(player, state, session)) {
 						session.original = loaded.deepCopy();
+						session.managedSource = BeeDesignerSources.managed.get(id);
 						session.sourceVersion = BeeDesignerSources.generation;
 						session.deletion = null;
 						send(player, session, request.sequence(), "applied", loaded);
@@ -710,25 +1101,46 @@ public final class BeeDesignerServer {
 				}, message -> {
 					if (active(player, state, session)) {
 						result(player, session, request.sequence(), false, message);
+						if (!export) {
+							JsonObject query = new JsonObject();
+							query.addProperty("token", token.toString());
+							operationStatus(player, state, session, request.sequence(), query, true);
+						}
 					}
 				});
+		if (!export) {
+			JsonObject query = new JsonObject();
+			query.addProperty("token", token.toString());
+			operationStatus(player, state, session, request.sequence(), query, true);
+		}
 	}
 
 	private static boolean active(ServerPlayer player, State state, Session session) {
-		return !state.stopped && !player.hasDisconnected() && state.sessions.get(player.getUUID()) == session
-				&& holding(player) && System.nanoTime() - session.lastAccess <= SESSION_LIFETIME_NANOS;
+		if (state.stopped || state.sessions.get(player.getUUID()) != session) {
+			return false;
+		}
+		if (player.hasDisconnected() || !holding(player) || System.nanoTime() - session.lastAccess > SESSION_LIFETIME_NANOS) {
+			state.sessions.remove(player.getUUID(), session);
+			return false;
+		}
+		return true;
 	}
 
 	public static void sendNames(ServerPlayer player) {
-		ForgeNetwork.sendToPlayer(player, new BeeDesignerProtocol.Response(new UUID(0, 0), 0, "names_reset", "{}"));
+		UUID batch = UUID.randomUUID();
+		long generation = BeeDesignerSources.generation;
+		JsonObject header = new JsonObject();
+		header.addProperty("count", BeeDesignerSources.managed.size());
+		ForgeNetwork.sendToPlayer(player, new BeeDesignerProtocol.Response(batch, generation, "names_reset", header.toString()));
 		for (String value : BeeDesignerSources.managed.values()) {
 			JsonObject document = JsonParser.parseString(value).getAsJsonObject();
 			JsonObject names = new JsonObject();
 			names.addProperty("id", document.get("id").getAsString());
 			names.add("names", document.get("names"));
 			names.addProperty("deleted", BeeDesignerLifecycle.deleted(document));
-			ForgeNetwork.sendToPlayer(player, new BeeDesignerProtocol.Response(new UUID(0, 0), 0, "names", names.toString()));
+			ForgeNetwork.sendToPlayer(player, new BeeDesignerProtocol.Response(batch, generation, "names", names.toString()));
 		}
+		ForgeNetwork.sendToPlayer(player, new BeeDesignerProtocol.Response(batch, generation, "names_complete", header.toString()));
 	}
 
 	private static void result(ServerPlayer player, Session session, long sequence, boolean success, String message) {
@@ -739,11 +1151,13 @@ public final class BeeDesignerServer {
 	}
 
 	private static void send(ServerPlayer player, Session session, long sequence, String action, JsonObject data) {
+		State state = STATES.get(player.server);
+		if (state == null || !active(player, state, session)) {
+			return;
+		}
 		String json = data.toString();
 		BeeDesignerProtocol.checkSize(json);
-		if (!player.hasDisconnected()) {
-			ForgeNetwork.sendToPlayer(player, new BeeDesignerProtocol.Response(session.token, sequence, action, json));
-		}
+		ForgeNetwork.sendToPlayer(player, new BeeDesignerProtocol.Response(session.token, sequence, action, json));
 	}
 
 	public static String safeMessage(Throwable exception) {
@@ -761,6 +1175,22 @@ public final class BeeDesignerServer {
 		}
 		String message = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
 		return "designer.error.operation_detail|" + (message.length() > 350 ? message.substring(0, 350) : message);
+	}
+
+	@SubscribeEvent
+	public static void tick(ServerTickEvent event) {
+		if (event.phase != net.minecraftforge.event.TickEvent.Phase.END) return;
+		MinecraftServer server = event.getServer();
+		State state = STATES.get(server);
+		if (state == null || state.sessions.isEmpty()) {
+			return;
+		}
+		long now = System.nanoTime();
+		state.sessions.entrySet().removeIf(entry -> {
+			ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+			return player == null || player.hasDisconnected() || !holding(player)
+					|| now - entry.getValue().lastAccess > SESSION_LIFETIME_NANOS;
+		});
 	}
 
 	@SubscribeEvent

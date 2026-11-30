@@ -1,26 +1,48 @@
 package com.ayoshiko.productivebeesgenesis.port;
-import com.mojang.serialization.*;
-import com.google.gson.*;
+
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceProductionRecipe;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.mojang.serialization.JsonOps;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.crafting.*;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeManager;
+
+/** Forge 1.20 recipe JSON captured from the serializer that produced the active instance. */
 public final class ForgeRecipeCodecs {
-    private static volatile java.util.Map<ResourceLocation,JsonElement> sources=java.util.Map.of();
-    public static void capture(java.util.Map<ResourceLocation,JsonElement> values){
-        var next=new java.util.HashMap<ResourceLocation,JsonElement>();values.forEach((id,json)->next.put(id,json.deepCopy()));sources=java.util.Map.copyOf(next);ForgeRecipeIds.clear();
+    private static final ResourceLocation VALIDATION_ID = new ResourceLocation(ProductiveBeesGenesis.MOD_ID, "designer_validation");
+
+    private ForgeRecipeCodecs() {
     }
-    /** Closed copy of the JSON actually supplied to RecipeManager during the last reload. */
-    public static JsonElement source(ResourceLocation id) {
-        JsonElement source = sources.get(id);
-        return source == null ? null : source.deepCopy();
+
+    public interface Sources {
+        JsonObject productivebeesgenesis$recipeSource(Recipe<?> recipe);
     }
-    public static final Codec<Recipe<?>> CODEC=Codec.PASSTHROUGH.flatXmap(value->{try {
-        var json=value.convert(JsonOps.INSTANCE).getValue().getAsJsonObject();
-        Recipe<?> recipe=RecipeManager.fromJson(new ResourceLocation("productivebeesgenesis:designer_validation"),ForgeJsonRecipes.toForge(json));
-        return DataResult.success(recipe);
-    }catch(RuntimeException e){return DataResult.error(()->e.toString());}},recipe->{
-        var json=sources.get(recipe.getId());
-        if(json==null && recipe instanceof com.ayoshiko.productivebeesgenesis.resource.ResourceProductionRecipe r) json=com.ayoshiko.productivebeesgenesis.resource.ResourceProductionRecipe.CODEC.codec().encodeStart(JsonOps.INSTANCE,r).result().orElse(null);
-        if(json==null && recipe instanceof com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe r) json=com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe.CODEC.codec().encodeStart(JsonOps.INSTANCE,r).result().orElse(null);
-        return json==null ? DataResult.error(()->"Recipe JSON unavailable: "+recipe.getId()) : DataResult.success(new Dynamic<>(JsonOps.INSTANCE,ForgeJsonRecipes.toPortable(json.getAsJsonObject())));
-    });
+
+    public static JsonObject source(RecipeManager manager, Recipe<?> recipe) {
+        return ((Sources) manager).productivebeesgenesis$recipeSource(recipe);
+    }
+
+    public static Recipe<?> decode(JsonObject recipe) {
+        Recipe<?> decoded = RecipeManager.fromJson(VALIDATION_ID, ForgeJsonRecipes.toForge(recipe));
+        if (decoded == null) {
+            throw new IllegalArgumentException("Recipe serializer rejected the recipe");
+        }
+        return decoded;
+    }
+
+    public static JsonObject encode(RecipeManager manager, Recipe<?> recipe) {
+        JsonElement json = source(manager, recipe);
+        if (json == null && recipe instanceof ResourceProductionRecipe production) {
+            json = ResourceProductionRecipe.CODEC.codec().encodeStart(JsonOps.INSTANCE, production).result().orElse(null);
+        } else if (json == null && recipe instanceof ResourceCentrifugeRecipe centrifuge) {
+            json = ResourceCentrifugeRecipe.CODEC.codec().encodeStart(JsonOps.INSTANCE, centrifuge).result().orElse(null);
+        }
+        if (json == null) {
+            throw new IllegalArgumentException("Recipe JSON unavailable: " + recipe.getId());
+        }
+        return ForgeJsonRecipes.toPortable(json.getAsJsonObject());
+    }
 }

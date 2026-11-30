@@ -258,8 +258,8 @@ Titled **AE2 Input Tag Filter**. It adds a tag/item-id sieve on top of **all inp
 
 - `&` both, `|` either, `^` exactly one, `!` exclude.
 - `()` groups, `*` matches any run of characters.
-- You can write **item ids** (`minecraft:iron_ore`) or **tag ids** (`#c:ores`) directly.
-- Example: `#c:ores & !#c:ores/iron` means "is an ore tag, but not iron ore".
+- You can write **item ids** (`minecraft:iron_ore`) or **tag ids** (`#forge:ores`) directly.
+- Example: `#forge:ores & !#forge:ores/iron` means "is an ore tag, but not iron ore".
 - **An empty expression means unrestricted.**
 
 ### When an expression is wrong

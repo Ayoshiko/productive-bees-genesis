@@ -8,18 +8,19 @@ import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeInventorySlot;
 import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredOutputInventorySlot;
 import com.ayoshiko.productivebeesgenesis.logistics.GenesisTileComponentEjector;
-import com.ayoshiko.productivebeesgenesis.mek.ICachedRecipeBatchAccel;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputStateHolder;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2InputHost;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
-import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputStateHolder;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.MekAe2LifecycleHandler;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.TileEntityElectricMachineAccessor;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceMekEnergyConfig;
 import cy.jdkdigital.productivelib.common.block.entity.UpgradeableBlockEntity;
 import mekanism.api.IContentsListener;
 import mekanism.api.RelativeSide;
 import mekanism.api.Upgrade;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
+import mekanism.api.providers.IBlockProvider;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.cache.CachedRecipe;
 import mekanism.client.jei.MekanismJEIRecipeType;
@@ -29,7 +30,6 @@ import mekanism.common.capabilities.holder.slot.IInventorySlotHolder;
 import mekanism.common.config.MekanismConfig;
 import mekanism.common.inventory.container.MekanismContainer;
 import mekanism.common.lib.transmitter.TransmissionType;
-import com.ayoshiko.productivebeesgenesis.resource.ResourceMekEnergyConfig;
 import mekanism.common.recipe.IMekanismRecipeTypeProvider;
 import mekanism.common.recipe.MekanismRecipeType;
 import mekanism.common.recipe.lookup.cache.InputRecipeCache.SingleItem;
@@ -37,14 +37,12 @@ import mekanism.common.recipe.lookup.monitor.RecipeCacheLookupMonitor;
 import mekanism.common.tile.prefab.TileEntityElectricMachine;
 import mekanism.common.upgrade.IUpgradeData;
 import net.minecraft.core.BlockPos;
-import mekanism.api.providers.IBlockProvider;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.items.IItemHandlerModifiable;
 import org.jetbrains.annotations.NotNull;
@@ -116,6 +114,7 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 		super(blockProvider, pos, state, BASE_TICKS_REQUIRED);
 		// super() 期间已通过 getInitialInventory() 懒初始化 slotManager，此处非空
 		pbProcessor = new PbRecipeProcessor(this, "MEK离心机");
+		MekCentrifugeFactoryHelper.bindSettlements(this, pbProcessor);
 		ae2Handler = new MekCentrifugeAe2Handler(this);
 		pbUpgradeHandler = new MekCentrifugePbUpgradeHandler(this);
 		saveHandler = new MekCentrifugeSaveHandler(pbProcessor, this, pbUpgradeHandler, ae2Handler);
@@ -171,14 +170,14 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	boolean runLightSmeltingTicks(int batchMultiplier) {
 		return MekCentrifugeFactoryHelper.runLightSmeltingTicks(
 				new RecipeCacheLookupMonitor<?>[] {recipeCacheLookupMonitor}, batchMultiplier,
-				accessor().productivebeesgenesis$getEnergyContainer());
+				accessor().productivebeesgenesis$getEnergyContainer(), pbProcessor);
 	}
 
 	/** Runs the full SMELTING batch with one shared deferred-energy ledger. */
 	boolean runSmeltingBatch(int batchMultiplier, BooleanSupplier fullTick) {
 		return MekCentrifugeFactoryHelper.runSmeltingBatch(
 				new RecipeCacheLookupMonitor<?>[] {recipeCacheLookupMonitor}, batchMultiplier,
-				accessor().productivebeesgenesis$getEnergyContainer(), fullTick);
+				accessor().productivebeesgenesis$getEnergyContainer(), fullTick, pbProcessor);
 	}
 
 	/**
@@ -221,27 +220,30 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	 * 重写containsRecipe — 同时查找Mekanism SMELTING和PB CentrifugeRecipe。
 	 * <br/>
 	 * Bug 2 修复：PB 蜜脾/蜜脾块（带 BEE_TYPE 组件或 CONFIGURABLE_COMB_BLOCK 物品）只检查 PB 配方，
-	 * 避免 SMELTING 配方（c:honeycombs 标签）误匹配导致任意蜜脾都能放入并产出错误结果。
+	 * 避免 SMELTING 配方（forge:honeycombs 标签）误匹配导致任意蜜脾都能放入并产出错误结果。
 	 * 非 PB 蜜脾（如 modularbees）走原逻辑，允许 SMELTING 处理。
 	 */
 	@Override
 	public boolean containsRecipe(@NotNull ItemStack input) {
-		if (pbProcessor.acceptsResourceInput(input)) return pbProcessor.allowsNewResourceInput(input);
+		if (pbProcessor.acceptsResourceInput(input)) {
+			return pbProcessor.allowsNewResourceInput(input) || pbProcessor.hasRetainedInput(input);
+		}
 		if (MyriadCreationsEventHandler.isMyriadCreationsItem(input)) {
 			return true;
 		}
 		// 熔炉配方兼容关闭时只接受 PB 离心配方输入
 		if (!MekCentrifugeFactoryHelper.isSmeltingCompatEnabled(this)) {
-			return pbProcessor.findPbRecipe(input) != null;
+			return pbProcessor.findPbRecipe(input) != null || pbProcessor.hasRetainedInput(input);
 		}
-		// Bug 2: PB 蜜脾/蜜脾块强制走 PB 配方路径，避免 SMELTING（c:honeycombs 标签）误匹配
+		// Bug 2: PB 蜜脾/蜜脾块强制走 PB 配方路径，避免 SMELTING（forge:honeycombs 标签）误匹配
 		if (productivebeesgenesis$isPbCombInput(input)) {
-			return pbProcessor.findPbRecipe(input) != null;
+			return pbProcessor.findPbRecipe(input) != null || pbProcessor.hasRetainedInput(input);
 		}
-		return super.containsRecipe(input) || pbProcessor.findPbRecipe(input) != null;
+		return super.containsRecipe(input) || pbProcessor.findPbRecipe(input) != null
+				|| pbProcessor.hasRetainedInput(input);
 	}
 
-	/** 重写getRecipe — PB配方存在时返回null阻止SMELTING抢占（modularbees 为 c:honeycombs 注册熔炉配方被SMELTING包含） */
+	/** 重写getRecipe — PB配方存在时返回null阻止SMELTING抢占（modularbees 为 forge:honeycombs 注册熔炉配方被SMELTING包含） */
 	@Nullable
 	@Override
 	public ItemStackToItemStackRecipe getRecipe(int cacheIndex) {
@@ -305,9 +307,17 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@Override
 	public CachedRecipe<ItemStackToItemStackRecipe> createNewCachedRecipe(
 			@NotNull ItemStackToItemStackRecipe recipe, int cacheIndex) {
-		return MekCentrifugeUpgradeOps.configureCachedRecipe(this, super.createNewCachedRecipe(recipe, cacheIndex))
-				.setCanHolderFunction(() -> canFunction() && !hasUnresolvedInput() && !pbProcessor.hasResourceWork(cacheIndex)
-						&& !pbProcessor.acceptsResourceInput(inputSlot(cacheIndex).getStack()));
+		CachedRecipe<ItemStackToItemStackRecipe> cached = new CentrifugeSmeltingCachedRecipe(recipe,
+				recheckAllRecipeErrors, inputHandler, outputHandler, pbProcessor, this, cacheIndex, this::setOperatingTicks)
+				.setErrorsChanged(this::onErrorsChanged)
+				.setCanHolderFunction(() -> canFunction() && !hasUnresolvedInput()
+						&& pbProcessor.canProcessSmeltingLane(cacheIndex) && !pbProcessor.hasResourceWork(cacheIndex)
+						&& !pbProcessor.acceptsResourceInput(inputSlot(cacheIndex).getStack()))
+				.setActive(this::setActive)
+				.setRequiredTicks(this::getTicksRequired)
+				.setOnFinish(this::markForSave)
+				.setOperatingTicksChanged(this::setOperatingTicks);
+		return MekCentrifugeUpgradeOps.configureCachedRecipe(this, cached);
 	}
 
 	@Override
@@ -435,6 +445,8 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	/** 基础机器不用计数器，hasActiveProcess 直接读 pbProcessor 状态 */
 	@Override
 	public boolean productivebeesgenesis$hasActiveProcess() { return pbProcessor.isPbProcessing(0); }
+
+	public PbRecipeProcessor productivebeesgenesis$getPbProcessor() { return pbProcessor; }
 	/** 基础机器不用计数器，激活/失活为 no-op */
 	@Override
 	public void productivebeesgenesis$onProcessActivated(int process) { /* no-op */ }
@@ -483,6 +495,22 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@NotNull
 	@Override
 	public net.minecraftforge.common.util.LazyOptional<IItemHandlerModifiable> getUpgradeHandler() { return net.minecraftforge.common.util.LazyOptional.of(() -> pbUpgradeInstallHandler); }
+
+	@Override
+	public boolean productivebeesgenesis$canUpgradeProduction() {
+		return !pbProcessor.hasUnresolvedWork() && !pbUpgradeHandler.hasUnresolvedData()
+				&& !hasUnresolvedFluidState();
+	}
+
+	@Override
+	public boolean hasUnresolvedInput() {
+		return productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
+				|| hasUnresolvedFluidState() || pbUpgradeHandler.hasUnresolvedData();
+	}
+
+	boolean hasUnresolvedFluidState() {
+		return saveHandler != null && saveHandler.hasUnresolvedFluidState();
+	}
 
 	// ===== 客户端同步和持久化（委托 saveHandler） =====
 
@@ -534,9 +562,10 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@Override public void setConfigurationData(net.minecraft.world.entity.player.Player player, CompoundTag data) { setConfigurationData(portRegistryAccess(), player, data); }
 	public void setConfigurationData(@NotNull HolderLookup.Provider provider,
 			@Nullable Player player, @NotNull CompoundTag data) {
-		super.setConfigurationData(player, data);
+		if (saveHandler.setConfigurationData(data, player)) {
+			super.setConfigurationData(player, data);
 		readSustainedData(portRegistryAccess(), data);
-		saveHandler.setConfigurationData(data, player);
+		}
 	}
 
 	// ===== 工厂安装器升级数据持久化（委托 saveHandler） =====
@@ -557,7 +586,8 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@NotNull
 	@Override public CentrifugeUpgradeData getUpgradeData() { return getUpgradeData(portRegistryAccess()); }
 	public CentrifugeUpgradeData getUpgradeData(HolderLookup.Provider provider) {
-        if(!com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.canUpgrade(this))return null;
+		if(!productivebeesgenesis$canUpgradeProduction()
+				|| !com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.canUpgrade(this))return null;
         var resourceUpgrade=com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.prepareUpgrade(this);
 		CentrifugeUpgradeData data = saveHandler.buildUpgradeData(provider, redstone, getControlType(),
 				getOperatingTicks(), getComponents());
@@ -595,12 +625,16 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@Override
 	public void setRemoved() {
 		super.setRemoved();
+		pbProcessor.clearTransientCaches();
+		tickHandler.clearTransientFailures();
 		ae2Handler.handleRemove();
 	}
 	/** 区块卸载时委托 AE2 处理器销毁节点（幂等，与 setRemoved 重复调用安全） */
 	@Override
 	public void onChunkUnloaded() {
 		super.onChunkUnloaded();
+		pbProcessor.clearTransientCaches();
+		tickHandler.clearTransientFailures();
 		ae2Handler.handleChunkUnload();
 	}
 	/** 获取 AE2 生命周期处理器 — 供 IAe2OutputHostBase default 方法委托使用 */

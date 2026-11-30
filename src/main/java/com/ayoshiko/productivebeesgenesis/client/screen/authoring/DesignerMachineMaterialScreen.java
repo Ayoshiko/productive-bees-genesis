@@ -1,13 +1,11 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerEggs;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMachineRecipes;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerSelections;
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerEggs;
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.google.gson.JsonObject;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.item.ItemStack;
 
 final class DesignerMachineMaterialScreen extends DesignerFormScreen {
 	private final Screen parent;
@@ -18,6 +16,11 @@ final class DesignerMachineMaterialScreen extends DesignerFormScreen {
 		this.parent = parent;
 		editorParent = parent;
 		this.entry = entry;
+	}
+
+	@Override
+	protected boolean showsInventory() {
+		return BeeDesignerMachineRecipes.supported(entry.host(), entry.kind()) && !entry.kind().equals("energy");
 	}
 
 	@Override

@@ -6,13 +6,6 @@ import com.ayoshiko.productivebeesgenesis.resource.ResourceMenuSync;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceOutputAccess;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceTypes;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
-import java.math.BigInteger;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.UUID;
 import moze_intel.projecte.api.capabilities.IKnowledgeProvider;
 import moze_intel.projecte.api.capabilities.PECapabilities;
 import moze_intel.projecte.utils.PlayerHelper;
@@ -20,6 +13,14 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.entity.BlockEntity;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
 
 /** 在线玩家账户直接入账；资源交接与客户端同步分离，同步重试不能再次加钱。 */
 public final class ResourceEmcPlayerOutput {
@@ -159,7 +160,7 @@ public final class ResourceEmcPlayerOutput {
                 iterator.remove();
             } catch (RuntimeException | LinkageError failure) {
                 entry.setValue(tick + 100);
-                LogThrottle.warnWithCooldown("emc_player_sync", 10000, "ProjectE EMC display sync failed; credited amount will not be replayed", failure);
+                LogThrottle.warn("emc_player_sync", "ProjectE EMC display sync failed; credited amount will not be replayed", failure);
             }
         }
         if (pending.isEmpty()) PENDING_SYNC.remove(server);

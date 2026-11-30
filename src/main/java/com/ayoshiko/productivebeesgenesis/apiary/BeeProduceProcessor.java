@@ -2,23 +2,21 @@ package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.config.BalanceConfig;
+import com.ayoshiko.productivebeesgenesis.logistics.LocalOutputTransfer;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
+import com.ayoshiko.productivebeesgenesis.mek.SameTickFailureGate;
 import com.ayoshiko.productivebeesgenesis.util.BeeFluidOutputResolver;
-import com.ayoshiko.productivebeesgenesis.util.EssenceConversionUpgradeHelper;
-import com.ayoshiko.productivebeesgenesis.util.UselessByproductUpgradeHelper;
 import com.ayoshiko.productivebeesgenesis.util.BeeInfoHelper;
+import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
+import com.ayoshiko.productivebeesgenesis.util.EssenceConversionUpgradeHelper;
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.MultiFlowerBeeAdapter;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
-import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
-import com.ayoshiko.productivebeesgenesis.util.WannaBeeAmberAdapter;
-import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
 import net.minecraft.core.BlockPos;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.fluids.FluidStack;
 
@@ -56,11 +54,16 @@ public class BeeProduceProcessor {
 	private final ApiaryUpgradeHandler upgradeHandler;
 	private final TileEntityMekApiary apiary;
 	final ApiaryProductionState production;
-
-
-
+	final ApiaryOutputEvidenceCache outputEvidence = new ApiaryOutputEvidenceCache();
+	private final ApiaryFrozenItemBatch frozenItemBatch = new ApiaryFrozenItemBatch();
+	private final SameTickFailureGate frozenOutputFailure = new SameTickFailureGate();
+	private boolean frozenRoutingFailed;
+	private long frozenProductionVersion = Long.MIN_VALUE;
+	private int frozenTankAmount = -1;
+	private int frozenRoutingFlags = -1;
 	/** 产物分发器（直写输出槽 + 分段流体注入，复用数组跨 tick 零扩容） */
 	private final BeeProduceOutputDispatcher outputDispatcher;
+	private final ApiaryFluidOutput fluidOutput;
 	private final MultiFlowerProductionCache multiFlowerProductionCache = new MultiFlowerProductionCache();
 	private final BeeProductionGenerator generator = new BeeProductionGenerator(this, multiFlowerProductionCache);
 	private final OrderedSlotIndex resourceIndex = new OrderedSlotIndex();
@@ -76,6 +79,7 @@ public class BeeProduceProcessor {
 	public BeeProduceProcessor(ApiaryUpgradeHandler upgradeHandler, TileEntityMekApiary apiary) {
 		this.upgradeHandler = upgradeHandler;
 		this.apiary = apiary;
+		this.fluidOutput = new ApiaryFluidOutput(apiary);
 		this.production = apiary == null ? null : new ApiaryProductionState(apiary.getBeeSlotCount(), apiary::setChanged);
 		resourceIndex.reset(1);
 		resourceIndex.add(0);
@@ -123,11 +127,13 @@ public class BeeProduceProcessor {
 									BlockPos origin, Level level,
 									ApiaryOutputBuffer outputBuffer,
 									ApiaryBatchUpgradeSnapshot upgrades, boolean multiFlowerBee) {
+		boolean includeMyriad = PBConstants.MYRIADCREATIONS_TYPE.equals(beeTypeKey)
+				&& (production == null || !production.activeMyriadCompleted());
 		var generated = generator.prepare(beeSlots, pendingCounts, groupSlotIndices, beeTypeKey, produceList,
 				feederManager, origin, level, upgrades, multiFlowerBee, true, -1,
-				upgrades.hasEssenceConversionUpgrade() && level != null ? EssenceConversionUpgradeHelper.plan(level) : null, null, 0);
+				upgrades.hasEssenceConversionUpgrade() && level != null ? EssenceConversionUpgradeHelper.plan(level) : null, null, 0, production != null, includeMyriad);
 		if (production != null) {
-            production.freeze(generated);
+			production.freeze(generated, generator.generatedPaidCounts(), includeMyriad);
             flushFrozen(upgrades);
         } else {
             if (pendingCounts != null && groupSlotIndices != null)
@@ -150,7 +156,7 @@ public class BeeProduceProcessor {
 		resourceCounts[0] = cycles;
 		try {
 			return generator.prepare(resourceSlots, resourceCounts, resourceIndex, type, outputs, apiary.getFeederSlotManager(), apiary.getBlockPos(),
-					apiary.getLevel(), upgrades, MultiFlowerBeeAdapter.isMultiFlowerBee(type), nativeProduction, rolls, conversion, sampling, seed);
+					apiary.getLevel(), upgrades, MultiFlowerBeeAdapter.isMultiFlowerBee(type), nativeProduction, rolls, conversion, sampling, seed, false, true);
 		} finally {
 			resourceSlots[0] = null;
 			resourceCounts[0] = 0;
@@ -261,49 +267,132 @@ public class BeeProduceProcessor {
 	}
 
 	boolean flushFrozen(ApiaryBatchUpgradeSnapshot upgrades) {
-        var custody = com.ayoshiko.productivebeesgenesis.logistics.OutputCustody.of(apiary);
-        if (production.suspended() || custody.blocked()) return false;
-        for (ItemStack stack : production.items()) {
-            if (stack.isEmpty() || custody.blocked()) continue;
-            if (upgrades.directAeOutputEnabled() && !apiary.shouldHoldForCentrifuge(stack)) {
-                stack.shrink(apiary.pushGeneratedItemToAe(stack));
-                apiary.setChanged();
+		var custody = OutputCustody.of(apiary);
+		if (production.frozenOutputBlocked() || custody.localOutputBlocked() || frozenItemBatch.active()) return false;
+		if (!production.hasFrozen()) {
+			frozenOutputFailure.clear();
+			frozenRoutingFailed = false;
+			return true;
+		}
+		long outputVersion = apiary.getOutputBuffer().getOutputVersion();
+		long productionVersion = production.frozenVersion();
+		int tankAmount = apiary.getFluidTank().getFluidAmount();
+		int routingFlags = (upgrades.directAeOutputEnabled() ? 1 : 0)
+				| (upgrades.centrifugeDirectTransferEnabled() ? 2 : 0)
+				| (upgrades.directContainerOutputEnabled() ? 4 : 0);
+		// 同刻只复用整批零接收结果；接收方腾位不改变本机版本，下一真实刻必须重试。
+		if (productionVersion != frozenProductionVersion
+				|| tankAmount != frozenTankAmount || routingFlags != frozenRoutingFlags) {
+			frozenOutputFailure.clear();
+		}
+		long gameTick = apiary.getLevel().getGameTime();
+		if (frozenOutputFailure.shouldSkip(gameTick, outputVersion)) return false;
+		boolean itemsChanged = false;
+		frozenRoutingFailed = false;
+		long originalFluidAmount = production.fluidAmount();
+		List<ItemStack> frozenItems = production.items();
+		boolean batchAeOutput = upgrades.directAeOutputEnabled() && !apiary.isCentrifugePriorityEnabled()
+				&& frozenItems.size() > 1;
+		boolean batchCentrifugeOutput = upgrades.centrifugeDirectTransferEnabled()
+				&& (apiary.isCentrifugePriorityEnabled() || !upgrades.directAeOutputEnabled())
+				&& frozenItems.size() > 1;
+		try {
+			if (batchAeOutput || batchCentrifugeOutput) {
+				try {
+					frozenItemBatch.prepare(frozenItems, batchCentrifugeOutput);
+				} catch (RuntimeException | LinkageError error) {
+					frozenItemBatch.clear();
+					batchAeOutput = false;
+					batchCentrifugeOutput = false;
+					frozenRoutingFailed = true;
+					LogThrottle.error("apiary_frozen_batch_prepare",
+							"Apiary output grouping failed at {}; sources retained for local output", apiary.getBlockPos(), error);
+				}
             }
-            if (!stack.isEmpty() && upgrades.centrifugeDirectTransferEnabled() && !custody.blocked()) {
-                apiary.directTransferProducedToCentrifuges(List.of(stack));
-                apiary.setChanged();
+			for (int sourceIndex = 0; sourceIndex < frozenItems.size(); sourceIndex++) {
+				ItemStack stack = frozenItems.get(sourceIndex);
+				if (stack.isEmpty() || custody.localOutputBlocked()) continue;
+				int originalCount = stack.getCount();
+				boolean hold = true;
+				try {
+					try {
+						if (upgrades.directAeOutputEnabled() && !custody.blocked() && !apiary.shouldHoldForCentrifuge(stack)) {
+							if (batchAeOutput) {
+								frozenItemBatch.push(sourceIndex, apiary);
+							} else {
+								stack.shrink(apiary.pushGeneratedItemToAe(stack));
+							}
+						}
+						if (!stack.isEmpty() && upgrades.centrifugeDirectTransferEnabled() && !custody.blocked()) {
+							if (!batchCentrifugeOutput || !frozenItemBatch.pushToCentrifuges(sourceIndex, apiary)) {
+								apiary.directTransferProducedToCentrifuges(List.of(stack));
+							}
+						}
+						if (!stack.isEmpty() && upgrades.directContainerOutputEnabled() && !custody.blocked()
+								&& !apiary.shouldHoldForCentrifuge(stack)) {
+							stack.shrink(apiary.pushGeneratedItemToNeighbors(stack));
+						}
+						if (!stack.isEmpty()) hold = apiary.shouldHoldForCentrifuge(stack);
+					} catch (RuntimeException | LinkageError error) {
+						// 执行窗口由 OutputCustody 接管；这里仍抛出的准备错误没有交出剩余源。
+						frozenRoutingFailed = true;
+						LogThrottle.error("apiary_frozen_route",
+								"Apiary output route failed at {}, source={}; remaining source uses local output",
+								apiary.getBlockPos(), sourceIndex, error);
+					}
+					if (!stack.isEmpty() && !custody.localOutputBlocked()) {
+						stack.shrink(LocalOutputTransfer.insert(apiary.getOutputSlots(), stack, custody));
+					}
+					if (!stack.isEmpty() && !custody.localOutputBlocked()) {
+						stack.shrink(apiary.getOutputBuffer().accept(stack, hold));
+						if (!stack.isEmpty() && hold && !custody.blocked()) {
+							try {
+								stack.shrink(apiary.pushGeneratedItemToAe(stack));
+							} catch (RuntimeException | LinkageError error) {
+								frozenRoutingFailed = true;
+								LogThrottle.error("apiary_frozen_overflow_route",
+										"Apiary overflow route failed at {}, source={}; remaining output stays in its original batch",
+										apiary.getBlockPos(), sourceIndex, error);
+							}
+						}
+					}
+				} finally {
+					itemsChanged |= originalCount != stack.getCount();
+				}
             }
-            if (!stack.isEmpty() && upgrades.directContainerOutputEnabled() && !apiary.shouldHoldForCentrifuge(stack)) {
-                stack.shrink(apiary.pushGeneratedItemToNeighbors(stack));
-                apiary.setChanged();
+		} finally {
+			if (frozenItemBatch.active()) {
+				itemsChanged |= frozenItemBatch.changed();
+				frozenItemBatch.clear();
             }
-            if (!stack.isEmpty() && !custody.blocked()) {
-                stack.shrink(com.ayoshiko.productivebeesgenesis.logistics.LocalOutputTransfer.insert(
-                        apiary.getOutputSlots(), stack, custody));
-                apiary.setChanged();
-            }
-            if (!stack.isEmpty()) {
-                boolean hold = apiary.shouldHoldForCentrifuge(stack);
-                stack.shrink(apiary.getOutputBuffer().accept(stack, hold));
-                if (!stack.isEmpty() && hold && !custody.blocked()) stack.shrink(apiary.pushGeneratedItemToAe(stack));
-                apiary.setChanged();
-            }
+			if (itemsChanged) production.itemsChanged();
         }
-        production.itemsChanged();
-        if (production.fluidAmount() > 0 && !custody.blocked()) {
-            if (upgrades.directAeOutputEnabled())
-                production.debitFluid(apiary.pushGeneratedFluidToAe(production.fluid(), production.fluidAmount()));
-            if (production.fluidAmount() > 0 && !custody.blocked()) {
-                int amount = (int) Math.min(Integer.MAX_VALUE, production.fluidAmount());
-                FluidStack offered = com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(production.fluid(),amount);
-                long handed = custody.handoffFluid(offered, amount, "apiary-tank", () ->
-                        amount - apiary.getFluidTank().insert(offered.copy(), mekanism.api.Action.EXECUTE,
-                                mekanism.api.AutomationType.INTERNAL).getAmount());
-                production.debitFluid(handed);
-            }
+		boolean fluidBudgetDeferred = false;
+		if (production.fluidAmount() > 0 && !custody.localOutputBlocked()) {
+			var result = fluidOutput.flush(production.fluid(), production.fluidAmount(),
+					upgrades.directAeOutputEnabled(), production::debitFluid);
+			fluidBudgetDeferred = result == ApiaryFluidOutput.Result.DEFERRED;
         }
-        return !production.hasFrozen() && !custody.blocked();
+		boolean completed = !production.hasFrozen() && !custody.localOutputBlocked();
+		if (completed) frozenRoutingFailed = false;
+		if (completed || itemsChanged || originalFluidAmount != production.fluidAmount() || fluidBudgetDeferred) {
+			frozenOutputFailure.clear();
+		} else if (!custody.localOutputBlocked()) {
+			frozenOutputFailure.recordFailure(gameTick, apiary.getOutputBuffer().getOutputVersion());
+		}
+		frozenProductionVersion = production.frozenVersion();
+		frozenTankAmount = apiary.getFluidTank().getFluidAmount();
+		frozenRoutingFlags = routingFlags;
+		return completed;
     }
+
+	boolean frozenRoutingFailed() {
+		return frozenRoutingFailed || fluidOutput.preparationFailed();
+	}
+
+	void onOutputRoutingChanged() {
+		frozenOutputFailure.clear();
+	}
 
 	/**
 	 * Retries the fluid suffix before a new production batch is started.
@@ -319,22 +408,9 @@ public class BeeProduceProcessor {
 			apiary.clearPendingHoneyFluid();
 			return true;
 		}
-		long remaining = amount;
-		if (apiary.isDirectAeOutputEnabled()) {
-			long accepted = apiary.pushGeneratedFluidToAe(template, remaining);
-			remaining -= Math.min(remaining, Math.max(0L, accepted));
-		}
-		if (remaining > 0) {
-			remaining = outputDispatcher.injectFluid(apiary.getFluidTank(), template, remaining);
-		}
-		if (remaining <= 0) {
-			apiary.clearPendingHoneyFluid();
-			return true;
-		}
-		if (remaining != amount) {
-			apiary.setPendingHoneyFluid(remaining, template);
-		}
-		return false;
+		return fluidOutput.flush(template, amount, apiary.isDirectAeOutputEnabled(), handed ->
+				apiary.setPendingHoneyFluid(apiary.getPendingHoneyFluidAmount() - handed, template))
+				== ApiaryFluidOutput.Result.COMPLETE;
 	}
 
 	boolean hasPendingFluid() {

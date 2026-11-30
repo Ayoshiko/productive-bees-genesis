@@ -9,6 +9,8 @@ import net.minecraft.resources.ResourceLocation;
 
 import javax.annotation.ParametersAreNonnullByDefault;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +92,57 @@ public final class WeightedAllocation {
 			if (allocated[i] > 0) {
 				result.merge(types.get(i), allocated[i], WeightedAllocation::saturatedAdd);
 			}
+		}
+		return result;
+	}
+
+
+	/** 长数量仍按同一权重比例分配，余数只补一次，总数不通过 int 中转。 */
+	public static Map<ResourceLocation, Long> allocateByWeight(
+			long total, List<ResourceLocation> types, double[] weights) {
+		Map<ResourceLocation, Long> result = new java.util.LinkedHashMap<>();
+		int size = types.size();
+		if (total <= 0 || size == 0) return result;
+		if (total <= Integer.MAX_VALUE) {
+			allocateByWeight((int) total, types, weights).forEach((type, amount) -> result.put(type, amount.longValue()));
+			return result;
+		}
+		boolean valid = weights != null && weights.length == size;
+		BigDecimal sum = BigDecimal.ZERO;
+		BigDecimal[] exactWeights = new BigDecimal[size];
+		if (valid) {
+			for (int i = 0; i < size; i++) {
+				double weight = weights[i];
+				if (!Double.isFinite(weight)) {
+					valid = false;
+					break;
+				}
+				exactWeights[i] = new BigDecimal(Math.max(0, weight));
+				sum = sum.add(exactWeights[i]);
+			}
+			valid &= sum.signum() > 0;
+		}
+		long[] allocated = new long[size];
+		long remaining = total;
+		BigDecimal exactTotal = BigDecimal.valueOf(total);
+		for (int i = 0; i < size; i++) {
+			long count = valid ? exactTotal.multiply(exactWeights[i]).divide(sum, 0, RoundingMode.FLOOR).longValueExact()
+					: total / size;
+			allocated[i] = count;
+			remaining -= allocated[i];
+		}
+		Integer[] order = new Integer[size];
+		for (int i = 0; i < size; i++) order[i] = i;
+		if (valid) java.util.Arrays.sort(order, (left, right) -> {
+			int comparison = Double.compare(weights[right], weights[left]);
+			return comparison == 0 ? Integer.compare(left, right) : comparison;
+		});
+		long rounds = remaining / size;
+		int extra = (int) (remaining % size);
+		for (int i = 0; i < size; i++) {
+			int index = order[i];
+			long amount = allocated[index] + rounds + (i < extra ? 1 : 0);
+			if (amount > 0) result.merge(types.get(index), amount, Math::addExact);
 		}
 		return result;
 	}

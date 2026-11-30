@@ -1,24 +1,31 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesisClient;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerNativeBees;
+import com.ayoshiko.productivebeesgenesis.port.ForgeBeeTextures;
 import com.google.gson.JsonObject;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
 import cy.jdkdigital.productivebees.init.ModEntities;
 import cy.jdkdigital.productivebees.util.BeeCreator;
-import cy.jdkdigital.productivebees.client.render.entity.layers.BeeBodyLayer;
-import net.minecraftforge.fml.ModList;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.animal.Bee;
+import net.minecraftforge.fml.ModList;
 import org.joml.Quaternionf;
-import org.joml.Vector3f;
 
 /** 预览覆盖仅属于未加入世界的实体实例；不临时替换 PB 全局蜂种表。 */
 final class DesignerPreview {
-	private ConfigurableBee bee;
+	private Bee bee;
+	private ClientLevel level;
+	private long resources = -1;
+	private boolean nativePreview;
 	private JsonObject definition;
 	private String beeId = "";
 	private String problem = "";
@@ -32,49 +39,74 @@ final class DesignerPreview {
 			clear();
 			return;
 		}
-		JsonObject source = document.getAsJsonObject("definition");
-		String id = document.get("id").getAsString();
-		if (bee != null && bee.level() == mc.level && id.equals(beeId) && source.equals(definition)) {
+		if (mc.getOverlay() != null) {
 			return;
 		}
+		JsonObject source = document.getAsJsonObject("definition");
+		String id = document.get("id").getAsString();
+		boolean nativeBee = BeeDesignerNativeBees.recipesOnly(document);
+		long generation = ProductiveBeesGenesisClient.resourceGeneration();
+		if (level == mc.level && resources == generation && id.equals(beeId)
+				&& nativePreview == nativeBee && source.equals(definition)) {
+			return;
+		}
+		level = mc.level;
+		resources = generation;
+		nativePreview = nativeBee;
 		definition = source.deepCopy();
 		beeId = id;
 		try {
-			CompoundTag parsed = BeeCreator.create(new ResourceLocation(document.get("id").getAsString()),
-					document.getAsJsonObject("definition").deepCopy());
-			if (bee == null || bee.level() != mc.level) {
-				bee = ModEntities.CONFIGURABLE_BEE.get().create(mc.level);
-				if (bee == null) {
-					throw new IllegalStateException("PB configurable bee factory returned no entity");
+			ResourceLocation beeType = new ResourceLocation(id);
+			if (nativeBee) {
+				var entity = BuiltInRegistries.ENTITY_TYPE.get(beeType).create(level);
+				if (!(entity instanceof Bee preview)) {
+					throw new IllegalArgumentException("designer.error.preview_resource|" + beeType);
 				}
-				bee.setNoAi(true);
-				bee.setNoGravity(true);
-			}
-			((DesignerPreviewData) bee).productivebeesgenesis$setPreviewData(parsed);
-			bee.setBeeType(document.get("id").getAsString());
-			bee.refreshDimensions();
-			String renderer = bee.getRenderer().isEmpty() ? "default" : bee.getRenderer();
-			if (ModList.get().isLoaded("geckolib")) {
-				ResourceLocation model = parsed.contains("model") ? new ResourceLocation(parsed.getString("model"))
-						: new ResourceLocation("productivebees", "geo/entity/" + renderer + ".geo.json");
-				if (mc.getResourceManager().getResource(model).isEmpty()) {
-					throw new IllegalArgumentException("designer.error.preview_resource|" + model);
+				bee = preview;
+			} else {
+				ConfigurableBee preview = bee instanceof ConfigurableBee existing && existing.level() == level
+						? existing : ModEntities.CONFIGURABLE_BEE.get().create(level);
+				if (preview == null) {
+					throw new IllegalArgumentException("designer.error.preview_resource|" + beeType);
 				}
+				CompoundTag parsed = BeeCreator.create(beeType, source.deepCopy());
+				((DesignerPreviewData) preview).productivebeesgenesis$setPreviewData(parsed);
+				preview.setBeeType(id);
+				preview.refreshDimensions();
+				validateResources(mc, preview, parsed);
+				bee = preview;
 			}
-			String texture = bee.hasBeeTexture() ? bee.getBeeTexture() : "productivebees:textures/entity/bee/base/" + renderer + "/bee";
-			ResourceLocation location = new ResourceLocation(texture + ".png");
-			if (mc.getResourceManager().getResource(location).isEmpty()) {
-				throw new IllegalArgumentException("designer.error.preview_resource|" + location);
-			}
-			if (!ModList.get().isLoaded("geckolib") && bee.isColored()) {
-				var layers = com.ayoshiko.productivebeesgenesis.port.ForgeBeeTextures.layers(renderer);
-				if (layers == null || !layers.containsKey("primary") || !layers.containsKey("abdomen")) {
-					throw new IllegalArgumentException("designer.error.preview_texture|" + renderer);
-				}
-			}
+			bee.setNoAi(true);
+			bee.setNoGravity(true);
 			problem = "";
 		} catch (RuntimeException exception) {
-			problem = exception.getMessage() == null ? "Invalid preview" : exception.getMessage();
+			bee = null;
+			problem = exception.getMessage() == null ? "designer.error.preview_resource|" + id : exception.getMessage();
+		}
+	}
+
+	private static void validateResources(Minecraft mc, ConfigurableBee bee, CompoundTag parsed) {
+		String renderer = bee.getRenderer().isEmpty() ? "default" : bee.getRenderer();
+		if (ModList.get().isLoaded("geckolib")) {
+			ResourceLocation model = parsed.contains("model") ? new ResourceLocation(parsed.getString("model"))
+					: new ResourceLocation("productivebees", "geo/entity/" + renderer + ".geo.json");
+			ResourceLocation animation = parsed.contains("animation") ? new ResourceLocation(parsed.getString("animation"))
+					: new ResourceLocation("productivebees", "animations/entity/bee.animation.json");
+			requireResource(mc, model);
+			requireResource(mc, animation);
+		} else if (bee.isColored()) {
+			var layers = ForgeBeeTextures.layers(renderer);
+			if (layers == null || !layers.containsKey("primary") || !layers.containsKey("abdomen")) {
+				throw new IllegalArgumentException("designer.error.preview_texture|" + renderer);
+			}
+		}
+		String texture = bee.hasBeeTexture() ? bee.getBeeTexture() : "productivebees:textures/entity/bee/base/" + renderer + "/bee";
+		requireResource(mc, new ResourceLocation(texture + ".png"));
+	}
+
+	private static void requireResource(Minecraft mc, ResourceLocation location) {
+		if (mc.getResourceManager().getResource(location).isEmpty()) {
+			throw new IllegalArgumentException("designer.error.preview_resource|" + location);
 		}
 	}
 
@@ -95,7 +127,7 @@ final class DesignerPreview {
 		int displayTop = y + (compact ? 2 : 25);
 		if (displayHeight >= 16) {
 			DesignerTheme.scissor(graphics, x + 5, displayTop, x + width - 5, displayTop + displayHeight);
-			float size = Math.max(0.01F, bee.getSizeModifier());
+			float size = bee instanceof ConfigurableBee configurable ? Math.max(0.01F, configurable.getSizeModifier()) : 1F;
 			float scale = compact ? Math.min(width - 12, displayHeight - 4) / size
 					: Math.min(width - 24, displayHeight - 12) * 0.72F / size;
 			float body = bee.yBodyRot;
@@ -111,8 +143,9 @@ final class DesignerPreview {
 				bee.yHeadRotO = rotation;
 				Quaternionf camera = new Quaternionf().rotateX(pitch * (float) Math.PI / 180);
 				Quaternionf orientation = new Quaternionf().rotateZ((float) Math.PI).mul(camera);
-				InventoryScreen.renderEntityInInventory(graphics, Math.round(x + width / 2F), Math.round(displayTop + displayHeight / 2F + bee.getBbHeight()*scale/2),
-                        Math.round(scale), orientation, camera, bee);
+				InventoryScreen.renderEntityInInventory(graphics, x + width / 2,
+						Math.round(displayTop + displayHeight / 2F + bee.getBbHeight() * scale / 2),
+						Math.round(scale), orientation, camera, bee);
 			} finally {
 				bee.yBodyRot = body;
 				bee.setYRot(yaw);
@@ -165,6 +198,8 @@ final class DesignerPreview {
 
 	void clear() {
 		bee = null;
+		level = null;
+		resources = -1;
 		definition = null;
 		beeId = "";
 		problem = "";

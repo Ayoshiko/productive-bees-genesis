@@ -1,10 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.mixin.client;
 
-import net.minecraft.nbt.CompoundTag;
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.client.MyriadCreationsClientEventHandler;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
+import net.minecraft.nbt.CompoundTag;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 	 * 所有颜色由本 Mixin 统一控制。
 	 * <p>
 	 * 注意：getParticleColor 控制采蜜后花粉层的颜色（renderNectarLayer），
-	 * 也用于粒子颜色。发光效果由 onRenderLivingPost 事件处理。
+	 * 也用于粒子颜色。发光轮廓在 PB 的实际身体层内绘制。
 	 */
 @Mixin(value = ConfigurableBee.class, remap = false)
 public abstract class ConfigurableBeeColorMixin implements com.ayoshiko.productivebeesgenesis.client.screen.authoring.DesignerPreviewData {

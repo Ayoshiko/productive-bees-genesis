@@ -4,7 +4,7 @@ import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.api.resource.*;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.JdteNativeResourceRecipes;
-import cy.jdkdigital.productivebees.ProductiveBees;
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
 import cy.jdkdigital.productivebees.util.BeeAttributes;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -15,9 +15,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.animal.Bee;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.EventPriority;
-import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.items.ItemStackHandler;
 
 import java.lang.reflect.InvocationTargetException;
@@ -52,7 +52,9 @@ final class JdtePublicResourceBridge {
             bioFactoryType = BuiltInRegistries.BLOCK_ENTITY_TYPE.get(BIO_FACTORY);
             var event = Class.forName("com.jdte.api.BioFactoryResourceCycleEvent").asSubclass(Event.class);
             apiVersion = event.getField("API_VERSION").getInt(null);
+            if (apiVersion < 1 || apiVersion > 3) throw new NoSuchMethodException("Unsupported JDTE resource API version");
             if (apiVersion == 3) {
+                event.getMethod("supplied");
                 event.getMethod("setOutputs", List.class);
                 event.getMethod("reject");
                 nativeOutputConstructor = Class.forName(event.getName() + "$ResourceOutput").getConstructor(
@@ -60,6 +62,7 @@ final class JdtePublicResourceBridge {
             } else {
                 event.getMethod("commit", long.class, Runnable.class);
                 event.getMethod("claim");
+                event.getMethod("handled");
             }
             if (apiVersion >= 2) {
                 BiPredicate<BlockEntity, Bee> matcher = JdtePublicResourceBridge::matchesExtendedRecipe;
@@ -101,6 +104,7 @@ final class JdtePublicResourceBridge {
     }
 
     private static void nativeCycle(Event event) {
+        if ((boolean) call(event, "supplied")) return;
         var host = (BlockEntity) call(event, "host");
         var candidate = (Bee) call(event, "bee");
         if (!matchesExtendedRecipe(host, candidate)) return;
@@ -120,25 +124,34 @@ final class JdtePublicResourceBridge {
             double rolls = (double) call(event, "rolls");
             call(event, "setOutputs", JdteNativeResourceRecipes.outputs(level, bee, rolls, nativeOutputConstructor));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-            call(event, "reject");
-            com.ayoshiko.productivebeesgenesis.util.LogThrottle.warnWithCooldown("jdte_native_resource_recipe", 5000,
+            try {
+                if (!(boolean) call(event, "supplied")) call(event, "reject");
+            } catch (RuntimeException | LinkageError rejectionFailure) {
+                failure.addSuppressed(rejectionFailure);
+            }
+            LogThrottle.warn("jdte_native_resource_recipe",
                     "JDTE native resource recipe unavailable at {}", host.getBlockPos(), failure);
         }
     }
 
     private static void cycle(Event event) {
+        if ((boolean) call(event, "handled")) return;
         var host = (BlockEntity) call(event, "host");
         var candidate = (Bee) call(event, "bee");
         if (!matchesExtendedRecipe(host, candidate)) return;
         var level = (ServerLevel) host.getLevel();
         var bee = (ConfigurableBee) candidate;
-        if (ResourceRuntime.reloadBlocked(level.getServer())) {
+        var spec = ResourceRuntime.pbCatalog(level).get(new net.minecraft.resources.ResourceLocation(bee.getBeeType()));
+        if (spec == null && !ResourceRuntime.reloadBlocked(level.getServer())) return;
+        try {
+            if ((boolean) call(event, "handled")) return;
             call(event, "claim");
+        } catch (RuntimeException | LinkageError failure) {
+            LogThrottle.warn("jdte_resource_claim",
+                    "JDTE resource cycle claim failed at {}", host.getBlockPos(), failure);
             return;
         }
-        var spec = ResourceRuntime.pbCatalog(level).get(new net.minecraft.resources.ResourceLocation(bee.getBeeType()));
-        if (spec == null) return;
-        call(event, "claim");
+        if (ResourceRuntime.reloadBlocked(level.getServer())) return;
         var state = ResourceHiveHost.existing(host);
         if (state == null || state.reference() == null) return;
         if (!spec.validForJdte()) { state.status(spec.containerFlower() ? "unsupported_bee" : spec.problem()); return; }
@@ -189,7 +202,7 @@ final class JdtePublicResourceBridge {
             }
         } catch (RuntimeException | LinkageError failure) {
             state.status("production_uncertain");
-            com.ayoshiko.productivebeesgenesis.util.LogThrottle.warnWithCooldown("jdte_resource_public", 5000,
+            LogThrottle.warn("jdte_resource_public",
                     "JDTE public resource cycle paused at {}", host.getBlockPos(), failure);
         }
     }

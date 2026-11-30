@@ -4,6 +4,10 @@ import appeng.api.networking.IGrid;
 import appeng.api.networking.storage.IStorageService;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.storage.MEStorage;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
+import com.ayoshiko.productivebeesgenesis.mek.IFactoryPbDelegateAccess;
+import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.RoundRobinSlotTraversal;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -56,6 +60,7 @@ public final class Ae2OutputPusher {
 		Level level = host.productivebeesgenesis$getAe2Level();
 		if (level == null) return;
 		Ae2OutputLedger outputLedger = holder.getOutputLedger();
+		if (outputLedger.hasInvalidData()) return;
 		int settled = outputLedger.size() == 0 ? 0
 				: Ae2OutputCommitter.settleOutputLedger(host, outputLedger, level.registryAccess());
 		if (settled > 0) {
@@ -114,13 +119,25 @@ public final class Ae2OutputPusher {
 		int flatSlotCount = Math.max(0, processes) * AeItemKeyCache.SLOTS_PER_PROCESS;
 		int scanStart = RoundRobinSlotTraversal.normalize(buffers.outputSlotScanCursor, flatSlotCount);
 		buffers.outputSlotScanCursor = RoundRobinSlotTraversal.advance(scanStart, flatSlotCount);
+		var custody = OutputCustody.of(host);
 		for (int offset = 0; offset < flatSlotCount; offset++) {
 			int flatIndex = RoundRobinSlotTraversal.index(scanStart, offset, flatSlotCount);
+			if (custody.localItemBlocked(flatIndex)) continue;
 			int process = flatIndex / AeItemKeyCache.SLOTS_PER_PROCESS;
 			int slotIdx = flatIndex % AeItemKeyCache.SLOTS_PER_PROCESS;
-			Ae2OutputCommitter.collectSlot(buffers, process, slotIdx,
-					Ae2OutputCommitter.outputSlot(host, process, slotIdx), keyCache,
-					level.registryAccess());
+			if (slotIdx == 0 && (host instanceof IFactoryPbDelegateAccess factory
+					&& factory.productivebeesgenesis$getPbProcessor().smeltingOutputLocked(process)
+					|| host instanceof TileEntityMekCentrifuge machine
+					&& machine.productivebeesgenesis$getPbProcessor().smeltingOutputLocked(process))) continue;
+			try {
+				Ae2OutputCommitter.collectSlot(buffers, process, slotIdx,
+						Ae2OutputCommitter.outputSlot(host, process, slotIdx), keyCache,
+						level.registryAccess());
+			} catch (RuntimeException | LinkageError failure) {
+				LogThrottle.error("ae2_output_slot_prepare",
+						"AE item output preparation failed; healthy slots continue, process={} slot={}",
+						process, slotIdx, failure);
+			}
 		}
 		// 账本中已预留的槽位本轮不得再次提交，否则会重复推送同一批物品
 		if (outputLedger.size() > 0) {
@@ -156,6 +173,13 @@ public final class Ae2OutputPusher {
 		if (template == null || template.isEmpty() || amount <= 0) return 0;
 		Ae2DirectItemPushSession session = prepareDirectItemPush(host);
 		return session == null ? 0 : session.push(template, amount);
+	}
+
+	/** 合并后的数量直接交给网络，不为 ItemStack 的计数字段拆分请求。 */
+	public static long pushItemStack(IAe2OutputHostBase host, ItemStack template, long amount) {
+		if (template == null || template.isEmpty() || amount <= 0) return 0L;
+		Ae2DirectItemPushSession session = prepareDirectItemPush(host);
+		return session == null ? 0L : session.push(template, amount);
 	}
 
 	/** Resolves the AE target once so a bounded buffer drain does not repeat host/grid lookups per group. */

@@ -3,25 +3,28 @@ package com.ayoshiko.productivebeesgenesis.mek;
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.port.DataComponents;
+import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
+import com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
-import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
-import mekanism.api.Action;
-import mekanism.api.AutomationType;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.inventory.container.MekanismContainer;
+import mekanism.common.tile.base.TileEntityMekanism;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.world.item.ItemStack;
-import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.fluids.FluidStack;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 
 /**
 	 * PB配方处理器 — 主协调器，委托子组件处理配方查找/输出聚合/万象创世/能量缓存/输出检查。
@@ -29,6 +32,22 @@ import java.util.List;
 	 */
 public class PbRecipeProcessor {
 	private static final String NBT_COMMITTED_PENDING = "productivebeesgenesis_pb_committed_pending";
+	private static final String NBT_PAID_WORK = "productivebeesgenesis_pb_paid_work";
+
+	/** 只描述当前车道的故障；资产所有权仍由原付款、输入和输出记录保存。 */
+	public enum LaneState {
+		READY,
+		PROCESSING_FAILED,
+		PAYMENT_UNCERTAIN,
+		INPUT_UNCERTAIN,
+		OUTPUT_UNCERTAIN,
+		RESOURCE_UNCERTAIN,
+		SMELTING_PENDING,
+		SHARED_PAYMENT_UNCERTAIN,
+		PAYMENT_PENDING
+	}
+
+	private static final LaneState[] LANE_STATES = LaneState.values();
 
 	/** PB配方处理上下文 — 由Factory TileEntity提供 */
 	private final PbRecipeContext context;
@@ -47,16 +66,36 @@ public class PbRecipeProcessor {
 
 	/** PB配方处理总时间（tick） — 每进程独立，同步到客户端用于进度条显示 */
 	private final int[] pbProcessingTime;
+	private final int[] laneStates;
+	private final LaneFailure[] laneFailures;
+	private static final class LaneFailure {
+		final String phase;
+		final Throwable cause;
+		final BlockPos position;
+		final UUID paymentRequest;
+		long repeats;
+		boolean recoveryConfirmed;
+		long lastSummaryNanos = System.nanoTime();
+
+		LaneFailure(String phase, Throwable cause, BlockPos position, UUID paymentRequest) {
+			this.phase = phase;
+			this.cause = cause;
+			this.position = position;
+			this.paymentRequest = paymentRequest;
+		}
+	}
 
 	/** PB离心配方缓存 — 每进程独立 */
 	@Nullable
 	private final CentrifugeRecipe[] cachedPbRecipes;
 
-	/** 多流体预留阶段的同 tick 输入快照；只用于复用已完成的配方查找。 */
+	/** 预留配方缓存持有完整输入组件身份；数量变化不改变配方与流体模板。 */
 	private final ItemStack[] reservedPbInputs;
 	/** 多流体预留阶段的配方结果，null 表示该输入已确认没有 PB 配方。 */
 	@Nullable
 	private final CentrifugeRecipe[] reservedPbRecipes;
+	private final FluidStack[] reservedPbFluids;
+	private Level reservedPbRecipeLevel;
 	/** 多流体预留阶段复用的唯一流体类型缓冲，避免同流体按进程重复查映射。 */
 	private final FluidStack[] reservedFluidTypes;
 
@@ -68,6 +107,16 @@ public class PbRecipeProcessor {
 	private final boolean[] emptyFactoryProcesses;
 	/** 无法可靠定位到进程的已付产物保留整个外层原文，不能让后续条目覆盖它。 */
 	private Tag invalidCommittedPending;
+	private Tag invalidPaidWork;
+	private final PbRecipeProcessorStateHelper.PaidWork[] paidWork;
+	private final PbPaidWorkCache paidWorkCache;
+	private final PbFactoryOutputBatch factoryOutputBatch;
+	private final boolean[] factoryPendingAttempted;
+	private boolean factoryPassActive;
+	private final boolean[] restoredLegacyProgress;
+	private final ItemStack[] legacyInputs;
+	private final PbPausedWorkBuffer pausedWork;
+	private final boolean[] resumePaidCycle;
 
 	/** 万象创世处理器（持有共享数组引用） */
 	private final MyriadCreationsHandler myriadHandler;
@@ -77,6 +126,7 @@ public class PbRecipeProcessor {
 
 	/** SMELTING配方缓存（封装每进程的输入到SMELTING配方存在性映射） */
 	private final SmeltingRecipeCache smeltingCache;
+	private final SmeltingWorkState smeltingWork;
 
 	/** 上次缓存时的配方版本号 — 用于检测配方重载，volatile 保证可见性 */
 	private volatile long lastRecipeVersion = -1L;
@@ -106,9 +156,6 @@ public class PbRecipeProcessor {
 	/** Task 23: 进度同步计数器（每 tick 递增，% 5 == 0 时同步） */
 	private int progressSyncCounter = 0;
 
-	/** 进程异常日志冷却器（每处理器实例独立，tick 模式） */
-	private final LogThrottle pbErrorThrottle = new LogThrottle();
-
 	/** 当前 tick 的批量倍率（Tick 加速检测器设置,默认 1 表示无加速） — 由调用方在 tick 入口设置,使用后自动重置 */
 	private int tickMultiplier = 1;
 
@@ -118,7 +165,7 @@ public class PbRecipeProcessor {
 	private long lastFluidFullCacheTick = Long.MIN_VALUE;
 	/** Prevents repeated recipe scans used only to reserve multi-fluid lanes. */
 	private long lastFluidReservationTick = Long.MIN_VALUE;
-	/** 预留查找缓存的有效 tick/配方版本，任一变化都会使缓存失效。 */
+	/** tick 标记本次扫描；配方代际决定跨 tick 输入身份与流体模板的有效期。 */
 	private long reservedPbRecipeCacheTick = Long.MIN_VALUE;
 	private long reservedPbRecipeCacheVersion = Long.MIN_VALUE;
 
@@ -133,10 +180,22 @@ public class PbRecipeProcessor {
 		this.pbProcessing = new boolean[processes];
 		this.emptyFactoryProcesses = new boolean[processes];
 		this.pbProcessingTime = new int[processes];
+		this.laneStates = new int[processes];
+		this.laneFailures = new LaneFailure[processes];
+		this.paidWork = new PbRecipeProcessorStateHelper.PaidWork[processes];
+		this.paidWorkCache = new PbPaidWorkCache(processes);
+		this.factoryPendingAttempted = new boolean[processes];
+		this.restoredLegacyProgress = new boolean[processes];
+		this.legacyInputs = new ItemStack[processes];
+		this.pausedWork = new PbPausedWorkBuffer(processes);
+		this.resumePaidCycle = new boolean[processes];
+		Arrays.fill(legacyInputs, ItemStack.EMPTY);
 		this.smeltingCache = new SmeltingRecipeCache(processes);
+		this.smeltingWork = new SmeltingWorkState(context, this, processes);
 		this.cachedPbRecipes = new CentrifugeRecipe[processes];
 		this.reservedPbInputs = new ItemStack[processes];
 		this.reservedPbRecipes = new CentrifugeRecipe[processes];
+		this.reservedPbFluids = new FluidStack[processes];
 		this.reservedFluidTypes = new FluidStack[processes];
 		this.energyCache = new PbRecipeEnergyCache(context);
 		// 子组件：查找器自拥有缓存；输出聚合器自拥有 pending 缓冲；
@@ -145,10 +204,14 @@ public class PbRecipeProcessor {
 		// 每进程独立的输出聚合器（避免多进程在同一 tick 内处理不同蜜脾时配方切换强制 flush 其他进程的 pending 输出）
 		this.recipeCompleters = new PbRecipeCompleter[processes];
 		for (int i = 0; i < processes; i++) {
-			this.recipeCompleters[i] = new PbRecipeCompleter(context);
+			this.recipeCompleters[i] = new PbRecipeCompleter(context, i);
+		}
+		this.factoryOutputBatch = new PbFactoryOutputBatch(context, recipeCompleters);
+		for (PbRecipeCompleter completer : recipeCompleters) {
+			completer.setFactoryOutputBatch(factoryOutputBatch);
 		}
 		this.myriadHandler = new MyriadCreationsHandler(context, logPrefix,
-				pbOperatingTicks, pbProcessing, pbProcessingTime, cachedPbRecipes, recipeFinder);
+				pbOperatingTicks, pbProcessing, pbProcessingTime, cachedPbRecipes, recipeFinder, recipeCompleters);
 	}
 
 	/** 设置本 tick 的批量倍率（加速模组场景下 N 倍产出跳过 N-1 次重复 tick，使用后自动重置） */
@@ -168,6 +231,75 @@ public class PbRecipeProcessor {
 		return multiplier;
 	}
 
+	/** 卸载只释放近期模板保留根；已付、暂停和待交付资产仍由各自状态持有。 */
+	public void clearTransientCaches() {
+		factoryOutputBatch.abandon();
+		clearReservedPbRecipeCache();
+		paidWorkCache.clear();
+		Arrays.fill(laneFailures, null);
+		for (PbRecipeCompleter completer : recipeCompleters) completer.clearTransientFailures();
+		myriadHandler.clearTransientFailures();
+	}
+
+	/** 升级、配置及保存边界撤销尚未执行的刻末票据；已付资产仍留原缓冲。 */
+	public void cancelDeferredOutput() {
+		factoryOutputBatch.cancelDeferredOutput();
+	}
+
+	public void beginFactoryOutputBatch(int processStart) {
+		factoryOutputBatch.beforeOwnerMutation();
+		if (factoryPassActive) throw new IllegalStateException("Factory processing pass already active");
+		factoryPassActive = true;
+		try {
+			drainFactoryPreparedPending(processStart);
+			factoryOutputBatch.begin();
+			factoryOutputBatch.beginPreparation();
+		} catch (RuntimeException | Error failure) {
+			factoryPassActive = false;
+			Arrays.fill(factoryPendingAttempted, false);
+			throw failure;
+		}
+	}
+
+	/** 旧产物在新生产前合并；未结清支付、未扣输入和旧格式继续走各进程原有恢复路径。 */
+	private void drainFactoryPreparedPending(int processStart) {
+		Level level = context.level();
+		if (level == null || level.isClientSide || !context.canFunction() || context.hasUnresolvedInput()
+				|| invalidCommittedPending != null || invalidPaidWork != null
+				|| myriadHandler.hasUnresolvedState()) return;
+		boolean batchStarted = false;
+		try {
+			for (int offset = 0; offset < recipeCompleters.length; offset++) {
+				int lane = (processStart + offset) % recipeCompleters.length;
+				try {
+					PbRecipeCompleter owner = recipeCompleters[lane];
+					if (!owner.hasPaidPendingOutputs()) continue;
+					recoverKnownPayment(lane);
+					if (MekResourceCentrifuge.blocked(context, lane)) continue;
+					if (!batchStarted) {
+						factoryOutputBatch.begin();
+						batchStarted = true;
+					}
+					factoryPendingAttempted[lane] = factoryOutputBatch.defer(owner, lane);
+				} catch (RuntimeException | LinkageError failure) {
+					reportLaneFailure(lane, "付款恢复或已付产物排空", failure);
+				}
+			}
+		} finally {
+			if (batchStarted) factoryOutputBatch.finish();
+		}
+	}
+
+	public void finishFactoryOutputBatch() {
+		factoryOutputBatch.endPreparation();
+		try {
+			factoryOutputBatch.finish(true);
+		} finally {
+			factoryPassActive = false;
+			Arrays.fill(factoryPendingAttempted, false);
+		}
+	}
+
 	public int getAndAdvanceProcessStart(int processCount) {
 		if (processCount <= 1) return 0;
 		int start = Math.floorMod(processStartCursor, processCount);
@@ -178,7 +310,8 @@ public class PbRecipeProcessor {
 	// ===== 入口缓存刷新（由 processPbRecipesAndUpdate 调用）=====
 	/** 刷新流体槽满载状态缓存（入口调用一次，替代原 tryProcessPbRecipe 内的入口刷新；flush 后的刷新保留，finally 块刷新已移除以精简高频路径） */
 	public void refreshFluidTankFullCache(PbRecipeContext context) {
-		cachedFluidTankFull = context.areAllFluidTanksFull() && !context.canAllocateNewFluidTank();
+		cachedFluidTankFull = !context.productivebeesgenesis$isDirectAeOutputEnabled()
+				&& context.areAllFluidTanksFull() && !context.canAllocateNewFluidTank();
 		Level level = context.level();
 		lastFluidFullCacheTick = level == null ? Long.MIN_VALUE : level.getGameTime();
 	}
@@ -205,16 +338,39 @@ public class PbRecipeProcessor {
 	public void reserveActiveFluidOutputTypes(List<IInventorySlot> inputSlots) {
 		Level level = context.level();
 		long tick = level == null ? Long.MIN_VALUE : level.getGameTime();
-		if (tick == lastFluidReservationTick) return;
-		lastFluidReservationTick = tick;
-		clearReservedPbRecipeCache();
+		long version = ProductiveBeesGenesis.RECIPE_VERSION.get();
+		if (tick == lastFluidReservationTick && reservedPbRecipeCacheVersion == version
+				&& reservedPbRecipeLevel == level) return;
 		if (level == null || context.fluidOutputTankCount() <= 1) return;
-		// 预留阶段本身会查配方，先处理热重载，避免把旧版本结果写入同 tick 缓存。
+		// 配方或世界变化撤销旧模板；已付产物仍由正式车道缓冲持有。
 		checkRecipeVersion();
+		if (reservedPbRecipeLevel != level) clearReservedPbRecipeCache();
+		reservedPbRecipeLevel = level;
+		lastFluidReservationTick = tick;
 		reservedPbRecipeCacheTick = tick;
-		reservedPbRecipeCacheVersion = ProductiveBeesGenesis.RECIPE_VERSION.get();
+		reservedPbRecipeCacheVersion = version;
 		PbRecipeProcessorStateHelper.reserveActiveFluidOutputTypes(context, inputSlots, recipeFinder,
-				reservedPbInputs, reservedPbRecipes, reservedFluidTypes);
+				reservedPbInputs, reservedPbRecipes, reservedPbFluids, reservedFluidTypes, this);
+	}
+
+	/** 预留扫描已取得各槽当前输入；同次工厂公平预算复用它，失败槽仍重新读取。 */
+	public int countFactoryInputLanes(List<IInventorySlot> inputSlots) {
+		Level level = context.level();
+		boolean cached = level != null && reservedPbRecipeLevel == level
+				&& reservedPbRecipeCacheTick == level.getGameTime()
+				&& reservedPbRecipeCacheVersion == ProductiveBeesGenesis.RECIPE_VERSION.get();
+		int count = 0;
+		for (int lane = 0; lane < inputSlots.size(); lane++) {
+			try {
+				ItemStack input = cached ? reservedPbInputs[lane] : null;
+				if (input == null) input = inputSlots.get(lane).getStack();
+				if (!input.isEmpty()) count++;
+				markLaneRecovery(lane, "输入资格读取");
+			} catch (RuntimeException | LinkageError failure) {
+				reportLaneFailure(lane, "输入资格读取", failure);
+			}
+		}
+		return count;
 	}
 
 	// ===== SMELTING配方缓存检查 =====
@@ -233,6 +389,7 @@ public class PbRecipeProcessor {
 			lastCheckedGameTick = currentGameTime;
 		}
 		if (lastRecipeVersion != currentVersion) {
+			paidWorkCache.clear();
 			clearSmeltingCacheAll();
 			recipeFinder.clearCaches();
 			// 失效 ticksForBaseCache（配方重载可能伴随升级配置变化，强制下次重新计算）
@@ -242,7 +399,7 @@ public class PbRecipeProcessor {
 			// v2.0.9 修复产物锁定 bug：配方版本变更时重置所有 completer
 			// 防止配方重载后 completer 持有旧配方的 pendingRecipeOutputs 引用
 			for (int i = 0; i < recipeCompleters.length; i++) {
-				if (!recipeCompleters[i].hasCommittedPendingOutputs()) {
+				if (!recipeCompleters[i].hasPaidPendingOutputs()) {
 					recipeCompleters[i].resetPendingRecipe();
 				}
 			}
@@ -252,19 +409,21 @@ public class PbRecipeProcessor {
 
 	/** 清空所有进程的 SMELTING 配方缓存和 PB 配方引用（配方重载时调用） */
 	public void clearSmeltingCacheAll() {
+		cancelDeferredOutput();
 		smeltingCache.clearAll();
 		Arrays.fill(cachedPbRecipes, null);
 		clearReservedPbRecipeCache();
 	}
 
-	/** 判断输入是否命中本 tick 多流体预留阶段的配方快照。 */
+	/** 当前扫描中的完整输入身份仍匹配时，正式处理复用已查询的 PB 配方。 */
 	boolean hasReservedPbRecipe(int processIndex, ItemStack input) {
 		Level level = context.level();
 		long tick = level == null ? Long.MIN_VALUE : level.getGameTime();
 		return processIndex >= 0 && processIndex < reservedPbInputs.length
 				&& reservedPbRecipeCacheTick == tick
 				&& reservedPbRecipeCacheVersion == ProductiveBeesGenesis.RECIPE_VERSION.get()
-				&& reservedPbInputs[processIndex] == input;
+				&& reservedPbRecipeLevel == level && reservedPbInputs[processIndex] != null
+				&& ItemStack.isSameItemSameTags(reservedPbInputs[processIndex], input);
 	}
 
 	/** 读取已验证命中的本 tick PB 配方结果；调用方应先检查 {@link #hasReservedPbRecipe}。 */
@@ -274,10 +433,14 @@ public class PbRecipeProcessor {
 				? null : reservedPbRecipes[processIndex];
 	}
 
-	/** 清除预留阶段的输入/配方快照，避免跨 tick 或跨配方版本复用。 */
+	/** 配方重载、世界切换或卸载时释放车道输入身份与流体模板。 */
 	private void clearReservedPbRecipeCache() {
 		Arrays.fill(reservedPbInputs, null);
 		Arrays.fill(reservedPbRecipes, null);
+		Arrays.fill(reservedPbFluids, null);
+		Arrays.fill(reservedFluidTypes, null);
+		reservedPbRecipeLevel = null;
+		lastFluidReservationTick = Long.MIN_VALUE;
 		reservedPbRecipeCacheTick = Long.MIN_VALUE;
 		reservedPbRecipeCacheVersion = Long.MIN_VALUE;
 	}
@@ -288,10 +451,89 @@ public class PbRecipeProcessor {
 		return context instanceof net.minecraft.world.level.block.entity.BlockEntity host
 				&& com.ayoshiko.productivebeesgenesis.resource.ResourceInputAdmission.allows(host, input);
 	}
-	public boolean hasResourceWork(int lane) { return invalidCommittedPending != null || MekResourceCentrifuge.hasWork(context, lane); }
+	public boolean hasResourceWork(int lane) {
+		return invalidCommittedPending != null || invalidPaidWork != null || paidWork[lane] != null
+				|| restoredLegacyProgress[lane] || recipeCompleters[lane].hasPaidPendingOutputs()
+				|| pausedWork.hasInput(context.inputSlot(lane).getStack())
+				|| MekResourceCentrifuge.hasWork(context, lane);
+	}
+
+	/** 已付旧配方允许完整原输入重新入槽；只提供恢复资格，不创建新生产配方。 */
+	public boolean hasRetainedInput(ItemStack input) {
+		if (input.isEmpty() || invalidPaidWork != null || invalidCommittedPending != null) return false;
+		for (int lane = 0; lane < paidWork.length; lane++) {
+			if (paidWork[lane] != null && paidWork[lane].matches(input)) return true;
+			if (restoredLegacyProgress[lane]
+					&& ItemStack.isSameItemSameTags(legacyInputs[lane], input)) return true;
+		}
+		return pausedWork.hasInput(input);
+	}
+
+	/** 在父类加工和自动整理前释放已换料的普通车道。 */
+	public void reconcileInputWork() {
+		factoryOutputBatch.beforeOwnerMutation();
+		if (context.level() == null || context.level().isClientSide || context.hasUnresolvedInput()) return;
+		for (int lane = 0; lane < paidWork.length; lane++) {
+			// 前一车道可能刚停入缓冲，必须逐车道读取，不能固定整轮的空状态。
+			if (paidWork[lane] == null && !restoredLegacyProgress[lane] && !pausedWork.hasPausedWork()) continue;
+			reconcileInputWork(lane, context.inputSlot(lane).getStack());
+		}
+	}
+
+	/** 普通换料保管原周期后释放车道；未知付款和冻结未扣输入仍由原缓冲阻断。 */
+	private void reconcileInputWork(int lane, ItemStack input) {
+		if (paidWork[lane] == null && !restoredLegacyProgress[lane] && !pausedWork.hasPausedWork()) return;
+		if (context.level() == null || context.level().isClientSide
+				|| invalidPaidWork != null || invalidCommittedPending != null
+				|| recipeCompleters[lane].hasPaidPendingOutputs()
+				|| MekResourceCentrifuge.hasWork(context, lane)) return;
+		var active = paidWork[lane];
+		boolean legacy = restoredLegacyProgress[lane];
+		boolean matches = active != null ? active.matches(input)
+				: legacy && ItemStack.isSameItemSameTags(legacyInputs[lane], input);
+		if ((active != null || legacy) && !matches) {
+			if (legacy && !legacyInputs[lane].isEmpty()) {
+				pausedWork.restoreReservation(lane, null, legacyInputs[lane], context.level().registryAccess());
+			}
+			if (pbOperatingTicks[lane] > 0
+					&& !pausedWork.park(lane, pbOperatingTicks[lane], pbProcessingTime[lane])) return;
+			releasePaidWork(lane);
+			restoredLegacyProgress[lane] = false;
+			legacyInputs[lane] = ItemStack.EMPTY;
+			PbRecipeProcessorStateHelper.resetPbState(lane, pbProcessing, pbOperatingTicks,
+					pbProcessingTime, cachedPbRecipes, recipeCompleters[lane]);
+			context.productivebeesgenesis$markForSave();
+		}
+		if (paidWork[lane] != null || restoredLegacyProgress[lane] || input.isEmpty()) return;
+		var restored = pausedWork.take(lane, input);
+		if (restored == null) return;
+		paidWork[lane] = restored.work;
+		restoredLegacyProgress[lane] = restored.work == null;
+		legacyInputs[lane] = restored.work == null ? restored.input : ItemStack.EMPTY;
+		pbOperatingTicks[lane] = restored.progress;
+		pbProcessingTime[lane] = restored.processingTime;
+		resumePaidCycle[lane] = true;
+		context.productivebeesgenesis$markForSave();
+	}
+
+	private void releasePaidWork(int lane) {
+		paidWork[lane] = null;
+		resumePaidCycle[lane] = false;
+		pausedWork.release(lane);
+	}
+
+	public boolean hasUnresolvedWork() {
+		if (smeltingWork.hasUnresolved()) return true;
+		if (invalidCommittedPending != null || invalidPaidWork != null || myriadHandler.hasUnresolvedState()) return true;
+		for (PbRecipeCompleter completer : recipeCompleters) {
+			if (completer.invalidPending() || completer.paymentRequest() != null) return true;
+		}
+		return false;
+	}
 
 	/** 检查指定进程的输入是否有SMELTING配方（委托 SmeltingRecipeCache，带缓存优化） */
 	public boolean hasSmeltingRecipe(int process, ItemStack input) {
+		reconcileInputWork(process, input);
 		if (acceptsResourceInput(input) || hasResourceWork(process)) return false;
 		checkRecipeVersion();
 		return smeltingCache.hasSmeltingRecipe(process, input, context::containsSmeltingInput);
@@ -300,6 +542,40 @@ public class PbRecipeProcessor {
 	/** 重置指定进程的SMELTING配方缓存（输入为空时调用） */
 	public void resetSmeltingCache(int process) {
 		smeltingCache.resetSmeltingCache(process);
+	}
+
+	/** 仅放置流程可用同一旧方块物品的库存组件补全身份，普通 tick 不认领后来放入的材料。 */
+	void bindLegacyInputsFromPlacedItem(ItemStack source) {
+		if (invalidPaidWork != null || invalidCommittedPending != null
+				|| !(context instanceof TileEntityMekanism tile)) return;
+		var data = com.ayoshiko.productivebeesgenesis.port.ForgeComponents.get(source, DataComponents.BLOCK_ENTITY_DATA);
+		if (data == null) return;
+		CompoundTag saved = data.copyTag();
+		if (saved.contains(NBT_PAID_WORK)
+				|| !saved.contains("productivebeesgenesis_pb_progress", Tag.TAG_INT_ARRAY)) return;
+		int[] progress = saved.getIntArray("productivebeesgenesis_pb_progress");
+		var savedInventory = saved.getList(mekanism.api.NBTConstants.ITEMS, Tag.TAG_COMPOUND);
+		var restoredInventory = tile.getInventorySlots(null);
+		if (savedInventory.isEmpty()) return;
+		boolean changed = false;
+		for (int process = 0; process < restoredLegacyProgress.length && process < progress.length; process++) {
+			if (!restoredLegacyProgress[process] || !legacyInputs[process].isEmpty() || paidWork[process] != null
+					|| progress[process] <= 0 || progress[process] != pbOperatingTicks[process]) continue;
+			IInventorySlot input = context.inputSlot(process);
+			int savedIndex = restoredInventory.indexOf(input);
+			if (savedIndex < 0) continue;
+			ItemStack savedInput = ItemStack.EMPTY;
+			for (Tag entry : savedInventory) {
+				if (entry instanceof CompoundTag slot && slot.getInt("Slot") == savedIndex) {
+					savedInput = ItemStack.of(slot.getCompound("item"));
+					break;
+				}
+			}
+			if (savedInput.isEmpty() || !ItemStack.matches(savedInput, input.getStack())) continue;
+			legacyInputs[process] = savedInput.copyWithCount(1);
+			changed = true;
+		}
+		if (changed) context.productivebeesgenesis$markForSave();
 	}
 
 	// ===== PB配方处理主流程 =====
@@ -318,215 +594,164 @@ public class PbRecipeProcessor {
 	public boolean tryProcessPbRecipe(int processIndex, CentrifugeRecipe preFoundRecipe,
 			long energyBudget) {
 		try {
+			factoryOutputBatch.beforeOwnerMutation();
 			return tryProcessPbRecipeInternal(processIndex, preFoundRecipe, energyBudget);
-		} catch (Exception e) {
-			// 捕获异常防止tick崩溃，记录错误日志并重置PB状态（节流避免刷屏，Task 15 ms 时间源）
-			final Exception cause = e;
-			pbErrorThrottle.tryLogMs(System.currentTimeMillis(), suppressed -> {
-				ProductiveBeesGenesis.LOGGER.error("tryProcessPbRecipe 进程{}异常，重置PB状态"
-						+ (suppressed > 0 ? " (抑制 " + suppressed + " 次)" : ""), processIndex, cause);
-			});
-			clearPbState(processIndex);
+		} catch (RuntimeException | LinkageError failure) {
+			reportLaneFailure(processIndex, "processing", failure);
 			return false;
+		} finally {
+			if (!factoryPassActive) finishLaneAttempt(processIndex);
 		}
 	}
 
 	private boolean tryProcessPbRecipeInternal(int processIndex, CentrifugeRecipe preFoundRecipe,
 			long energyBudget) {
-		try {
-			Level level = context.level();
-			if (level == null || level.isClientSide) return false;
-			if (!context.canFunction() || context.hasUnresolvedInput() || invalidCommittedPending != null) return false;
-
-			// 配方重载检测：版本号变更时清空 SMELTING 和 PB 配方缓存
-			checkRecipeVersion();
-			PbRecipeCompleter completer = recipeCompleters[processIndex];
-			if (MekResourceCentrifuge.suspended(context, processIndex)) return false;
-			if (completer.hasCommittedPendingOutputs()
-					&& !completer.flushPendingPbOutputs(processIndex)) {
+		Level level = context.level();
+		if (level == null || level.isClientSide) return false;
+		if (!context.canFunction() || context.hasUnresolvedInput() || smeltingWork.blocked(processIndex)
+				|| invalidCommittedPending != null || invalidPaidWork != null) return false;
+		checkRecipeVersion();
+		PbRecipeCompleter completer = recipeCompleters[processIndex];
+		if (MekResourceCentrifuge.blocked(context, processIndex)) return false;
+		recoverKnownPayment(processIndex);
+		if (completer.hasPaidPendingOutputs()) {
+			if (factoryPendingAttempted[processIndex]
+					|| !PbRecipeFlushHelper.flushCompleted(completer, processIndex)) {
 				pbProcessing[processIndex] = false;
 				return false;
 			}
-
-			// 能量/操作数/流体槽满载缓存由入口统一刷新（Task 1.3 CREATIVE 兜底 + Task 4 暂停语义）
-			long currentGameTime = level.getGameTime();
-			long availableEnergy = Math.min(com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(context.energyContainer().getEnergy()), Math.max(0L, energyBudget));
-
-			ItemStack input = context.inputSlot(processIndex).getStack();
-			if (input.isEmpty()) {
-				// 输入为空：清空PB状态并关闭激活位，避免进度箭头残留
-				clearPbState(processIndex);
-				context.setPbActiveState(false, processIndex);
-				return false;
-			}
-
-		int virtualTicks = Math.max(1, tickMultiplier);
-		tickMultiplier = 1;
-
-		var resourceResult = MekResourceCentrifuge.tick(context, processIndex, virtualTicks, energyBudget,
-				(paid, required, working) -> {
-					pbOperatingTicks[processIndex] = paid;
-					pbProcessingTime[processIndex] = required;
-				}, completer, recipeFinder);
-		if (resourceResult != com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor.Result.UNMANAGED) {
-			boolean working = resourceResult == com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor.Result.WORKING;
-			pbProcessing[processIndex] = working;
-			context.setPbActiveState(working, processIndex);
-			return working;
+			markLaneRecovery(processIndex, "付款恢复或已付产物排空");
+			markLaneRecovery(processIndex, "配方查找或空槽排空");
+			finishLaneAttempt(processIndex);
 		}
+		if (!myriadHandler.drainPendingOutputs(processIndex)) return false;
 
-		// 万象创世蜜脾/蜜脾块 — 委托给万象处理器（走特殊路径，不走PB CentrifugeRecipe）
-		if (MyriadCreationsEventHandler.isMyriadCreationsHoneycomb(input)
-				|| MyriadCreationsEventHandler.isMyriadCreationsCombBlock(input)) {
-			// Task 5: 批量倍率（加速模组 N 倍产出跳过 N-1 次重复 tick）
-			// virtualTicks 一并传入万象处理器，使进度按虚拟 tick 推进（对齐标准 PB 路径的
-			// 虚拟加速进度显示）。cachedOperationsPerTick 为每周期操作数（不再按倍率放大，
-			// 由万象处理器内部 PbVirtualTickPlan 按虚拟 tick 完成多个周期，与 PB 原版一致）。
-			return myriadHandler.tryProcessMyriadCreations(processIndex, input,
-					cachedEnergyPerTick, cachedOperationsPerTick, virtualTicks, availableEnergy);
-		}
-
-			// SMELTING配方检查已在调用方完成（缓存优化），此处直接查找PB配方
-		// 优先使用调用方预查找的配方（基础离心机 MekCentrifugeTickHandler 已查找过），
-		// 避免重复查找并减少 inputRecipeCache 单条目缓存的竞争压力
-		CentrifugeRecipe pbRecipe = preFoundRecipe != null ? preFoundRecipe : recipeFinder.findPbRecipe(input);
-		if (pbRecipe == null) {
+		ItemStack input = context.inputSlot(processIndex).getStack();
+		reconcileInputWork(processIndex, input);
+		if (input.isEmpty()) {
 			clearPbState(processIndex);
+			return false;
+		}
+		if (restoredLegacyProgress[processIndex] && MekResourceCentrifuge.hasWork(context, processIndex)) {
+			restoredLegacyProgress[processIndex] = false;
+		}
+		if (restoredLegacyProgress[processIndex]
+				&& !ItemStack.isSameItemSameTags(legacyInputs[processIndex], input)) return false;
+		PbRecipeProcessorStateHelper.PaidWork work = paidWork[processIndex];
+		if (work != null && !work.matches(input)) {
+			pbProcessing[processIndex] = false;
 			context.setPbActiveState(false, processIndex);
 			return false;
 		}
-
-			// 配方变更时重置进度
-			if (cachedPbRecipes[processIndex] != pbRecipe) {
-				cachedPbRecipes[processIndex] = pbRecipe;
-				pbOperatingTicks[processIndex] = 0;
-				// v2.0.9 修复产物锁定 bug：配方变更时重置 completer 的 pendingRecipeOutputs
-				// 防止上一个配方的 outputs 残留，导致新蜜脾沿用旧配方产出。
-				// 已扣除输入但尚未写出的产物不能随配方切换被丢弃，否则物品凭空消失。
-				if (!recipeCompleters[processIndex].hasCommittedPendingOutputs()) {
-					recipeCompleters[processIndex].resetPendingRecipe();
-				}
+		int virtualTicks = Math.max(1, tickMultiplier);
+		tickMultiplier = 1;
+		long availableEnergy = Math.min(ForgeEnergyUnits.toFe(context.energyContainer().getEnergy()), Math.max(0L, energyBudget));
+		if (work == null && !restoredLegacyProgress[processIndex]) {
+			var resourceResult = MekResourceCentrifuge.tick(context, processIndex, virtualTicks, energyBudget,
+					(paid, required, working) -> {
+						pbOperatingTicks[processIndex] = paid;
+						pbProcessingTime[processIndex] = required;
+						pbProcessing[processIndex] = working;
+						context.setPbActiveState(working, processIndex);
+					}, completer, recipeFinder);
+			if (resourceResult != com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor.Result.UNMANAGED) {
+				boolean working = resourceResult == com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor.Result.WORKING;
+				pbProcessing[processIndex] = working;
+				context.setPbActiveState(working, processIndex);
+				if (working && pbOperatingTicks[processIndex] == 0) completeLaneRecovery(processIndex);
+				return working;
 			}
-
-			CentrifugeRecipe recipeValue = pbRecipe;
-			// 计算并存储PB配方处理时间（同步到客户端用于进度条显示）
-			int processingTime = energyCache.getPbProcessingTime(recipeValue);
-			pbProcessingTime[processIndex] = processingTime;
-			boolean hasItemOutputs = PbRecipeOutputChecker.hasItemOutput(context, recipeValue);
-			boolean hasFluidOutputs = PbRecipeOutputChecker.hasFluidOutput(context, recipeValue);
-
-			// 计算每tick并行操作数（STACK升级：2^stackUpgrades，受maxOpsPerTick配置限制）
-			int operationsPerTick = cachedOperationsPerTick;
-			// maxOpsPerTick 配置 100-tick 缓存（避免每 tick 反射式查询，reload 期间守卫保留上次值）
-			if (currentGameTime - lastMaxOpsRefreshTick >= MAX_OPS_REFRESH_INTERVAL
-					&& ModConfig.SERVER != null) {
-				cachedMaxOpsPerTick = ModConfig.SERVER.mekCentrifugeMaxOpsPerTick.get();
-				lastMaxOpsRefreshTick = currentGameTime;
-			}
-			int maxOpsPerTick = cachedMaxOpsPerTick;
-			// PB 原版产量升级同时提供并行：4/8/16/32，单次最多并行 64 个输入。
-			// 现有 productivityModifier 仍保留产量倍率，两者语义独立。
-			int productivityParallel = Math.max(1, context.productivityParallelModifier());
-			// MEK/STACK 与 PB 原版并行在同一个处理周期内聚合。JDTE 的倍率代表
-			// 虚拟 tick 数，由 PbVirtualTickPlan 推进进度和完成周期，不能直接乘到
-			// 单次完成的并行数，否则少量输入会失去加速效果。
-			int effectiveOps = CentrifugeFactoryCommonLogic.parallelOperations(
-					operationsPerTick, productivityParallel, maxOpsPerTick);
-
-			int modifier = context.productivityModifier();
-
-		// 先尝试flush上一tick遗留的pending（输出槽可能有空间了）
-		// 修复pendingInputShrink累积死锁：flush失败时清空pending（pending产物未实际插入槽位，清空不丢失物品）
-		if (recipeCompleters[processIndex].hasPendingOutputs()
-				|| recipeCompleters[processIndex].pendingInputShrink() > 0) {
-			if (!recipeCompleters[processIndex].flushPendingPbOutputs(processIndex)) {
-				if (recipeCompleters[processIndex].hasCommittedPendingOutputs()) {
-					// 直输 AE 已经提交输入；保留剩余产物并阻塞本进程，直到后续成功输出。
-					pbProcessing[processIndex] = false;
-					pbOperatingTicks[processIndex] = processingTime;
-					return false;
-				}
-				recipeCompleters[processIndex].resetPendingRecipe();
-			}
-			cachedFluidTankFull = context.areAllFluidTanksFull() && !context.canAllocateNewFluidTank();
 		}
-
-		// flush可能扣除了输入，重新读取当前输入数量
-		int inputCount = context.inputSlot(processIndex).getStack().getCount();
-
-		// 输入不足时降低操作数（每次并行操作消耗1个输入，modifier只影响输出数量）
-		int remainingInput = inputCount - recipeCompleters[processIndex].pendingInputShrink();
-		if (remainingInput <= 0) {
-			// 输入不足以完成1次操作，保留进度但不激活
-			pbProcessing[processIndex] = false;
-			return false;
+		boolean myriad = MyriadCreationsEventHandler.isMyriadCreationsHoneycomb(input)
+				|| MyriadCreationsEventHandler.isMyriadCreationsCombBlock(input);
+		if (myriad) {
+			if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled()) return false;
+			if (work == null) {
+				work = paidWorkCache.get(processIndex, input, null, context.baseTicksRequired(), level.registryAccess());
+				if (restoredLegacyProgress[processIndex]) {
+					pausedWork.restoreReservation(processIndex, work, ItemStack.EMPTY, level.registryAccess());
+				} else if (!pausedWork.reserve(processIndex, work, level.registryAccess())) return false;
+				paidWork[processIndex] = work;
+				restoredLegacyProgress[processIndex] = false;
+			}
+			boolean result = myriadHandler.tryProcessMyriadCreations(processIndex, input,
+					cachedEnergyPerTick, cachedOperationsPerTick, virtualTicks, availableEnergy,
+					resumePaidCycle[processIndex]);
+			if (pbOperatingTicks[processIndex] == 0 && !completer.paymentPending()) releasePaidWork(processIndex);
+			context.productivebeesgenesis$markForSave();
+			if (result && pbOperatingTicks[processIndex] == 0) completeLaneRecovery(processIndex);
+			return result;
 		}
-		int inputLimitedOps = remainingInput;
-		effectiveOps = Math.min(effectiveOps, inputLimitedOps);
+		CentrifugeRecipe pbRecipe;
+		if (work == null) {
+			pbRecipe = preFoundRecipe != null ? preFoundRecipe : recipeFinder.findPbRecipe(input);
+			if (pbRecipe == null) {
+				pbProcessing[processIndex] = false;
+				return false;
+			}
+			int baseTicks = pbRecipe.getProcessingTime();
+			if (baseTicks <= 0) baseTicks = context.baseTicksRequired();
+			work = paidWorkCache.get(processIndex, input, pbRecipe, baseTicks, level.registryAccess());
+			if (restoredLegacyProgress[processIndex]) {
+				pausedWork.restoreReservation(processIndex, work, ItemStack.EMPTY, level.registryAccess());
+				paidWork[processIndex] = work;
+			}
+			restoredLegacyProgress[processIndex] = false;
+		}
+		pbRecipe = work.recipe;
+		cachedPbRecipes[processIndex] = pbRecipe;
+		CentrifugeRecipe recipeValue = pbRecipe;
+		int processingTime = energyCache.getCachedTicksForBase(work.baseTicks);
+		pbProcessingTime[processIndex] = processingTime;
+
+		long currentGameTime = level.getGameTime();
+		if (currentGameTime - lastMaxOpsRefreshTick >= MAX_OPS_REFRESH_INTERVAL && ModConfig.SERVER != null) {
+			cachedMaxOpsPerTick = ModConfig.SERVER.mekCentrifugeMaxOpsPerTick.get();
+			lastMaxOpsRefreshTick = currentGameTime;
+		}
+		int effectiveOps = CentrifugeFactoryCommonLogic.parallelOperations(cachedOperationsPerTick,
+				Math.max(1, context.productivityParallelModifier()), cachedMaxOpsPerTick);
+		int remainingInput = Math.min(input.getCount(), completer.maximumRepresentableInputs(recipeValue));
+		effectiveOps = Math.min(effectiveOps, remainingInput);
 		if (effectiveOps <= 0) {
 			pbProcessing[processIndex] = false;
 			return false;
 		}
-
-			// 输出已经受阻时最多推进到本周期完成边界，不能把后续虚拟 tick
-			// 也计入能耗或多个完成周期。零 tick CREATIVE 在此直接等待输出空间。
-			boolean outputBlocked = PbRecipeOutputChecker.isOutputBlocked(context, processIndex,
-					recipeValue, hasItemOutputs, hasFluidOutputs, cachedFluidTankFull);
-			if (outputBlocked) {
-				if (pbOperatingTicks[processIndex] >= processingTime) {
-					pbOperatingTicks[processIndex] = processingTime;
-					return true;
-				}
-				virtualTicks = Math.min(virtualTicks,
-						Math.max(1, processingTime - pbOperatingTicks[processIndex]));
-			}
-
-			PbVirtualTickPlan tickPlan = PbVirtualTickPlan.create(
-					pbOperatingTicks[processIndex], virtualTicks, processingTime, effectiveOps,
-					remainingInput, cachedEnergyPerTick, availableEnergy);
-			if (tickPlan.executedTicks() <= 0) {
-				pbProcessing[processIndex] = false;
-				return false;
-			}
-
-			pbProcessing[processIndex] = true;
-			pbOperatingTicks[processIndex] = tickPlan.remainingProgress();
-			int actualOps = tickPlan.completedOperations();
-			// Task 4 TPS 优化：批量 accumulate 替代逐操作循环（O(outputs) 而非 O(actualOps)）
-			if (actualOps > 0) {
-				recipeCompleters[processIndex].accumulatePbRecipeOutputsBatch(
-						recipeValue, processIndex, modifier, actualOps);
-				if (recipeCompleters[processIndex].flushPendingPbOutputs(processIndex)) {
-				} else if (recipeCompleters[processIndex].hasCommittedPendingOutputs()) {
-					// 输入已因部分直输 AE 而提交，本批操作已经完成；剩余产物下 tick 重试。
-					pbOperatingTicks[processIndex] = processingTime;
-				} else {
-					// 批量 flush 失败（输出空间不足）— 分批减半回退
-					recipeCompleters[processIndex].resetPendingRecipe();
-					int successfulOps = PbRecipeFlushHelper.retryBatchedFlush(
-							recipeCompleters[processIndex], recipeValue, processIndex, modifier, actualOps);
-					if (successfulOps < actualOps) {
-						// 中途输出空间不足 — 保留进度下个 tick 重试
-						pbOperatingTicks[processIndex] = processingTime;
-					}
-				}
-			}
-			// flush后更新流体槽缓存
-			// Task 4: 使用复合判断,与初始化保持一致
-			cachedFluidTankFull = context.areAllFluidTanksFull() && !context.canAllocateNewFluidTank();
-			if (tickPlan.energyUsed() > 0L) {
-				com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.extractFe(context.energyContainer(), tickPlan.energyUsed(), Action.EXECUTE, AutomationType.INTERNAL);
-			}
-
-			return true;
-		} finally {
-			// 无论正常返回还是异常，都确保本 tick 已完成的 PB 产物写入槽位。
-			// 已扣除输入的 pending 在本 tick 入口/批量路径已尝试过写出，同一 tick 内槽位不会变化，
-			// 不再重复规划（避免种类溢出时每 tick 多做一次无用的规划）。
-			if (!recipeCompleters[processIndex].hasCommittedPendingOutputs()) {
-				recipeCompleters[processIndex].flushPendingPbOutputs(processIndex);
-			}
+		boolean outputBlocked = !context.productivebeesgenesis$isDirectAeOutputEnabled()
+				&& PbRecipeOutputChecker.isOutputBlocked(context, processIndex, recipeValue,
+						PbRecipeOutputChecker.hasItemOutput(context, recipeValue),
+						PbRecipeOutputChecker.hasFluidOutput(context, recipeValue), cachedFluidTankFull);
+		if (outputBlocked || resumePaidCycle[processIndex]) {
+			virtualTicks = Math.min(virtualTicks, Math.max(1, processingTime - pbOperatingTicks[processIndex]));
 		}
+		PbVirtualTickPlan plan = PbVirtualTickPlan.create(pbOperatingTicks[processIndex], virtualTicks,
+				processingTime, effectiveOps, remainingInput, cachedEnergyPerTick, availableEnergy);
+		if (plan.executedTicks() <= 0 && plan.completedOperations() <= 0) {
+			pbProcessing[processIndex] = false;
+			return false;
+		}
+		int completed = plan.completedOperations();
+		PbRecipeCompleter batch = completed == 0 ? null
+				: completer.prepareCompleted(recipeValue, completed, level.random.nextLong());
+		if (!pausedWork.reserve(processIndex, work, level.registryAccess())) {
+			pbProcessing[processIndex] = false;
+			return false;
+		}
+		paidWork[processIndex] = work;
+		if (!completer.payForPrepared(batch, input, completed, plan,
+				() -> pbOperatingTicks[processIndex] = plan.remainingProgress())) {
+			pbProcessing[processIndex] = false;
+			return false;
+		}
+		pbProcessing[processIndex] = true;
+		if (pbOperatingTicks[processIndex] == 0) releasePaidWork(processIndex);
+		context.productivebeesgenesis$markForSave();
+		if (completed > 0) completer.flushCompletedBatch(processIndex);
+		if (!context.productivebeesgenesis$isDirectAeOutputEnabled()) {
+			cachedFluidTankFull = context.areAllFluidTanksFull() && !context.canAllocateNewFluidTank();
+		}
+		if (batch != null) completeLaneRecovery(processIndex);
+		return true;
 	}
 
 	/**
@@ -539,12 +764,23 @@ public class PbRecipeProcessor {
 	 * @return true 表示 pending 已全部写出
 	 */
 	public boolean drainCommittedPendingOutputs(int processIndex) {
-		if (invalidCommittedPending != null) return false;
+		factoryOutputBatch.beforeOwnerMutation();
+		if (invalidCommittedPending != null || invalidPaidWork != null) return false;
 		if (processIndex < 0 || processIndex >= recipeCompleters.length) return false;
 		PbRecipeCompleter completer = recipeCompleters[processIndex];
-		if (MekResourceCentrifuge.suspended(context, processIndex)) return false;
-		if (!completer.hasCommittedPendingOutputs()) return false;
-		return completer.flushPendingPbOutputs(processIndex);
+		if (MekResourceCentrifuge.blocked(context, processIndex)) return false;
+		if (!myriadHandler.drainPendingOutputs(processIndex)) return false;
+		recoverKnownPayment(processIndex);
+		if (!completer.hasPaidPendingOutputs()) return false;
+		if (factoryPendingAttempted[processIndex]) return false;
+		boolean drained = PbRecipeFlushHelper.flushCompleted(completer, processIndex);
+		if (drained) {
+			markLaneRecovery(processIndex, "付款恢复或已付产物排空");
+			markLaneRecovery(processIndex, "配方查找或空槽排空");
+			markLaneRecovery(processIndex, "本地输出排空");
+			finishLaneAttempt(processIndex);
+		}
+		return drained;
 	}
 
 	/** 空进程只在进入空闲时清理一次，已提交产物仍每刻重试排空。 */
@@ -577,11 +813,19 @@ public class PbRecipeProcessor {
 
 	/** 失效 ticksForBaseCache（委托给 {@link PbRecipeEnergyCache#clear}） */
 	public void clearTicksForBaseCache() {
+		cancelDeferredOutput();
 		energyCache.clear();
 	}
 
 	/** Clears all per-process PB state (implementation moved to {@link PbRecipeProcessorStateHelper#clearPbState}). */
 	private void clearPbState(int processIndex) {
+		factoryOutputBatch.beforeOwnerMutation();
+		reconcileInputWork(processIndex, context.inputSlot(processIndex).getStack());
+		if (paidWork[processIndex] != null || restoredLegacyProgress[processIndex]) {
+			pbProcessing[processIndex] = false;
+			context.setPbActiveState(false, processIndex);
+			return;
+		}
 		PbRecipeProcessorStateHelper.clearPbState(processIndex, pbProcessing, pbOperatingTicks, pbProcessingTime,
 				cachedPbRecipes, recipeCompleters[processIndex],
 				context);
@@ -592,9 +836,103 @@ public class PbRecipeProcessor {
 	 * {@link PbRecipeProcessorStateHelper#resetPbState}).
 	 */
 	public void resetPbState(int processIndex) {
+		factoryOutputBatch.beforeOwnerMutation();
+		ItemStack input = context.inputSlot(processIndex).getStack();
+		if (input.isEmpty()) paidWorkCache.forget(processIndex);
+		reconcileInputWork(processIndex, input);
+		if (paidWork[processIndex] != null || restoredLegacyProgress[processIndex]) {
+			pbProcessing[processIndex] = false;
+			return;
+		}
 		PbRecipeProcessorStateHelper.resetPbState(processIndex, pbProcessing, pbOperatingTicks, pbProcessingTime,
 				cachedPbRecipes,
 				recipeCompleters[processIndex]);
+	}
+
+	public LaneState getLaneState(int lane) {
+		return LANE_STATES[laneStates[lane]];
+	}
+
+	/** 只刷新持久所有者状态；未实际重试的准备故障继续显示。 */
+	public void refreshLaneState(int lane) {
+		refreshOwnedLaneState(lane);
+	}
+
+	/** 只在原工作已实际结算或排空后结束故障期；真实未决资产仍由所有者状态显示。 */
+	public void completeLaneRecovery(int lane) {
+		markLaneRecovery(lane, "processing");
+		if (!factoryPassActive) finishLaneAttempt(lane);
+	}
+
+	/** 单个准备／通知阶段成功只确认其原首因，收尾前的新失败会撤销本次确认。 */
+	public void markLaneRecovery(int lane, String phase) {
+		LaneFailure first = laneFailures[lane];
+		if (first != null && first.phase.equals(phase)) first.recoveryConfirmed = true;
+	}
+
+	/** 所有者状态在处理结束后再发布；只有本次实际重试恢复才记录恢复。 */
+	public void finishLaneAttempt(int lane) {
+		refreshOwnedLaneState(lane);
+		logLaneRecovery(lane);
+	}
+
+	private void logLaneRecovery(int lane) {
+		LaneFailure first = laneFailures[lane];
+		if (first == null || !first.recoveryConfirmed || getLaneState(lane) != LaneState.READY) return;
+		laneFailures[lane] = null;
+		LogThrottle.infoWithCooldown("centrifuge_lane_recovery", 60_000L,
+				"{} 车道 {} 已恢复，位置 {}，原失败阶段 {}，付款请求 {}，首因 {}，期间重复 {} 次",
+				logPrefix, lane, first.position, first.phase, first.paymentRequest, first.cause.toString(), first.repeats);
+	}
+
+	private void refreshOwnedLaneState(int lane) {
+		LaneFailure first = laneFailures[lane];
+		laneStates[lane] = first != null && !first.recoveryConfirmed
+				? LaneState.PROCESSING_FAILED.ordinal() : LaneState.READY.ordinal();
+		PbRecipeCompleter owner = recipeCompleters[lane];
+		LaneState smeltingState = smeltingWork.laneState(lane);
+		if (smeltingState != null) {
+			laneStates[lane] = smeltingState.ordinal();
+		} else if (owner.outputUncertainPending()) {
+			laneStates[lane] = LaneState.OUTPUT_UNCERTAIN.ordinal();
+		} else if (owner.paymentPending()) {
+			laneStates[lane] = (owner.knownPaymentPending() ? LaneState.PAYMENT_PENDING : LaneState.PAYMENT_UNCERTAIN).ordinal();
+		} else if (owner.invalidPending() || invalidCommittedPending != null || invalidPaidWork != null
+				|| context.hasUnresolvedInput()) {
+			laneStates[lane] = LaneState.INPUT_UNCERTAIN.ordinal();
+		} else if (MekResourceCentrifuge.suspended(context, lane)) {
+			laneStates[lane] = LaneState.RESOURCE_UNCERTAIN.ordinal();
+		} else if (PbRecipeFlusher.outputBlocked(context, lane)) {
+			laneStates[lane] = LaneState.OUTPUT_UNCERTAIN.ordinal();
+		}
+	}
+
+	public void reportLaneFailure(int lane, String phase, Throwable failure) {
+		boolean firstReport = laneFailures[lane] == null;
+		if (firstReport) {
+			BlockPos position = context instanceof BlockEntity entity ? entity.getBlockPos().immutable() : null;
+			laneFailures[lane] = new LaneFailure(phase, failure, position, recipeCompleters[lane].paymentRequest());
+		}
+		LaneFailure first = laneFailures[lane];
+		first.recoveryConfirmed = false;
+		laneStates[lane] = LaneState.PROCESSING_FAILED.ordinal();
+		refreshOwnedLaneState(lane);
+		pbProcessing[lane] = false;
+		context.productivebeesgenesis$onProcessDeactivated(lane);
+		if (firstReport) {
+			LogThrottle.errorWithCooldown("centrifuge_lane_failure", 60_000L,
+					"{} 车道 {} 的 {} 失败，位置 {}，付款请求 {}，原输入与已付状态保留",
+					logPrefix, lane, first.phase, first.position, first.paymentRequest, first.cause);
+		} else {
+			first.repeats++;
+			long now = System.nanoTime();
+			if (now - first.lastSummaryNanos >= 60_000_000_000L) {
+				first.lastSummaryNanos = now;
+				LogThrottle.warnWithCooldown("centrifuge_lane_failure", 60_000L,
+						"离心机车道故障仍在保管，位置 {}，车道 {}，阶段 {}，付款请求 {}，首因 {}，期间重复 {} 次",
+						first.position, lane, first.phase, first.paymentRequest, first.cause.toString(), first.repeats);
+			}
+		}
 	}
 
 	// ===== 客户端同步和持久化 =====
@@ -630,12 +968,109 @@ public class PbRecipeProcessor {
 	public void addContainerTrackers(MekanismContainer container) {
 		PbRecipeProcessorStateHelper.addContainerTrackers(container, context.processes(), syncedOperatingTicks, pbProcessing,
 			pbProcessingTime);
+		container.trackArray(laneStates);
+	}
+
+	private void recoverKnownPayment(int lane) {
+		PbRecipeCompleter owner = recipeCompleters[lane];
+		if (!owner.paymentPending()) return;
+		Level level = context.level();
+		if (level == null || level.isClientSide) return;
+		owner.recoverKnownPayment(lane, progress -> {
+			pbOperatingTicks[lane] = progress;
+			if (progress == 0) releasePaidWork(lane);
+		});
+	}
+
+	SmeltingWorkState smeltingWork() {
+		return smeltingWork;
+	}
+
+	public boolean canProcessSmeltingLane(int lane) {
+		return !smeltingWork.blocked(lane);
+	}
+
+	public boolean prepareSmeltingLane(int lane) {
+		if (!smeltingWork.blocked(lane)) return true;
+		smeltingWork.retryInvalidOnFirstTick(context.level().registryAccess());
+		return smeltingWork.retryEnergy() && smeltingWork.retryCompletion(lane);
+	}
+
+	public boolean hasInvalidSmeltingData() {
+		return smeltingWork.hasInvalidData();
+	}
+
+	public void retrySmeltingData(HolderLookup.Provider provider) {
+		smeltingWork.retryInvalidData(provider);
+	}
+
+	/** 健康时复用原排序数组；只有实际未决输入才排除其来源和目标。 */
+	public <T> T[] sortableSmeltingInputs(T[] inputs, java.util.function.ToIntFunction<T> lane) {
+		if (!smeltingWork.hasInputLocks()) return inputs;
+		return Arrays.stream(inputs).filter(input -> !smeltingWork.inputLocked(lane.applyAsInt(input)))
+				.toArray(length -> Arrays.copyOf(inputs, length));
+	}
+
+	public boolean smeltingInputLocked(int lane) {
+		return smeltingWork.hasInputLocks() && smeltingWork.inputLocked(lane);
+	}
+
+	public boolean smeltingOutputLocked(int lane) {
+		return smeltingWork.hasOutputLocks() && smeltingWork.outputLocked(lane);
+	}
+
+	public boolean hasSmeltingOutputLocks() {
+		return smeltingWork.hasOutputLocks();
+	}
+
+	public boolean hasSmeltingPaymentPending() {
+		return smeltingWork.sharedEnergyBlocked();
+	}
+
+	public record SmeltingStatus(int lane, java.util.UUID request, String phase, long energy, String failure) {}
+
+	public java.util.List<SmeltingStatus> smeltingStatus() {
+		return smeltingWork.status();
+	}
+
+	public void confirmSmeltingSettled(java.util.UUID request) {
+		smeltingWork.confirmSettled(request);
+	}
+
+	public record PaymentStatus(int lane, java.util.UUID request, long energy) {}
+
+	public java.util.List<PaymentStatus> paymentStatus() {
+		var result = new java.util.ArrayList<PaymentStatus>();
+		for (int lane = 0; lane < recipeCompleters.length; lane++) {
+			var completer = recipeCompleters[lane];
+			if (completer.paymentRequest() != null) {
+				result.add(new PaymentStatus(lane, completer.paymentRequest(), completer.paymentEnergy()));
+			}
+		}
+		return java.util.List.copyOf(result);
+	}
+
+	public void confirmPaymentSettled(java.util.UUID request) {
+		factoryOutputBatch.beforeOwnerMutation();
+		for (int lane = 0; lane < recipeCompleters.length; lane++) {
+			var completer = recipeCompleters[lane];
+			if (request.equals(completer.paymentRequest())) {
+				pbOperatingTicks[lane] = completer.confirmPayment(request);
+				if (pbOperatingTicks[lane] == 0) releasePaidWork(lane);
+				context.productivebeesgenesis$markForSave();
+				return;
+			}
+		}
+		throw new IllegalStateException("Stale centrifuge payment request");
 	}
 
 	/** Persists PB progress to NBT (implementation moved to {@link PbRecipeProcessorStateHelper#saveAdditional}). */
 	public void saveAdditional(CompoundTag nbt, HolderLookup.Provider provider) {
+		cancelDeferredOutput();
+		smeltingWork.save(nbt, provider);
 		PbRecipeProcessorStateHelper.saveAdditional(nbt, pbOperatingTicks, pbProcessing, pbProcessingTime);
 		myriadHandler.saveAdditional(nbt);
+		savePaidWork(nbt, provider);
 		if (invalidCommittedPending != null) {
 			nbt.put(NBT_COMMITTED_PENDING, invalidCommittedPending.copy());
 			return;
@@ -653,9 +1088,13 @@ public class PbRecipeProcessor {
 
 	/** Restores PB progress from NBT (implementation moved to {@link PbRecipeProcessorStateHelper#loadAdditional}). */
 	public void loadAdditional(CompoundTag nbt, HolderLookup.Provider provider) {
+		factoryOutputBatch.beforeOwnerMutation();
+		smeltingWork.load(nbt, provider);
+		paidWorkCache.clear();
 		java.util.Arrays.fill(emptyFactoryProcesses, false);
 		PbRecipeProcessorStateHelper.loadAdditional(nbt, pbOperatingTicks, pbProcessing, pbProcessingTime);
 		myriadHandler.loadAdditional(nbt);
+		loadPaidWork(nbt, provider);
 		for (PbRecipeCompleter completer : recipeCompleters) completer.loadCommittedPending(new CompoundTag(), provider);
 		invalidCommittedPending = null;
 		Tag raw = nbt.get(NBT_COMMITTED_PENDING);
@@ -675,10 +1114,108 @@ public class PbRecipeProcessor {
 			}
 			for (Tag value : pendingList) {
 				var pending = (CompoundTag) value;
-				recipeCompleters[pending.getInt("process")].loadCommittedPending(pending, provider);
+				int process = pending.getInt("process");
+				recipeCompleters[process].loadCommittedPending(pending, provider);
+				if (!nbt.contains(NBT_PAID_WORK) && pbProcessingTime[process] > 0
+						&& pbOperatingTicks[process] >= pbProcessingTime[process]) {
+					pbOperatingTicks[process] = 0;
+					restoredLegacyProgress[process] = false;
+				}
 			}
 		} catch (RuntimeException invalid) {
 			invalidCommittedPending = raw.copy();
 		}
 	}
+
+	private void savePaidWork(CompoundTag nbt, HolderLookup.Provider provider) {
+		if (invalidPaidWork != null) {
+			nbt.put(NBT_PAID_WORK, invalidPaidWork.copy());
+			return;
+		}
+		CompoundTag root = new CompoundTag();
+		root.putInt("version", 2);
+		ListTag entries = new ListTag();
+		for (int process = 0; process < paidWork.length; process++) {
+			CompoundTag entry;
+			if (paidWork[process] != null) {
+				entry = paidWork[process].save(provider);
+			} else if (restoredLegacyProgress[process]) {
+				entry = new CompoundTag();
+				entry.putBoolean("legacy", true);
+				if (!legacyInputs[process].isEmpty()) entry.put("input", legacyInputs[process].save(new CompoundTag()));
+			} else continue;
+			entry.putInt("process", process);
+			if (resumePaidCycle[process]) entry.putBoolean("resume_cycle", true);
+			entries.add(entry);
+		}
+		root.put("entries", entries);
+		root.put("paused", pausedWork.save());
+		nbt.put(NBT_PAID_WORK, root);
+	}
+
+	private void loadPaidWork(CompoundTag nbt, HolderLookup.Provider provider) {
+		Arrays.fill(paidWork, null);
+		Arrays.fill(restoredLegacyProgress, false);
+		Arrays.fill(legacyInputs, ItemStack.EMPTY);
+		Arrays.fill(resumePaidCycle, false);
+		pausedWork.clear();
+		invalidPaidWork = null;
+		Tag raw = nbt.get(NBT_PAID_WORK);
+		if (raw == null) {
+			for (int process = 0; process < paidWork.length; process++) {
+				if (pbOperatingTicks[process] <= 0) continue;
+				restoredLegacyProgress[process] = true;
+				ItemStack input = context.inputSlot(process).getStack();
+				if (!input.isEmpty()) {
+					legacyInputs[process] = input.copyWithCount(1);
+					pausedWork.restoreReservation(process, null, legacyInputs[process], provider);
+				}
+			}
+			return;
+		}
+		try {
+			if (!(raw instanceof CompoundTag root)
+					|| !java.util.Set.of("version", "entries", "paused").containsAll(root.getAllKeys())
+					|| !root.contains("version", Tag.TAG_INT)
+					|| root.getInt("version") != 1 && root.getInt("version") != 2
+					|| root.getInt("version") == 1 && root.contains("paused")
+					|| root.getInt("version") == 2 && !root.contains("paused", Tag.TAG_LIST)
+					|| !(root.get("entries") instanceof ListTag entries)
+					|| !entries.isEmpty() && entries.getElementType() != Tag.TAG_COMPOUND)
+				throw new IllegalArgumentException("Invalid paid work collection");
+			pausedWork.load(root.get("paused"), provider);
+			var seen = new java.util.BitSet(paidWork.length);
+			for (Tag value : entries) {
+				CompoundTag entry = ((CompoundTag) value).copy();
+				if (!entry.contains("process", Tag.TAG_INT)) throw new IllegalArgumentException("Missing work process");
+				int process = entry.getInt("process");
+				if (process < 0 || process >= paidWork.length || seen.get(process))
+					throw new IllegalArgumentException("Invalid or duplicate work process");
+				seen.set(process);
+				if (entry.contains("resume_cycle")) {
+					if (root.getInt("version") != 2 || !entry.contains("resume_cycle", Tag.TAG_BYTE)
+							|| !entry.getBoolean("resume_cycle")) {
+						throw new IllegalArgumentException("Invalid resumed paid cycle");
+					}
+					resumePaidCycle[process] = true;
+					entry.remove("resume_cycle");
+				}
+				if (entry.contains("legacy")) {
+					if (!java.util.Set.of("legacy", "process", "input").containsAll(entry.getAllKeys())
+							|| !entry.contains("legacy", Tag.TAG_BYTE) || !entry.getBoolean("legacy"))
+						throw new IllegalArgumentException("Invalid legacy work");
+					restoredLegacyProgress[process] = true;
+					if (entry.contains("input")) {
+						if (!entry.contains("input", Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Invalid legacy input");
+						legacyInputs[process] = ForgeNbt.readItem(entry.getCompound("input")).orElseThrow();
+						if (legacyInputs[process].getCount() != 1) throw new IllegalArgumentException("Invalid legacy input count");
+					}
+				} else paidWork[process] = PbRecipeProcessorStateHelper.PaidWork.load(entry, provider);
+				pausedWork.restoreReservation(process, paidWork[process], legacyInputs[process], provider);
+			}
+		} catch (RuntimeException invalid) {
+			invalidPaidWork = raw.copy();
+		}
+	}
+
 }

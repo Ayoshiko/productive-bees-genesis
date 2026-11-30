@@ -1,12 +1,11 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindowCreatorTab;
 import com.ayoshiko.productivebeesgenesis.inventory.CustomWindowData;
 import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
 import mekanism.client.gui.IGuiWrapper;
-import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindowCreatorTab;
 import mekanism.client.gui.element.tab.window.GuiWindowCreatorTab;
-import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindow;
 import mekanism.client.gui.element.window.GuiWindow;
 import mekanism.client.render.MekanismRenderer;
 import mekanism.common.inventory.container.SelectedWindowData.WindowType;
@@ -101,10 +100,10 @@ public class GuiMultiFluidTanksTab<TILE extends IMultiFluidTankHost>
 	 */
 	@Override
 	protected GuiWindow createWindow(SelectedWindowData windowData) {
-		int tankCount = dataSource.getFluidTankCount();
-		int windowWidth = GuiMultiFluidTanksLayoutHelper.calculateWindowWidth(tankCount);
-		// 水平居中:窗口左上角 X = max(0, (guiWidth - windowWidth) / 2)
-		int x = Math.max(0, (getGuiWidth() - windowWidth) / 2);
+		int tankCount = Math.max(0, dataSource.getFluidTankCount() - 1);
+		int availableWidth = GuiMultiFluidTanksLayoutHelper.calculateAvailableWidth(minecraft.getWindow().getGuiScaledWidth());
+		int windowWidth = GuiMultiFluidTanksLayoutHelper.calculateWindowWidth(tankCount, availableWidth);
+		int x = (getGuiWidth() - windowWidth) / 2;
 		return new GuiMultiFluidTanksWindow(gui(), x, 15, dataSource, windowData);
 	}
 

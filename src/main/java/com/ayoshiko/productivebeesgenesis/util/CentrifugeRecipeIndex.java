@@ -2,22 +2,22 @@ package com.ayoshiko.productivebeesgenesis.util;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
-import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
+import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
+import com.mojang.datafixers.util.Pair;
+import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
 import cy.jdkdigital.productivebees.init.ModItems;
 import cy.jdkdigital.productivebees.init.ModRecipeTypes;
-import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.item.crafting.Recipe;
-import net.minecraft.nbt.IntArrayTag;
-import com.mojang.datafixers.util.Pair;
+import net.minecraft.world.item.crafting.RecipeManager;
 
 import javax.annotation.Nullable;
 
@@ -49,15 +49,16 @@ public final class CentrifugeRecipeIndex {
 	private record RecipeIndexSnapshot(
 			Map<ResourceLocation, CentrifugeRecipe> index,
 			Map<ResourceLocation, CentrifugeRecipe> combBlockIndex,
-			Map<ResourceLocation, CentrifugeRecipe> specialCombBlockIndex) {
+			Map<ResourceLocation, CentrifugeRecipe> specialCombBlockIndex,
+			RecipeManager manager) {
 		static final RecipeIndexSnapshot EMPTY =
-				new RecipeIndexSnapshot(Map.of(), Map.of(), Map.of());
+				new RecipeIndexSnapshot(Map.of(), Map.of(), Map.of(), null);
 	}
 
 	/**
 	 * Wax 物品标签 — 复刻 PB 热力离心机 stripWax 行为
 	 * <br/>
-	 * PB 原版 com.ayoshiko.productivebeesgenesis.util.ForgeBeeTags.WAXES = c:waxes，蜜脾块离心时过滤此标签的产出。
+	 * PB 原版 com.ayoshiko.productivebeesgenesis.util.ForgeBeeTags.WAXES = forge:wax，蜜脾块离心时过滤此标签的产出。
 	 * 蜜脾离心保留 Wax（符合 PB 原版），仅蜜脾块配方派生时过滤。
 	 */
 	private static final TagKey<Item> WAXES_TAG = TagKey.create(
@@ -93,6 +94,10 @@ public final class CentrifugeRecipeIndex {
 		snapshot = RecipeIndexSnapshot.EMPTY;
 	}
 
+	public static boolean isCurrent(RecipeManager manager) {
+		return manager == snapshot.manager;
+	}
+
 	/**
 	 * 重建索引 — 遍历所有 CentrifugeRecipe，提取 bee_type 建立蜜脾索引，
 	 * 同时为每个 bee_type 静态生成蜜脾块配方。
@@ -109,7 +114,7 @@ public final class CentrifugeRecipeIndex {
 	 *
 	 * @param recipeManager 配方管理器（服务端或客户端均可）
 	 */
-	public static void rebuild(net.minecraft.world.item.crafting.RecipeManager recipeManager) {
+	public static boolean rebuild(RecipeManager recipeManager) {
 		try {
 			Map<ResourceLocation, CentrifugeRecipe> newIndex = new HashMap<>();
 			Map<ResourceLocation, CentrifugeRecipe> newCombBlockIndex = new HashMap<>();
@@ -201,9 +206,11 @@ public final class CentrifugeRecipeIndex {
 		}
 			// 原子替换：使用不可变快照，保证读线程看到一致状态
 			snapshot = new RecipeIndexSnapshot(
-					Map.copyOf(newIndex), Map.copyOf(newCombBlockIndex), Map.copyOf(newSpecialCombBlockIndex));
+					Map.copyOf(newIndex), Map.copyOf(newCombBlockIndex), Map.copyOf(newSpecialCombBlockIndex), recipeManager);
+			return true;
 		} catch (Exception e) {
-			ProductiveBeesGenesis.LOGGER.warn("重建离心配方索引失败", e);
+			ProductiveBeesGenesis.LOGGER.warn("重建离心配方索引失败，保留已发布快照", e);
+			return false;
 		}
 	}
 
@@ -211,7 +218,7 @@ public final class CentrifugeRecipeIndex {
 	 * 过滤蜜脾块配方中的 Wax 产出 — 模块 6 修复
 	 * <br/>
 	 * PB 原版 {@code HeatedCentrifugeBlockEntity.completeRecipeProcessing} 第 4 参数 stripWax=true，
-	 * 蜜脾块离心时过滤 c:waxes 标签的产出（无论直接配方还是 fallback 配方）。
+	 * 蜜脾块离心时过滤 forge:wax 标签的产出（无论直接配方还是 fallback 配方）。
 	 * 本方法复刻该行为，对 PB 原生蜜脾块配方过滤 Wax 后重新构建配方。
 	 * <p>
 	 * 与 {@link #deriveCombBlockRecipe} 的区别：本方法不乘 multiplier（原生配方已是蜜脾块配方），
@@ -276,7 +283,7 @@ public final class CentrifugeRecipeIndex {
 	 * 蜜脾块 = 4个蜜脾，输出 min/max 和流体按 multiplier 缩放。
 	 * 参考原 createCombBlockRecipe 的逻辑，改为静态预生成。
 	 * <p>
-	 * 模块 3 修复：复刻 PB 热力离心机 stripWax 行为，派生蜜脾块配方时过滤 c:waxes 标签的产出。
+	 * 模块 3 修复：复刻 PB 热力离心机 stripWax 行为，派生蜜脾块配方时过滤 forge:wax 标签的产出。
 	 * PB 原版 HeatedCentrifugeBlockEntity 处理蜜脾块时 stripWax=true，蜜脾块离心不产出 Wax。
 	 * 蜜脾配方保留 Wax 不变（蜜脾离心产出 Wax 是正常的）。
 	 * <p>
@@ -300,13 +307,13 @@ public final class CentrifugeRecipeIndex {
             int[] values = tag.getAsIntArray();
             if (values.length < 3) throw new IllegalArgumentException("Invalid PB recipe output");
             outputs.put(ingredient, new IntArrayTag(new int[] {
-                SaturatingMath.saturatingToInt(SaturatingMath.saturatingMultiply(values[0], multiplier)),
-                SaturatingMath.saturatingToInt(SaturatingMath.saturatingMultiply(values[1], multiplier)),
+				Math.multiplyExact(values[0], multiplier),
+				Math.multiplyExact(values[1], multiplier),
                 values[2]}));
         });
         var fluid = honeycombRecipe.fluidOutput;
         var scaledFluid = fluid == null ? Pair.of("minecraft:empty", 0) : Pair.of(fluid.getFirst(),
-                SaturatingMath.saturatingToInt(SaturatingMath.saturatingMultiply(fluid.getSecond(), multiplier)));
+				Math.multiplyExact(fluid.getSecond(), multiplier));
         ResourceLocation id = new ResourceLocation(honeycombRecipe.getId().getNamespace(), honeycombRecipe.getId().getPath() + "_block");
         return new CentrifugeRecipe(id, blockIngredient, outputs, scaledFluid, honeycombRecipe.getProcessingTime());
 	}
@@ -314,7 +321,7 @@ public final class CentrifugeRecipeIndex {
 	/**
 	 * 判断 ChancedOutput 是否为 Wax 产出
 	 * <br/>
-	 * 通过 ingredient 的所有可能物品检查 c:waxes 标签。
+	 * 通过 ingredient 的所有可能物品检查 forge:wax 标签。
 	 * 性能：getItems() 在配方加载时已缓存，且仅在 rebuild 时调用一次（静态过滤），
 	 * 运行时零开销。
 	 *

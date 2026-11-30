@@ -2,15 +2,15 @@ package com.ayoshiko.productivebeesgenesis.command;
 
 import com.ayoshiko.productivebeesgenesis.mek.DevModeManager;
 import com.ayoshiko.productivebeesgenesis.network.DevModeStateSyncPacket;
+import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
-import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.event.RegisterCommandsEvent;
-import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 
 import java.util.Map;
 import java.util.Set;
@@ -85,6 +85,7 @@ public final class DevModeCommand {
 										.executes(DevModeCommand::onMasterDisable))
 								.then(Commands.literal(STATUS_LITERAL)
 										.executes(DevModeCommand::onStatus))
+								.then(MachineDiagnostics.command())
 								.then(Commands.argument(FEATURE_ARG, StringArgumentType.string())
 										.suggests(FEATURE_SUGGESTIONS)
 										.then(Commands.literal(ON_LITERAL)

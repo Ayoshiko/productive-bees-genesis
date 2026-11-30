@@ -4,11 +4,9 @@ import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.CentrifugeBlockEntityAccessor;
 import cy.jdkdigital.productivebees.common.block.entity.CentrifugeBlockEntity;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
-import cy.jdkdigital.productivebees.init.ModTags;
 import cy.jdkdigital.productivelib.common.block.entity.InventoryHandlerHelper;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Recipe;
 import net.minecraftforge.items.IItemHandlerModifiable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -103,6 +101,10 @@ public final class CentrifugeMixinHelper {
 			CentrifugeBlockEntity entity,
 			boolean heated) {
 		ItemStack input = invHandler.getStackInSlot(InventoryHandlerHelper.INPUT_SLOT);
+		if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled()
+				&& MyriadCreationsEventHandler.isMyriadCreationsItem(input)) {
+			return false;
+		}
 		if (!MyriadCreationsEventHandler.isMyriadCreationsItem(input)) return true;
 		if (recipe == null) return false;
 		int modifier = 1; // PB 12 consumes one input per completeRecipeProcessing call.

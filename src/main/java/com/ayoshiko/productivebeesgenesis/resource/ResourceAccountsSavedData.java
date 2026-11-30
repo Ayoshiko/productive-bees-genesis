@@ -1,14 +1,12 @@
 package com.ayoshiko.productivebeesgenesis.resource;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.port.ForgeIO;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtAccounter;
-import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.saveddata.SavedData;
-import com.ayoshiko.productivebeesgenesis.port.ForgeIO;
 
 import java.io.File;
 import java.io.IOException;
@@ -26,7 +24,7 @@ import java.util.function.Consumer;
 public final class ResourceAccountsSavedData extends SavedData {
 	/** 主世界 data 目录中的专用文件名。 */
 	public static final String STORAGE_NAME = "productivebeesgenesis_resource_accounts";
-	private static final long MAX_FILE_NBT_BYTES = 64L * 1024 * 1024;
+	private static final long MAX_FILE_NBT_BYTES = ResourceAccounts.MAX_FILE_NBT_BYTES;
 
 	@FunctionalInterface
 	interface Writer {

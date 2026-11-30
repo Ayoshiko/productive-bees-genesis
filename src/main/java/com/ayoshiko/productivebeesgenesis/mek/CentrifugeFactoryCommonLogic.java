@@ -3,7 +3,6 @@ package com.ayoshiko.productivebeesgenesis.mek;
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.apiary.CentrifugeUpgradeData;
 import com.ayoshiko.productivebeesgenesis.apiary.CentrifugeUpgradeDataHelper;
-import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2FluidPusher;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2InputFilter;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2InputPuller;
@@ -14,6 +13,9 @@ import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2InputHost;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.MekAe2LifecycleHandler;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceInputAdmission;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
 import com.ayoshiko.productivebeesgenesis.util.InputOutputCompatibilityCache;
 import com.ayoshiko.productivebeesgenesis.util.InputValidationCache;
@@ -23,7 +25,6 @@ import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.cache.CachedRecipe;
-import mekanism.api.recipes.cache.OneInputCachedRecipe;
 import mekanism.api.recipes.inputs.IInputHandler;
 import mekanism.api.recipes.outputs.IOutputHandler;
 import mekanism.common.capabilities.energy.MachineEnergyContainer;
@@ -41,7 +42,8 @@ import mekanism.common.upgrade.IUpgradeData;
 import mekanism.common.util.MekanismUtils;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -85,12 +87,43 @@ public final class CentrifugeFactoryCommonLogic {
 			@NotNull IMekanismRecipeTypeProvider<ItemStackToItemStackRecipe,
 					SingleItem<ItemStackToItemStackRecipe>> recipeType, boolean allowSmelting) {
 		if (level == null) return false;
-        if(pbProcessor.acceptsResourceInput(stack))return pbProcessor.allowsNewResourceInput(stack);
+		if(pbProcessor.acceptsResourceInput(stack)){
+			return pbProcessor.allowsNewResourceInput(stack) || pbProcessor.hasRetainedInput(stack);
+		}
+		return isOrdinaryInputValid(level, stack, cache, pbProcessor, recipeType, allowSmelting);
+	}
+
+	/** 一次槽准入只分类一次；规划探测与实际插入各自调用，不能沿用上次权限或输出判断。 */
+	public static boolean isItemValidForInsertion(@NotNull BlockEntity host, @NotNull ItemStack stack,
+			@NotNull IInventorySlot outputSlot, @Nullable IInventorySlot secondaryOutputSlot,
+			@Nullable IInventorySlot tertiaryOutputSlot, @NotNull InputValidationCache validationCache,
+			@NotNull InputOutputCompatibilityCache outputCache, @NotNull PbRecipeProcessor pbProcessor,
+			@NotNull IMekanismRecipeTypeProvider<ItemStackToItemStackRecipe,
+					SingleItem<ItemStackToItemStackRecipe>> recipeType, boolean allowSmelting,
+			@NotNull BooleanSupplier superChecker) {
+		Level level = host.getLevel();
+		if (level == null) return false;
+		if (level instanceof ServerLevel serverLevel) {
+			var resolved = ResourceRuntime.resolveCentrifugeInput(serverLevel.getServer(), stack);
+			if (resolved.admission() != ResourceRuntime.CentrifugeAdmission.UNMANAGED
+					|| ResourceCentrifugeProcessor.hasPendingInput(host, stack)) {
+				return ResourceInputAdmission.allows(host, resolved) || pbProcessor.hasRetainedInput(stack);
+			}
+		}
+		return isOrdinaryInputValid(level, stack, validationCache, pbProcessor, recipeType, allowSmelting)
+				&& ordinaryInputProducesOutput(level, stack, outputSlot, secondaryOutputSlot, tertiaryOutputSlot,
+						outputCache, pbProcessor, superChecker);
+	}
+
+	private static boolean isOrdinaryInputValid(@NotNull Level level, @NotNull ItemStack stack,
+			@NotNull InputValidationCache cache, @NotNull PbRecipeProcessor pbProcessor,
+			@NotNull IMekanismRecipeTypeProvider<ItemStackToItemStackRecipe,
+					SingleItem<ItemStackToItemStackRecipe>> recipeType, boolean allowSmelting) {
 		// Clear cached validation when the smelting-compat switch changes (O(1) flag compare per probe)
 		cache.setSmeltingAllowed(allowSmelting);
 		return cache.getResult(level, stack,
 				() -> MekCentrifugeFactoryHelper.getInputValidationResult(recipeType, level, stack, pbProcessor,
-					allowSmelting)).valid();
+					allowSmelting)).valid() || pbProcessor.hasRetainedInput(stack);
 	}
 
 	/** 检查输入是否产出指定输出（支持 PB 配方回退），带缓存 */
@@ -109,6 +142,14 @@ public final class CentrifugeFactoryCommonLogic {
 			@NotNull InputOutputCompatibilityCache cache, @NotNull PbRecipeProcessor pbProcessor,
 			@NotNull BooleanSupplier superChecker) {
 		if (pbProcessor.acceptsResourceInput(fallbackInput)) return true;
+		return ordinaryInputProducesOutput(level, fallbackInput, outputSlot, secondaryOutputSlot, tertiaryOutputSlot,
+				cache, pbProcessor, superChecker);
+	}
+
+	private static boolean ordinaryInputProducesOutput(@Nullable Level level, @NotNull ItemStack fallbackInput,
+			@NotNull IInventorySlot outputSlot, @Nullable IInventorySlot secondaryOutputSlot,
+			@Nullable IInventorySlot tertiaryOutputSlot, @NotNull InputOutputCompatibilityCache cache,
+			@NotNull PbRecipeProcessor pbProcessor, @NotNull BooleanSupplier superChecker) {
 		return cache.get(level, fallbackInput, outputSlot.getStack(),
 				secondaryOutputSlot == null ? ItemStack.EMPTY : secondaryOutputSlot.getStack(),
 				tertiaryOutputSlot == null ? ItemStack.EMPTY : tertiaryOutputSlot.getStack(),
@@ -153,34 +194,7 @@ public final class CentrifugeFactoryCommonLogic {
 		ae2StateHolder.loadPerTileState(data);
 	}
 
-	/** 设置配置卡数据 — 处理 PB 升级粘贴（含生存模式物品消耗） */
-	public static void setConfigurationData(@NotNull CompoundTag data,
-			@Nullable Player player, @NotNull FactoryPbUpgradeDelegate pbUpgradeDelegate) {
-		PbConfigCardDataHelper.readAndApplyPbUpgrades(data, player,
-				pbUpgradeDelegate::installPbUpgrade,
-				() -> clearAllPbUpgrades(pbUpgradeDelegate),
-				PbConfigCardDataHelper.MachineType.CENTRIFUGE);
-	}
 
-	/**
-	 * 清空所有已安装 PB 升级 — 供配置卡粘贴前调用
-	 * <br/>
-	 * 修复物品守恒：使用 removePbUpgrade 直接清空并返还物品栈列表，
-	 * 由调用方（PbConfigCardDataHelper.readAndApplyPbUpgrades）注入玩家物品栏或掉落地面。
-	 * 不再依赖 extractPbUpgradeByType（输出槽空间不足会截断物品）。
-	 *
-	 * @return 被清空的 PB 升级物品栈列表
-	 */
-	@NotNull
-	public static java.util.List<ItemStack> clearAllPbUpgrades(@NotNull FactoryPbUpgradeDelegate pbUpgradeDelegate) {
-		java.util.List<ItemStack> dropped = new java.util.ArrayList<>();
-		for (PbUpgradeType type : PbUpgradeType.values()) {
-			if (!type.isBuiltin() && pbUpgradeDelegate.getPbUpgradeInstalledCount(type) > 0) {
-				dropped.addAll(pbUpgradeDelegate.removePbUpgrade(type, true));
-			}
-		}
-		return dropped;
-	}
 
 	// ===== NBT 序列化 =====
 
@@ -203,9 +217,9 @@ public final class CentrifugeFactoryCommonLogic {
 			// SINGLE 模式:若存在孤儿 NBT,写出以持久化
 			// 原理:saveAdditional 接收全新 CompoundTag,SINGLE 模式不调用 writeToNBT,
 			// 孤儿 NBT 字段确保上次 MULTI 模式的数据不会在第一次保存后永久丢失
-			CompoundTag orphanedNbt = host.getOrphanedMultiFluidTanksNbt();
+			Tag orphanedNbt = host.getOrphanedMultiFluidTanksNbt();
 			if (orphanedNbt != null) {
-				nbt.put(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS, orphanedNbt);
+				nbt.put(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS, orphanedNbt.copy());
 			}
 		}
 	}
@@ -235,9 +249,9 @@ public final class CentrifugeFactoryCommonLogic {
 		if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
 			multiHolder.writeToNBT(nbt, provider);
 		} else if (factory instanceof IMultiFluidTankHost host) {
-			CompoundTag orphanedNbt = host.getOrphanedMultiFluidTanksNbt();
+			Tag orphanedNbt = host.getOrphanedMultiFluidTanksNbt();
 			if (orphanedNbt != null) {
-				nbt.put(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS, orphanedNbt);
+				nbt.put(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS, orphanedNbt.copy());
 			}
 		}
 		BlockEntity.addEntityType(nbt, typeSupplier.get());
@@ -255,6 +269,7 @@ public final class CentrifugeFactoryCommonLogic {
 		ae2LifecycleHandler.loadNodeNBT(factory, nbt);
 		factory.productivebeesgenesis$getAe2StateHolder().loadPerTileState(nbt);
 		factory.productivebeesgenesis$getAe2StateHolder().loadPendingItems(nbt);
+		if (factory instanceof IMultiFluidTankHost host) host.setOrphanedMultiFluidTanksNbt(null);
 		boolean hasMultiFluidTag = nbt.contains(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS);
 		// Task 6/10: 多流体槽 NBT 处理 — orphaned NBT 字段方案
 		// 原理:saveAdditional 接收全新 CompoundTag,SINGLE 模式不调用 writeToNBT 会导致数据丢失;
@@ -266,9 +281,11 @@ public final class CentrifugeFactoryCommonLogic {
 				multiHolder.readFromNBT(nbt, provider);
 			} else if (factory instanceof IMultiFluidTankHost host) {
 				// SINGLE 模式:存入孤儿 NBT,不加载到 SINGLE 持有者(数据休眠)
-				host.setOrphanedMultiFluidTanksNbt(nbt.getCompound(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS));
+				host.setOrphanedMultiFluidTanksNbt(nbt.get(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS).copy());
 				DevLog.warn("fluid_tank", "检测到多流体槽数据,当前为 SINGLE 模式。数据已保留为孤儿 NBT,切换回 MULTI 模式可恢复");
 			}
+		} else if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
+			multiHolder.rebuildMappings();
 		}
 		MekCentrifugeEnergyScaling.normalizeCapacity(factory);
 	}
@@ -323,6 +340,9 @@ public final class CentrifugeFactoryCommonLogic {
 	public static void onSetRemoved(@NotNull MekAe2LifecycleHandler ae2LifecycleHandler,
 			@NotNull IAe2OutputHostBase factory, @NotNull Runnable superSetRemoved) {
 		superSetRemoved.run();
+		if (factory instanceof IFactoryPbDelegateAccess access) {
+			access.productivebeesgenesis$getPbProcessor().clearTransientCaches();
+		}
 		ae2LifecycleHandler.destroyForRemoval(factory);
 	}
 
@@ -330,6 +350,9 @@ public final class CentrifugeFactoryCommonLogic {
 	public static void onChunkUnloaded(@NotNull MekAe2LifecycleHandler ae2LifecycleHandler,
 			@NotNull IAe2OutputHostBase factory, @NotNull Runnable superChunkUnload) {
 		superChunkUnload.run();
+		if (factory instanceof IFactoryPbDelegateAccess access) {
+			access.productivebeesgenesis$getPbProcessor().clearTransientCaches();
+		}
 		ae2LifecycleHandler.destroyForChunkUnload(factory);
 	}
 
@@ -489,19 +512,19 @@ public final class CentrifugeFactoryCommonLogic {
 			@NotNull Runnable markForSave,
 			@NotNull IntSupplier operationsPerTick,
 			int[] progress,
-			@Nullable ZeroTickCoalesceState coalesceState) {
+			@Nullable ZeroTickCoalesceState coalesceState, PbRecipeProcessor processor, PbRecipeContext context) {
 		// 零耗时合并窗口：CREATIVE 升级下 ticksRequired 为 0，每个配方 tick 就是一个完整周期，
 		// 逐刻推进只能每刻跑一次完整计算 + 一次输出槽 insert。把并行上限供应商换成合并窗口，
 		// 时间加速批量期间一次调用承担整批（裁剪仍由 Mekanism 原逻辑负责）。
 		// 每个 cacheIndex 独立一份，避免多 lane 串用同一窗口。
 		ZeroTickCoalesceState coalesce = coalesceState == null
 				? new ZeroTickCoalesceState(operationsPerTick) : coalesceState;
-		CachedRecipe<ItemStackToItemStackRecipe> configured = OneInputCachedRecipe.itemToItem(
-				recipe, recheckAllRecipeErrors[cacheIndex],
-				inputHandlers[cacheIndex], outputHandlers[cacheIndex])
+		CachedRecipe<ItemStackToItemStackRecipe> configured = new CentrifugeSmeltingCachedRecipe(
+				recipe, recheckAllRecipeErrors[cacheIndex], inputHandlers[cacheIndex], outputHandlers[cacheIndex],
+				processor, context, cacheIndex, ticks -> progress[cacheIndex] = ticks)
 				.setErrorsChanged(errors -> errorsChanged.accept((Set<CachedRecipe.OperationTracker.RecipeError>) errors,
 					cacheIndex))
-				.setCanHolderFunction(canFunction)
+				.setCanHolderFunction(() -> processor.canProcessSmeltingLane(cacheIndex) && canFunction.getAsBoolean())
 				.setActive(active -> setActiveState.accept(active, cacheIndex))
 				.setEnergyRequirements(() -> MekExtrasUpgradeSemantics.energyPerTick(
 						hasCreativeUpgrade.getAsBoolean(), MekCentrifugeEnergyScaling

@@ -307,12 +307,8 @@ public abstract class CachedRecipeBatchAccelMixin implements ICachedRecipeBatchA
 			}
 			int factor = productivebeesgenesis$activeCoalesceFactor;
 			if (factor > 1) {
-				// 合并调用代表多个虚拟刻：按刻分摊后逐刻计费，总额与逐刻推进一致。
-				int base = productivebeesgenesis$zeroTickCoalesce.base();
-				int virtualTicks = ZeroTickBatchMath.virtualTicksFor(operations, base);
-				int perTickOps = ZeroTickBatchMath.operationsPerVirtualTick(operations, virtualTicks);
-				productivebeesgenesis$chargeEnergy(MekCentrifugeEnergyScaling.batchEnergyCost(
-						energyPerTick, perTickOps, virtualTicks));
+				productivebeesgenesis$chargeEnergy(ZeroTickBatchMath.coalescedEnergyCost(
+						energyPerTick, operations, productivebeesgenesis$zeroTickCoalesce.base()));
 			} else {
 				productivebeesgenesis$chargeEnergy(MekCentrifugeEnergyScaling.batchEnergyCost(
 						energyPerTick, operations, 1));
@@ -323,18 +319,7 @@ public abstract class CachedRecipeBatchAccelMixin implements ICachedRecipeBatchA
 
 	// ===== process() HEAD：批量快速路径 =====
 
-	/**
-	 * 批量激活且已有可用操作数时，在预算内循环快速推进：
-	 * 每 tick 仅做 operatingTicks++ + 周期完成判定（字段级成本），
-	 * 跳过完整的 calculateOperationsThisTick；周期完成点退出并标记需要重算。
-	 * <p>
-	 * v1.0.2 能量批量扣除：原实现每虚拟 tick 调一次 {@code useEnergy(ops)}
-	 * （每次触发容器 extract → onContentsChanged → setChanged → markChunkDirty），
-	 * 1024 倍加速下每 gameTick 执行 1024 次容器写与 chunk 标脏。现改为循环前一次
-	 * 计算能量预算（可支撑的虚拟 tick 数），循环后一次 {@code useEnergy.accept}
-	 * 扣除总额（共享的高并行边际计费 × {@code ran}），与本模组完整配方 tick 的
-	 * 能量曲线一致，同时将容器写次数从 N 次降为 1 次。
-	 */
+	/** 使用已计算的操作数推进虚拟刻，每步在物品回调前记入能量账本。 */
 	@Inject(method = "process", at = @At("HEAD"), cancellable = true, require = 0)
 	private void productivebeesgenesis$onProcessHead(CallbackInfo ci) {
 		int ticksLeft = productivebeesgenesis$batchTicksLeft;
@@ -358,56 +343,45 @@ public abstract class CachedRecipeBatchAccelMixin implements ICachedRecipeBatchA
 		}
 		long energyPerTick = com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(perTickEnergy.get());
 		int ticksRequired = requiredTicks.getAsInt();
-		// 能量预算：storedEnergy 可支撑的虚拟 tick 数（与原版 capAtMaxForEnergy 语义一致）
+		long perVirtualTick = MekCentrifugeEnergyScaling.batchEnergyCost(energyPerTick, ops, 1);
 		int ticksToRun = ticksLeft;
-		if (energyPerTick > 0L) {
+		if (perVirtualTick > 0L) {
 			long stored = productivebeesgenesis$availableStoredEnergy();
-			long perVirtualTick = MekCentrifugeEnergyScaling.batchEnergyCost(energyPerTick, ops, 1);
 			ticksToRun = (int) Math.min(ticksLeft, stored / perVirtualTick);
 			if (ticksToRun <= 0) {
-				// 能量不足以支撑当前操作数：终止批量，交给原版逻辑
-				// （原版会 cap 降 ops 继续或标记 NOT_ENOUGH_ENERGY，语义与逐 tick 一致）
-				productivebeesgenesis$batchTicksLeft = 0;
+				// 让完整配方计算判断剩余能量能否支付更少的操作。
 				productivebeesgenesis$batchFastOps = 0;
-				ci.cancel();
+				productivebeesgenesis$awaitingFinalOperations = true;
 				return;
 			}
 		}
 		// 快速推进期间 active 保持 true，只在进入时设置一次（Mekanism setActive 内部有状态比较）
 		setActive.accept(true);
 		int ran = 0;
-		while (ran < ticksToRun) {
-			ran++;
-			operatingTicks++;
-			if (operatingTicks >= ticksRequired) {
-				operatingTicks = 0;
-				finishProcessing(ops);
-				onFinish.run();
-				resetCache();
-				if (ticksRequired > 1) {
-					operatingTicksChanged.accept(operatingTicks);
+		try {
+			while (ran < ticksToRun) {
+				productivebeesgenesis$chargeEnergy(perVirtualTick);
+				ran++;
+				operatingTicks++;
+				if (operatingTicks >= ticksRequired) {
+					operatingTicks = 0;
+					productivebeesgenesis$batchFastOps = 0;
+					try {
+						finishProcessing(ops);
+						onFinish.run();
+					} finally {
+						resetCache();
+					}
+					break;
 				}
-				// 周期完成：输入/输出槽已变化，退出快速路径，下次调用完整重算
-				productivebeesgenesis$batchFastOps = 0;
-				break;
+				useResources(ops);
 			}
-			useResources(ops);
+		} finally {
+			productivebeesgenesis$batchTicksLeft = ticksLeft - ran;
+			if (ticksRequired > 1 && ran > 0) {
+				operatingTicksChanged.accept(operatingTicks);
+			}
 		}
-		// 批量能量一次性扣除（等价于逐虚拟 tick useEnergy(ops) 的累加总额）
-		if (energyPerTick > 0L && ran > 0) {
-			productivebeesgenesis$chargeEnergy(
-					MekCentrifugeEnergyScaling.batchEnergyCost(energyPerTick, ops, ran));
-		}
-		// 这些额外 process 调用发生在同一服务端 tick 内，进度只需发布最终值一次；
-		// operatingTicksChanged 在本模组工厂中只写入同步数组，逐虚拟刻回调没有观察者。
-		if (ticksRequired > 1 && ran > 0) {
-			operatingTicksChanged.accept(operatingTicks);
-		}
-		// 剩余预算处理（区分退出原因）：
-		// - 能量预算耗尽（ticksToRun < ticksLeft）：终止批量，下个虚拟 tick 走原版完整重算，
-		//   由原版 cap 降 ops 或标记 NOT_ENOUGH_ENERGY（对齐原实现能量不足即终止的语义）
-		// - 能量充足但周期完成 break：保留剩余批量（原实现语义），下次调用完整重算后继续快速推进
-		productivebeesgenesis$batchTicksLeft = ticksToRun < ticksLeft ? 0 : ticksLeft - ran;
 		ci.cancel();
 	}
 
@@ -452,13 +426,13 @@ public abstract class CachedRecipeBatchAccelMixin implements ICachedRecipeBatchA
 		return ops;
 	}
 
-	/** 原版完成配方周期后已改变输入/输出，下一虚拟 tick 必须重新计算操作数。 */
+	/** 输入与输出开始交接时撤销上次操作数，回调异常时也必须重新计算。 */
 	@WrapOperation(method = "process", at = @At(value = "INVOKE",
-			target = "Lmekanism/api/recipes/cache/CachedRecipe;resetCache()V"))
-	private void productivebeesgenesis$invalidateAfterRecipeBoundary(CachedRecipe<?> recipe,
+			target = "Lmekanism/api/recipes/cache/CachedRecipe;finishProcessing(I)V"))
+	private void productivebeesgenesis$invalidateBeforeRecipeCompletion(CachedRecipe<?> recipe, int operations,
 			Operation<Void> original) {
-		original.call(recipe);
 		productivebeesgenesis$batchFastOps = 0;
+		original.call(recipe, operations);
 	}
 
 	/** paused/canHolder 等分支可能在最终操作数字段读取前返回；此时停止本轮补调。 */

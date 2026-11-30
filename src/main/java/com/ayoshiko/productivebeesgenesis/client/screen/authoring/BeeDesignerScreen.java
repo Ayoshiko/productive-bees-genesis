@@ -1,16 +1,23 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMachineRecipes;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerLifecycle;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMachineRecipes;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerNativeBees;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.network.chat.Component;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.Rect2i;
+import net.minecraft.network.chat.Component;
+
+import java.util.List;
 
 
 /** 手持编辑会话的页面协调；配方、资源选择和预览分别拥有各自状态。 */
@@ -23,6 +30,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	private final DesignerMyriadPage myriadPage = new DesignerMyriadPage();
 	private final DesignerLibraryPage library = new DesignerLibraryPage();
 	private final DesignerReviewPage review = new DesignerReviewPage();
+	private final DesignerIdentityField identityField = new DesignerIdentityField();
 	private JsonObject document;
 	private JsonObject myriad;
 	private JsonObject diagnostics;
@@ -31,9 +39,20 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	private JsonObject observed;
 	private String observedFingerprint = "";
 	private String applied = "";
+	private JsonObject appliedDocument;
+	private JsonObject changesSnapshot;
+	private List<DesignerDraftHistory.Change> changedFields = List.of();
 	private int tab;
 	private long changedAt;
-	private long detailRequest;
+	private long detailRequest = -1;
+	private long editGeneration;
+	private EditIdentity detailIdentity;
+	private String detailTarget = "";
+	private JsonObject submittedDocument;
+	private JsonObject submittedSnapshot;
+	private long submittedGeneration;
+	private long submittedRequest = -1;
+	private java.util.UUID publicationToken;
 	private long statusAt;
 	private long historyAt;
 	private long lastAutoSaveAt;
@@ -51,6 +70,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	private boolean restoreAfterLoad;
 	private boolean deletionConfirmed;
 	private JsonObject importAfterLoad;
+	private boolean localDraftAfterLoad;
 	private JsonArray recoveryAfterLoad;
 	private String activeRecovery;
 	private String submitted = "";
@@ -63,6 +83,57 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	public BeeDesignerScreen(boolean canPublish) {
 		super(tr("title"));
 		this.canPublish = canPublish;
+	}
+
+	void initialPublication(JsonObject data) {
+		updatePublication(0, data);
+	}
+
+	boolean isPublishing() {
+		return publishing;
+	}
+
+	private void updatePublication(long sequence, JsonObject data) {
+		if (data.has("detail_pending") && (sequence != detailRequest
+				|| !detailTarget.equals(data.get("detail_pending").getAsString()))) {
+			return;
+		}
+		publication = data;
+		boolean reading = data.has("detail_loading") && data.get("detail_loading").getAsBoolean();
+		publishing = myriadSaveRequest >= 0 || data.get("busy").getAsBoolean() && !data.has("detail_pending") && !reading;
+		if (data.has("initializing") && data.get("initializing").getAsBoolean()) {
+			status = "designer.status.initializing";
+		} else if (data.has("detail_pending")) {
+			status = "designer.status.reading_pending";
+		} else if (data.get("uncertain").getAsBoolean()) {
+			status = BeeDesignerDocument.text(data, "message", "designer.batch_import_unknown");
+		} else if (status.equals("designer.status.initializing") || status.equals("designer.status.reading_pending")) {
+			status = detailRequest >= 0 ? "designer.status.loading" : "";
+		}
+	}
+
+	private void finishDetailRequest() {
+		detailRequest = -1;
+		detailIdentity = null;
+		detailTarget = "";
+		if (publication != null) {
+			publication.remove("detail_pending");
+			if (publication.has("detail_loading") && publication.get("detail_loading").getAsBoolean()) {
+				publication.addProperty("detail_loading", false);
+				publication.addProperty("busy", false);
+			}
+		}
+		if (submittedRequest < 0 && myriadSaveRequest < 0) {
+			publishing = false;
+		}
+		if (status.equals("designer.status.loading") || status.equals("designer.status.reading_pending")) {
+			status = "";
+		}
+	}
+
+	@Override
+	protected boolean showsInventory() {
+		return tab == 3 || tab == 4;
 	}
 
 	@Override
@@ -100,7 +171,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		if (editing && compactHeight()) {
 			titleWidth -= 26;
 			menu(frameLeft + frameWidth - 130, frameTop + 5, 24, "editor_tools",
-					new String[]{"undo", "redo", "preview", advanced ? "simple_fields" : "advanced", "edit_history", "collection_export"},
+					new String[]{"undo", "redo", "preview", advanced ? "simple_fields" : "advanced", "edit_history", "source_files", "collection_export"},
 					value -> true, this::editorTool);
 		} else if (editing) {
 			editorTools(contentTop);
@@ -113,12 +184,13 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 			note("", tr("recovery_pending_help"));
 			rows.add(new Row("", (x, y, w) -> {
 				int actionWidth = (w - 4) / 2;
-				button(x, y, actionWidth, tr("recovered_json"), this::restoreRecovery);
+				button(x, y, actionWidth, tr("recovered_json"), () -> restoreRecovery(false));
 				button(x + actionWidth + 4, y, actionWidth, tr("discard_recovery"), () ->
 						minecraft.setScreen(new DesignerConfirmationScreen(confirmed -> resumeEditing(() -> {
 							if (confirmed) {
 								document.remove("_editor_recovery");
 								activeRecovery = null;
+									identityField.clear();
 								saveDraft();
 								rebuild();
 							}
@@ -150,10 +222,23 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 					rows.add(new Row("", (x, rowY, rowW) -> primaryButton(x, rowY, rowW, tr("reconcile"), this::reconcile)
 							.active = canPublish && !publishing));
 				}
+				DesignerBatchImportScreen.addPending(this);
 				library.add(this);
 			}
-			case 1 -> DesignerBeeFields.appearance(this, document, advanced);
-			case 2 -> DesignerBeeFields.attributes(this, document.getAsJsonObject("definition"), advanced);
+			case 1 -> {
+				if (BeeDesignerNativeBees.recipesOnly(document)) {
+					note("", tr("native_bee_help"));
+				} else {
+					DesignerBeeFields.appearance(this, document, advanced);
+				}
+			}
+			case 2 -> {
+				if (BeeDesignerNativeBees.recipesOnly(document)) {
+					note("", tr("native_bee_help"));
+				} else {
+					DesignerBeeFields.attributes(this, document.getAsJsonObject("definition"), advanced);
+				}
+			}
 			case 3 -> recipes(false);
 			case 4 -> recipes(true);
 			case 5 -> {
@@ -225,7 +310,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		int x = left + 50;
 		java.util.List<String> direct = new java.util.ArrayList<>();
 		String fields = advanced ? "simple_fields" : "advanced";
-		for (String value : new String[]{"preview", fields, "edit_history", "collection_export"}) {
+		for (String value : new String[]{"preview", fields, "edit_history", "source_files", "collection_export"}) {
 			int width = Math.max(40, font.width(tr(value)) + 14);
 			if (x + width <= left + contentWidth - 31) {
 				button(x, y, width, tr(value), () -> editorTool(value));
@@ -233,7 +318,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 				x += width + 4;
 			}
 		}
-		String[] hidden = java.util.Arrays.stream(new String[]{"preview", fields, "edit_history", "collection_export"})
+		String[] hidden = java.util.Arrays.stream(new String[]{"preview", fields, "edit_history", "source_files", "collection_export"})
 				.filter(value -> !direct.contains(value)).toArray(String[]::new);
 		if (hidden.length > 0) {
 			menu(left + contentWidth - 26, y, 26, "editor_tools", hidden, value -> true, this::editorTool);
@@ -244,9 +329,14 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		if (action.equals("edit_history")) {
 			history.capture(document);
 			minecraft.setScreen(new DesignerEditHistoryScreen(this, history, edited -> {
+				var baseline = document.get("baseline");
+				advanceEditGeneration();
 				document = edited;
+				document.add("baseline", baseline);
 				diagnostics = null;
 			}));
+		} else if (action.equals("source_files")) {
+			minecraft.setScreen(new DesignerOriginsScreen(this, document));
 		} else if (action.equals("collection_export")) {
 			minecraft.setScreen(new DesignerCollectionScreen(this, java.util.List.of(document.get("id").getAsString()), document));
 		} else {
@@ -266,6 +356,10 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 					rebuild();
 				}
 			}
+	}
+
+	void rememberExportSelection(java.util.List<String> ids) {
+		library.rememberExportSelection(ids);
 	}
 
 	void navigate(int next) {
@@ -344,6 +438,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	}
 
 	void openMyriadRecipes() {
+		advanceEditGeneration();
 		JsonObject query = new JsonObject();
 		query.addProperty("id", PBConstants.MYRIADCREATIONS_TYPE_STRING);
 		query.addProperty("recipes_only", true);
@@ -352,6 +447,8 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		importAfterLoad = null;
 		BeeDesignerClient.cancelRequest(detailRequest);
 		detailRequest = BeeDesignerClient.request("detail", query);
+		detailIdentity = editIdentity(this);
+		detailTarget = query.get("id").getAsString();
 		status = "designer.status.loading";
 	}
 
@@ -382,9 +479,24 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		}
 		try {
 			history.capture(document);
-			BeeDesignerClient.request(action, document);
+			JsonObject query = document;
+			if (action.equals("apply")) {
+				DesignerBatchImportScreen.requirePublicationCapacity(java.util.Set.of(document.get("id").getAsString()));
+				publicationToken = java.util.UUID.randomUUID();
+				query = document.deepCopy();
+				query.addProperty("_publication_token", publicationToken.toString());
+			}
+			long request = BeeDesignerClient.request(action, query);
+			if (request < 0) {
+				throw new IllegalStateException("designer.error.designer_session");
+			}
 			if (action.equals("apply")) {
 				submitted = BeeDesignerDocument.fingerprint(document);
+				submittedDocument = document;
+				submittedSnapshot = document.deepCopy();
+				submittedGeneration = editGeneration;
+				submittedRequest = request;
+				DesignerBatchImportScreen.rememberPublication(publicationToken, document);
 			}
 			publishing = !action.equals("check");
 			status = "designer.status.waiting";
@@ -407,6 +519,11 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	}
 
 	private void confirmApply() {
+		if (!pendingDraftState().isEmpty()) {
+			navigateLocation("id", true);
+			status = "designer.identity_input_pending";
+			return;
+		}
 		if (BeeDesignerLifecycle.deleted(document)) {
 			if (BeeDesignerLifecycle.purged(document) && !deletionConfirmed && dirty()) {
 				minecraft.setScreen(new DesignerDeleteScreen(this, this, document.get("id").getAsString(), true));
@@ -426,7 +543,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		}
 		if (document.has("_editor_recovery")) {
 			status = "designer.resolve_recovery_before_apply";
-			restoreRecovery();
+			restoreRecovery(false);
 			return;
 		}
 		minecraft.setScreen(new DesignerConfirmationScreen(confirmed -> {
@@ -439,8 +556,134 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 				document.getAsJsonObject("recipes").size()).append("\n\n").append(tr("reload_warning"))));
 	}
 
+	record EditIdentity(long generation, JsonObject target, String contents, Screen page, String pending) {
+		boolean matches(long currentGeneration, JsonObject document) {
+			return generation == currentGeneration && target == document
+					&& contents.equals(document == null ? "" : document.toString());
+		}
+	}
+
+	EditIdentity editIdentity() {
+		return editIdentity(minecraft.screen);
+	}
+
+	private EditIdentity editIdentity(Screen page) {
+		String pending = page instanceof DesignerFormScreen form ? DesignerDraftSnapshot.pendingState(this, form) : "";
+		return new EditIdentity(editGeneration, document, document == null ? "" : document.toString(), page, pending);
+	}
+
+	boolean currentEdit(EditIdentity identity) {
+		return identity != null && identity.matches(editGeneration, document)
+				&& minecraft.screen == identity.page()
+				&& identity.pending().equals(identity.page() instanceof DesignerFormScreen form
+						? DesignerDraftSnapshot.pendingState(this, form) : "");
+	}
+
+	private void advanceEditGeneration() {
+		editGeneration++;
+		BeeDesignerClient.cancelRequest(detailRequest);
+		detailRequest = -1;
+		detailIdentity = null;
+		copyAfterLoad = false;
+		restoreAfterLoad = false;
+		importAfterLoad = null;
+		localDraftAfterLoad = false;
+		recoveryAfterLoad = null;
+		draftSaveSequence++;
+		draftSaving = false;
+	}
+
+	void loadLocalDraft(String id, DesignerFormScreen owner, boolean copy) {
+		advanceEditGeneration();
+		EditIdentity identity = editIdentity(owner);
+		DesignerProjectFiles.draft(id, loaded -> {
+			if (!currentEdit(identity) || loaded == null || !id.equals(BeeDesignerDocument.text(loaded, "id", ""))) {
+				return;
+			}
+			if (copy) {
+				minecraft.setScreen(new NewBeeScreen(this, loaded));
+			} else {
+				importDocument(loaded, true);
+			}
+		}, message -> {
+			if (currentEdit(identity)) {
+				owner.status = message;
+			}
+		});
+	}
+
+	boolean acceptApplied(JsonObject data) {
+		if (document == null || submittedDocument != document || submittedGeneration != editGeneration
+				|| !document.get("id").equals(data.get("id"))) {
+			return false;
+		}
+		// 对比提交快照，只原位合入未被后续编辑改变的规范化字段。
+		mergeNormalized(document, submittedSnapshot, data);
+		if (!data.has(BeeDesignerIdentity.MIGRATION) && document.has(BeeDesignerIdentity.MIGRATION)
+				&& document.get(BeeDesignerIdentity.MIGRATION).equals(submittedSnapshot.get(BeeDesignerIdentity.MIGRATION))) {
+			document.remove(BeeDesignerIdentity.MIGRATION);
+		}
+		document.add("baseline", data.get("baseline").deepCopy());
+		document.add("definition_path", data.get("definition_path").deepCopy());
+		applied = BeeDesignerDocument.fingerprint(data);
+		appliedDocument = data.deepCopy();
+		changesSnapshot = null;
+		history.capture(document);
+		return true;
+	}
+
+	static void mergeNormalized(JsonElement current, JsonElement submitted, JsonElement normalized) {
+		if (current == null || submitted == null || normalized == null) {
+			return;
+		}
+		if (current.isJsonObject() && submitted.isJsonObject() && normalized.isJsonObject()) {
+			JsonObject target = current.getAsJsonObject();
+			JsonObject before = submitted.getAsJsonObject();
+			JsonObject result = normalized.getAsJsonObject();
+			for (var entry : result.entrySet()) {
+				String key = entry.getKey();
+				JsonElement existing = target.get(key);
+				JsonElement previous = before.get(key);
+				if (existing == null && previous == null) {
+					target.add(key, entry.getValue().deepCopy());
+				} else if (existing != null && previous != null) {
+					if (existing.isJsonObject() && previous.isJsonObject() && entry.getValue().isJsonObject()
+							|| existing.isJsonArray() && previous.isJsonArray() && entry.getValue().isJsonArray()) {
+						mergeNormalized(existing, previous, entry.getValue());
+					} else if (existing.equals(previous) && !existing.isJsonObject() && !existing.isJsonArray()) {
+						target.add(key, entry.getValue().deepCopy());
+					}
+				}
+			}
+			for (String key : java.util.List.copyOf(before.keySet())) {
+				JsonElement existing = target.get(key);
+				if (!result.has(key) && existing != null && existing.equals(before.get(key))
+						&& !existing.isJsonObject() && !existing.isJsonArray()) {
+					target.remove(key);
+				}
+			}
+		} else if (current.isJsonArray() && submitted.isJsonArray() && normalized.isJsonArray() && current.equals(submitted)) {
+			JsonArray target = current.getAsJsonArray();
+			JsonArray before = submitted.getAsJsonArray();
+			JsonArray result = normalized.getAsJsonArray();
+			if (target.size() != result.size()) {
+				return;
+			}
+			for (int index = 0; index < target.size(); index++) {
+				JsonElement existing = target.get(index);
+				if (existing.isJsonObject() || existing.isJsonArray()) {
+					mergeNormalized(existing, before.get(index), result.get(index));
+				} else {
+					target.set(index, result.get(index).deepCopy());
+				}
+			}
+		}
+	}
+
 	public void setDocument(JsonObject document) {
+		advanceEditGeneration();
 		this.document = document;
+		identityField.clear();
 		deletionConfirmed = false;
 		activeRecovery = null;
 		history.reset(document);
@@ -450,15 +693,84 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		lastAutoSaveAt = changedAt;
 		savedDraft = "";
 		savedPending = "";
-		applied = BeeDesignerDocument.text(document, "baseline", "new").equals("new") ? "" : BeeDesignerDocument.fingerprint(document);
+		String baseline = BeeDesignerDocument.text(document, "baseline", "new");
+		applied = baseline.equals("new") ? "" : baseline;
+		appliedDocument = observedFingerprint.equals(applied) ? document.deepCopy() : null;
+		changesSnapshot = null;
 		diagnostics = null;
-		tab = com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMyriad.recipesOnly(document) ? 3 : 1;
+		tab = com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMyriad.recipesOnly(document)
+				|| BeeDesignerNativeBees.recipesOnly(document) ? 3 : 1;
 		page = 0;
-		status = "designer.status.draft";
+		status = unfinishedDraft() ? "designer.status.draft" : "";
 		minecraft.setScreen(this);
 	}
 
+	void renameIdentity(String id) {
+		renameIdentityInline(id);
+		identityField.clear();
+		saveDraft();
+	}
+
+	void identityField() {
+		identityField.add(this);
+	}
+
+	void renameIdentityInline(String id) {
+		JsonObject previous = document.deepCopy();
+		JsonObject renamed = BeeDesignerIdentity.rename(document, id);
+		if (renamed.has(BeeDesignerIdentity.MIGRATION)
+				&& renamed.getAsJsonObject(BeeDesignerIdentity.MIGRATION).get("from").getAsString().equals(id)) {
+			JsonObject migration = renamed.remove(BeeDesignerIdentity.MIGRATION).getAsJsonObject();
+			JsonObject aliases = renamed.getAsJsonObject(BeeDesignerIdentity.ALIASES);
+			aliases.remove(migration.get("definition_path").getAsString());
+			if (aliases.size() == 0) {
+				renamed.remove(BeeDesignerIdentity.ALIASES);
+			}
+			renamed.add("definition_path", migration.get("definition_path").deepCopy());
+		}
+		advanceEditGeneration();
+		mergeNormalized(document, previous, renamed);
+		if (!renamed.has(BeeDesignerIdentity.MIGRATION)) {
+			document.remove(BeeDesignerIdentity.MIGRATION);
+			if (!renamed.has(BeeDesignerIdentity.ALIASES)) {
+				document.remove(BeeDesignerIdentity.ALIASES);
+			}
+		}
+		diagnostics = null;
+		changesSnapshot = null;
+		status = "designer.status.draft";
+	}
+
+	void identityInputAccepted() {
+		resolveRecovery("id-input");
+		if (status.equals("designer.error.id") || status.equals("designer.error.name_collision")
+				|| status.equals("designer.identity_input_pending")) {
+			status = "designer.status.draft";
+		}
+	}
+
+	@Override
+	protected String pendingDraftState() {
+		return document == null ? "" : identityField.pending(document);
+	}
+
+	@Override
+	protected void snapshotDraft(DesignerDraftSnapshot snapshot) {
+		identityField.snapshot(snapshot, document);
+	}
+
 	public void loadBee(String id) {
+		boolean copy = copyAfterLoad;
+		boolean restore = restoreAfterLoad;
+		JsonObject imported = importAfterLoad;
+		boolean localDraft = localDraftAfterLoad;
+		JsonArray recovery = recoveryAfterLoad;
+		advanceEditGeneration();
+		copyAfterLoad = copy;
+		restoreAfterLoad = restore;
+		importAfterLoad = imported;
+		localDraftAfterLoad = localDraft;
+		recoveryAfterLoad = recovery;
 		if (id.equals(PBConstants.MYRIADCREATIONS_TYPE_STRING) && !copyAfterLoad && !restoreAfterLoad && importAfterLoad == null) {
 			BeeDesignerClient.cancelRequest(detailRequest);
 			detailRequest = -1;
@@ -473,12 +785,14 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		query.addProperty("recipes_only", importAfterLoad != null
 				&& com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMyriad.recipesOnly(importAfterLoad));
 		detailRequest = BeeDesignerClient.request("detail", query);
+		detailIdentity = editIdentity(this);
+		detailTarget = query.get("id").getAsString();
 		status = "designer.status.loading";
 	}
 
 	void copyBee(String id) {
 		if (DesignerDraftIndex.pending(id)) {
-			DesignerProjectFiles.draft(id, loaded -> minecraft.setScreen(new NewBeeScreen(this, loaded)), message -> status = message);
+			loadLocalDraft(id, this, true);
 			return;
 		}
 		copyAfterLoad = true;
@@ -515,6 +829,13 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 				if (sequence != detailRequest) {
 					return;
 				}
+				if (detailIdentity == null || !currentEdit(detailIdentity)
+						|| !detailTarget.equals(BeeDesignerDocument.text(data, "id", ""))) {
+					finishDetailRequest();
+					refreshFromServer();
+					return;
+				}
+				finishDetailRequest();
 				if (copyAfterLoad) {
 					copyAfterLoad = false;
 					minecraft.setScreen(new NewBeeScreen(this, data));
@@ -524,52 +845,68 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 					restoreAfterLoad = false;
 					setDocument(BeeDesignerLifecycle.restore(data));
 					applied = BeeDesignerDocument.fingerprint(data);
+					appliedDocument = data.deepCopy();
+					changesSnapshot = null;
 					status = "designer.status.restore_pending";
 					saveDraft();
 					return;
 				}
 				if (importAfterLoad != null) {
 					JsonObject imported = importAfterLoad;
+					boolean localDraft = localDraftAfterLoad;
+					JsonArray recovery = recoveryAfterLoad;
+					// 原内容与原应用基准一致才可跟随世界规范化；作者改动和未完成输入继续保留。
+					if (localDraft && (recovery == null || recovery.isEmpty())
+							&& BeeDesignerDocument.fingerprint(imported).equals(BeeDesignerDocument.text(imported, "baseline", "new"))) {
+						imported = data.deepCopy();
+					}
 					importAfterLoad = null;
 					imported.add("baseline", data.get("baseline"));
-					imported.add("definition_path", data.get("definition_path"));
+					if (!imported.has(BeeDesignerIdentity.MIGRATION)) {
+						imported.add("definition_path", data.get("definition_path"));
+					}
 					if (com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMyriad.recipesOnly(imported)) {
 						imported.add("definition", data.get("definition").deepCopy());
 						imported.add("names", data.get("names").deepCopy());
 						imported.remove("disabled_recipes");
 					}
 					setDocument(imported);
+					recoveryAfterLoad = recovery;
 					applied = BeeDesignerDocument.fingerprint(data);
+					appliedDocument = data.deepCopy();
+					changesSnapshot = null;
 					status = "designer.status.imported";
-					restoreRecovery();
+					restoreRecovery(localDraft);
 					return;
 				}
 				setDocument(data);
 			}
 			case "applied" -> {
-				if (document != null && document.get("id").equals(data.get("id"))) {
-					String current = BeeDesignerDocument.fingerprint(document);
-					if (current.equals(submitted) || current.equals(BeeDesignerDocument.fingerprint(data))) {
-						document = data;
-						history.reset(document);
-					} else {
-						document.add("baseline", data.get("baseline"));
-						document.add("definition_path", data.get("definition_path"));
-						history.capture(document);
-					}
-					applied = BeeDesignerDocument.fingerprint(data);
+				if (sequence != submittedRequest) {
+					return;
 				}
+				boolean current = acceptApplied(data);
 				submitted = "";
+				submittedRequest = -1;
+				submittedDocument = null;
+				submittedSnapshot = null;
 				publishing = false;
-				if (document != null && document.get("id").equals(data.get("id"))) {
+				if (current) {
 					saveDraft(() -> {}, true);
-				}
-				status = "designer.status.applied";
-				if (BeeDesignerLifecycle.deleted(data)) {
-					status = "designer.status.delete_applied";
+					status = BeeDesignerLifecycle.deleted(data) ? "designer.status.delete_applied" : "designer.status.applied";
 				}
 				library.request();
 				BeeDesignerClient.request("status", new JsonObject());
+			}
+			case "publication_state" -> {
+				if (publicationToken == null || !publicationToken.toString().equals(BeeDesignerDocument.text(data, "token", ""))) {
+					return;
+				}
+				String phase = BeeDesignerDocument.text(data, "phase", "unknown");
+				if (phase.equals("unknown") || phase.equals("uncertain") || phase.equals("rejected")) {
+					publishing = false;
+					status = BeeDesignerDocument.text(data, "message", "designer.batch_import_unknown");
+				}
 			}
 			case "diagnostics" -> {
 				diagnostics = data;
@@ -583,10 +920,17 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 				return;
 			}
 			case "status" -> {
-				publication = data;
-				publishing = myriadSaveRequest >= 0 || data.get("busy").getAsBoolean();
+				updatePublication(sequence, data);
 			}
 			case "myriad" -> {
+				if (sequence == detailRequest) {
+					if (detailIdentity == null || !currentEdit(detailIdentity)) {
+						finishDetailRequest();
+						refreshFromServer();
+						return;
+					}
+					finishDetailRequest();
+				}
 				if (myriadSaveRequest >= 0 && sequence != myriadSaveRequest) {
 					return;
 				}
@@ -604,6 +948,15 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 						data.get("path").getAsString()).getString();
 			}
 			case "result" -> {
+				if (!data.get("success").getAsBoolean() && sequence == detailRequest) {
+					finishDetailRequest();
+					copyAfterLoad = false;
+					restoreAfterLoad = false;
+					importAfterLoad = null;
+					status = data.get("message").getAsString();
+					refreshFromServer();
+					return;
+				}
 				if (!data.get("success").getAsBoolean() && library.failed(sequence, data.get("message").getAsString())) {
 					status = data.get("message").getAsString();
 					if (minecraft.screen == this) {
@@ -621,11 +974,6 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 				if (!status.equals("designer.status.applying") && !status.equals("designer.status.exporting")) {
 					publishing = false;
 					if (!data.get("success").getAsBoolean()) {
-						if (sequence == detailRequest) {
-							copyAfterLoad = false;
-							restoreAfterLoad = false;
-							importAfterLoad = null;
-						}
 						afterMyriadSaved = null;
 						submittedMyriad = "";
 						myriadSaveRequest = -1;
@@ -781,7 +1129,11 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 
 	private void restore(int direction) {
 		history.capture(document);
+		var baseline = document.get("baseline");
+		advanceEditGeneration();
 		document = history.move(direction);
+		identityField.clear();
+		document.add("baseline", baseline);
 		diagnostics = null;
 		rebuild();
 	}
@@ -796,32 +1148,51 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 
 	private void saveDraft(Runnable saved, boolean preserveSuccessStatus) {
 		JsonObject target = document;
+		java.util.UUID completedToken = preserveSuccessStatus ? publicationToken : null;
+		long generation = editGeneration;
 		String snapshot = document.toString();
 		DesignerFormScreen current = minecraft.screen instanceof DesignerFormScreen form ? form : this;
+		String previousSaved = savedDraft;
 		String pending = DesignerDraftSnapshot.pendingState(this, current);
 		JsonObject stored = DesignerDraftSnapshot.capture(this, current, document);
-		stored.addProperty("baseline", applied.isEmpty() ? "new" : applied);
+		stored.add("baseline", document.get("baseline").deepCopy());
 		draftSaving = true;
 		long sequence = ++draftSaveSequence;
 		lastAutoSaveAt = System.currentTimeMillis();
 		BeeDesignerClient.saveDraft(stored, message -> {
-			if (sequence != draftSaveSequence) {
+			if (sequence != draftSaveSequence || generation != editGeneration) {
 				return;
 			}
 			draftSaving = false;
 			if (document != target) {
 				return;
 			}
-			if (!publishing && (!preserveSuccessStatus || !message.equals("designer.status.draft_saved"))) {
+			DesignerFormScreen visible = minecraft.screen instanceof DesignerFormScreen form ? form : this;
+			boolean sameSnapshot = target.toString().equals(snapshot)
+					&& pending.equals(DesignerDraftSnapshot.pendingState(this, visible));
+			if (!publishing && (!message.equals("designer.status.draft_saved") || sameSnapshot && !preserveSuccessStatus)) {
 				status = message;
 			}
-			if (message.equals("designer.status.draft_saved") && target.toString().equals(snapshot)) {
-				savedDraft = snapshot;
-				savedPending = pending;
+			if (message.equals("designer.status.draft_saved")) {
+				if (sameSnapshot) {
+					savedDraft = snapshot;
+					savedPending = pending;
+					if (!previousSaved.isBlank()) {
+						String previousId = JsonParser.parseString(previousSaved).getAsJsonObject().get("id").getAsString();
+						if (!previousId.equals(target.get("id").getAsString())) {
+							DesignerProjectFiles.archiveRenamedDraft(previousId, previousSaved,
+									DesignerDraftIndex::refresh, failure -> status = failure);
+						}
+					}
+				}
+				if (completedToken != null) {
+					DesignerBatchImportScreen.completePublication(completedToken);
+				}
 			}
 		}, () -> {
-			if (sequence == draftSaveSequence && document == target && target.toString().equals(snapshot)
-					&& minecraft.player != null && minecraft.screen == this) {
+			if (sequence == draftSaveSequence && generation == editGeneration && document == target && target.toString().equals(snapshot)
+					&& minecraft.player != null && minecraft.screen == this
+					&& pending.equals(DesignerDraftSnapshot.pendingState(this, this))) {
 				saved.run();
 			}
 		});
@@ -832,11 +1203,13 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	}
 
 	private boolean unfinishedDraft() {
-		return document != null && (dirty() || document.has("_editor_recovery"));
+		return document != null && (dirty() || document.has("_editor_recovery") || !pendingDraftState().isEmpty());
 	}
 
 	void changeDocument(Runnable action) {
-		if (document == null || document.toString().equals(savedDraft) || !unfinishedDraft()) {
+		advanceEditGeneration();
+		if (document == null || (document.toString().equals(savedDraft)
+				&& DesignerDraftSnapshot.pendingState(this, this).equals(savedPending)) || !unfinishedDraft()) {
 			action.run();
 			return;
 		}
@@ -889,7 +1262,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		if (document != null) {
 			if (activeRecovery != null && minecraft.screen == this) {
 				activeRecovery = null;
-				restoreRecovery();
+				restoreRecovery(false);
 			}
 			boolean changed = !document.equals(observed);
 			if (changed) {
@@ -927,10 +1300,14 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		DesignerProjectFiles.discardDraft(id, modified, () -> {
 			discardingDraft = false;
 			if (current && document == target) {
+				advanceEditGeneration();
 				document = null;
 				observed = null;
 				observedFingerprint = "";
 				applied = "";
+				appliedDocument = null;
+				changesSnapshot = null;
+				changedFields = List.of();
 				savedDraft = "";
 				savedPending = "";
 				activeRecovery = null;
@@ -956,6 +1333,9 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 
 	@Override
 	protected void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+		if (tab == 0) {
+			library.frame(this);
+		}
 		super.renderContent(graphics, mouseX, mouseY, partialTick);
 		if (tab == 0) {
 			library.renderFooter(this, graphics);
@@ -971,6 +1351,48 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	@Override
 	protected Component idleStatus() {
 		return document == null ? Component.empty() : tr(unfinishedDraft() ? "unapplied_changes" : "active_revision");
+	}
+
+	private List<DesignerDraftHistory.Change> currentChanges() {
+		if (!document.equals(changesSnapshot)) {
+			changesSnapshot = document.deepCopy();
+			changedFields = DesignerDraftHistory.changes(appliedDocument, document);
+		}
+		return changedFields;
+	}
+
+	@Override
+	protected Component statusTooltip(Component message) {
+		if (!unfinishedDraft()) {
+			return message;
+		}
+		var details = message.copy();
+		String pendingIdentity = pendingIdentityInput();
+		if (pendingIdentity != null) {
+			Component value = pendingIdentity.isEmpty() ? tr("identity_input_empty") : Component.literal(pendingIdentity);
+			details.append("\n").append(Component.translatable("designer.identity_input_change", document.get("id").getAsString(), value));
+		}
+		var changes = currentChanges();
+		for (var change : changes.stream().limit(6).toList()) {
+			details.append("\n" + DesignerEditHistoryScreen.fieldName(change.path()) + ": "
+					+ DesignerEditHistoryScreen.valueName(change.before()) + " → "
+					+ DesignerEditHistoryScreen.valueName(change.after()));
+		}
+		return details.append("\n").append(tr("changes_open"));
+	}
+
+	@Override
+	protected boolean statusClicked() {
+		if (!unfinishedDraft()) {
+			return false;
+		}
+		minecraft.setScreen(new DesignerChangesScreen(this, currentChanges(), pendingIdentityInput()));
+		return true;
+	}
+
+	private String pendingIdentityInput() {
+		String pending = pendingDraftState();
+		return pending.isEmpty() ? null : pending.substring(pending.indexOf('\n') + 1);
 	}
 
 	@Override
@@ -1032,6 +1454,9 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 		if (isLeaving()) {
 			return true;
 		}
+		if (!hasDropdown() && document != null && identityField.key(this, key)) {
+			return true;
+		}
 		if (tab == 0 && !hasDropdown() && !(getFocused() instanceof EditBox) && library.key(this, key)) {
 			return true;
 		}
@@ -1084,6 +1509,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 
 	private void closeEditor() {
 		leaveTo(() -> {
+			advanceEditGeneration();
 			preview.clear();
 			BeeDesignerClient.request("close", new JsonObject());
 			minecraft.setScreen(null);
@@ -1091,10 +1517,15 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	}
 
 	void disconnected() {
+		advanceEditGeneration();
 		preview.clear();
 	}
 
 	void importDocument(JsonObject imported) {
+		importDocument(imported, false);
+	}
+
+	private void importDocument(JsonObject imported, boolean localDraft) {
 		JsonObject clean = imported.deepCopy();
 		if (clean.has("_editor_recovery") && !clean.get("_editor_recovery").isJsonArray()) {
 			status = "designer.error.recovery_target";
@@ -1109,31 +1540,64 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 			}
 		}
 		String id = imported.get("id").getAsString();
-		if (cy.jdkdigital.productivebees.setup.BeeReloadListener.INSTANCE.getData(id) != null) {
+		if (clean.has(BeeDesignerIdentity.MIGRATION)) {
+			id = clean.getAsJsonObject(BeeDesignerIdentity.MIGRATION).get("from").getAsString();
+		}
+		if (cy.jdkdigital.productivebees.setup.BeeReloadListener.INSTANCE.getData(id) != null
+				|| BeeDesignerNativeBees.contains(new net.minecraft.resources.ResourceLocation(id))) {
 			importAfterLoad = clean;
+			localDraftAfterLoad = localDraft;
 			loadBee(id);
 			minecraft.setScreen(this);
 		} else {
 			JsonObject copy = clean;
 			copy.addProperty("baseline", "new");
 			copy.remove("disabled_recipes");
+			JsonArray recovery = recoveryAfterLoad;
 			setDocument(copy);
+			recoveryAfterLoad = recovery;
 			status = "designer.status.imported";
-			restoreRecovery();
+			restoreRecovery(localDraft);
 		}
 	}
 
-	private void restoreRecovery() {
+	private void restoreRecovery(boolean localDraft) {
 		if (recoveryAfterLoad != null && !recoveryAfterLoad.isEmpty()) {
 			document.add("_editor_recovery", recoveryAfterLoad);
 			recoveryAfterLoad = null;
 		}
+		JsonObject target = document;
+		String sourceSnapshot = target.toString();
+		long generation = editGeneration;
 		if (!document.has("_editor_recovery") || document.getAsJsonArray("_editor_recovery").isEmpty()) {
+			if (localDraft) {
+				rememberLoadedDraft(target, generation, sourceSnapshot);
+			}
 			return;
 		}
 		leaveTo(() -> {
 			minecraft.setScreen(this);
 			JsonArray recovery = document.getAsJsonArray("_editor_recovery");
+			boolean restoredIdentity = false;
+			boolean invalidIdentity = false;
+			for (var value : recovery) {
+				if (value.isJsonObject() && BeeDesignerDocument.text(value.getAsJsonObject(), "kind", "").equals("id_input")) {
+					JsonObject entry = value.getAsJsonObject();
+					try {
+						JsonElement text = entry.get("text");
+						if (text == null || !text.isJsonPrimitive() || !text.getAsJsonPrimitive().isString()) {
+							throw new IllegalArgumentException("designer.error.recovery_target");
+						}
+						identityField.restore(text.getAsString());
+						restoredIdentity = true;
+					} catch (RuntimeException failure) {
+						invalidIdentity = true;
+						status = "designer.error.recovery_target";
+						ProductiveBeesGenesis.LOGGER.warn("Could not restore bee {} identity input {}; original input retained",
+								document.get("id").getAsString(), BeeDesignerDocument.text(entry, "id", ""), failure);
+					}
+				}
+			}
 			for (var value : recovery) {
 				if (!value.isJsonObject()) {
 					continue;
@@ -1142,6 +1606,9 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 				try {
 					String id = BeeDesignerDocument.text(entry, "id", "");
 					String kind = BeeDesignerDocument.text(entry, "kind", "");
+					if (kind.equals("id_input")) {
+						continue;
+					}
 					if (kind.equals("production")) {
 						DesignerProductionScreen production = new DesignerProductionScreen(this, document, entry.get("node").getAsString());
 						production.restoreDraft(entry);
@@ -1154,20 +1621,32 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 							}
 							JsonObject nested = nestedValue.getAsJsonObject();
 							if (id.equals(BeeDesignerDocument.text(nested, "parent", "")) && nested.has("path")) {
-								JsonObject target = production.recoveryTarget(nested.getAsJsonArray("path"));
-								if (target != null && BeeDesignerDocument.text(nested, "kind", "").equals("json")) {
-									openRecoveredJson(production, target, nested);
+								JsonObject nestedTarget = production.recoveryTarget(nested.getAsJsonArray("path"));
+								if (nestedTarget != null && BeeDesignerDocument.text(nested, "kind", "").equals("json")) {
+									openRecoveredJson(production, nestedTarget, nested);
 									break;
 								}
 							}
 						}
+						if (localDraft) {
+							rememberLoadedDraft(target, generation, sourceSnapshot);
+						}
+						if (invalidIdentity) {
+							((DesignerFormScreen) minecraft.screen).status = "designer.error.recovery_target";
+						}
 						return;
 					}
-					JsonObject target = entry.has("path") && !entry.has("parent")
+					JsonObject recoveryTarget = entry.has("path") && !entry.has("parent")
 							? DesignerDraftSnapshot.target(document, entry.getAsJsonArray("path")) : null;
-					if (target != null && kind.equals("json")) {
+					if (recoveryTarget != null && kind.equals("json")) {
 						activeRecovery = id;
-						openRecoveredJson(this, target, entry);
+						openRecoveredJson(this, recoveryTarget, entry);
+						if (localDraft) {
+							rememberLoadedDraft(target, generation, sourceSnapshot);
+						}
+						if (invalidIdentity) {
+							((DesignerFormScreen) minecraft.screen).status = "designer.error.recovery_target";
+						}
 						return;
 					}
 				} catch (RuntimeException failure) {
@@ -1177,7 +1656,24 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 				}
 			}
 			status = "designer.error.recovery_target";
+			if (restoredIdentity && !invalidIdentity) {
+				status = "designer.identity_input_pending";
+			}
+			if (restoredIdentity) {
+				rebuild();
+			}
+			if (localDraft) {
+				rememberLoadedDraft(target, generation, sourceSnapshot);
+			}
 		});
+	}
+
+	private void rememberLoadedDraft(JsonObject target, long generation, String sourceSnapshot) {
+		if (document == target && editGeneration == generation && document.toString().equals(sourceSnapshot)) {
+			savedDraft = sourceSnapshot;
+			DesignerFormScreen current = minecraft.screen instanceof DesignerFormScreen form ? form : this;
+			savedPending = DesignerDraftSnapshot.pendingState(this, current);
+		}
 	}
 
 	private void openRecoveredJson(DesignerFormScreen parent, JsonObject target, JsonObject entry) {
@@ -1201,8 +1697,7 @@ public final class BeeDesignerScreen extends DesignerFormScreen {
 	}
 
 	void exportLocal() {
-		DesignerProjectFiles.export(document, path -> status = Component.translatable("designer.status.exported", path.toString()).getString(),
-				message -> status = message);
+		minecraft.setScreen(new DesignerCollectionScreen(this, List.of(document.get("id").getAsString()), document));
 	}
 
 	JsonObject editingDocument() {

@@ -1,6 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
+import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost;
+import com.ayoshiko.productivebeesgenesis.util.MachineDismantle;
 import com.ayoshiko.productivebeesgenesis.util.WrenchCapabilityHelper;
 import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.attribute.AttributeState;
@@ -36,7 +38,6 @@ import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.BlockHitResult;
-import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -142,21 +143,23 @@ public class MekCentrifugeBlock<TILE extends TileEntityMekanism, TYPE extends Bl
 	public InteractionResult use(BlockState state, Level level, BlockPos pos, Player player,
 			InteractionHand hand, BlockHitResult hitResult) {
 		TileEntityMekanism tile = WorldUtils.getTileEntity(TileEntityMekanism.class, level, pos);
-		if (tile == null) return InteractionResult.PASS;
-		if (level.isClientSide) return InteractionResult.SUCCESS;
-		if (!mekanism.common.util.SecurityUtils.get().canAccess(player, tile)) return InteractionResult.FAIL;
+		if (tile == null) {
+			return InteractionResult.PASS;
+		}
 		ItemStack stack = player.getItemInHand(hand);
-		if (WrenchCapabilityHelper.canUseAsWrench(stack)) {
-			if (player.isShiftKeyDown()) {
-				if (tile.getRadiationScale() > 0) return InteractionResult.FAIL;
-				WorldUtils.dismantleBlock(state, level, pos, tile);
+		boolean isWrench = WrenchCapabilityHelper.canUseAsWrench(stack);
+		// 客户端：扳手返回 SUCCESS 阻止 GUI 打开，非扳手走默认交互
+		if (level.isClientSide) {
+			if (isWrench) {
 				return InteractionResult.SUCCESS;
 			}
-			return switch (tile.tryWrench(state, player, hand, hitResult)) {
-                case DISMANTLED, SUCCESS -> InteractionResult.SUCCESS;
-                case NO_SECURITY -> InteractionResult.FAIL;
-                case PASS -> InteractionResult.PASS;
-            };
+			return super.use(state, level, pos, player, hand, hitResult);
+		}
+		// 服务端：shift+扳手优先拆卸，直接返回 SUCCESS 阻止 omnitools 的 Item.useOn 拦截
+		// 详见 MekApiaryBlock.useItemOn 的根因说明
+		if (player.isShiftKeyDown() && isWrench) {
+			boolean dismantled = MachineDismantle.tryDismantle(state, level, pos, tile, player, stack);
+			return dismantled ? InteractionResult.SUCCESS : InteractionResult.FAIL;
 		}
 		return tile.openGui(player);
 	}
@@ -200,7 +203,8 @@ public class MekCentrifugeBlock<TILE extends TileEntityMekanism, TYPE extends Bl
 					}
 				}
 				// 保存数据后清空所有槽位，防止 setRemoved 触发 Ejector 重复 popResource
-				if (updateable instanceof TileEntityMekCentrifuge centrifugeTile) {
+				if (!MachineDismantle.isPreviewing(updateable)
+						&& updateable instanceof TileEntityMekCentrifuge centrifugeTile) {
 					centrifugeTile.markDropsSerialized();
 					centrifugeTile.saveAllItemsForDrop();
 				}
@@ -215,6 +219,14 @@ public class MekCentrifugeBlock<TILE extends TileEntityMekanism, TYPE extends Bl
 			@Nullable LivingEntity placer, ItemStack stack) {
 		super.setPlacedBy(level, pos, state, placer, stack);
 		if (level.getBlockEntity(pos) instanceof TileEntityUpdateable updateable) {
+			if (!level.isClientSide) {
+				if (updateable instanceof TileEntityMekCentrifuge centrifuge) {
+					centrifuge.productivebeesgenesis$getPbProcessor().bindLegacyInputsFromPlacedItem(stack);
+				} else if (updateable instanceof AbstractMekCentrifugeFactory factory) {
+					factory.productivebeesgenesis$getPbProcessor().bindLegacyInputsFromPlacedItem(stack);
+				}
+			}
+
 			// 设置安全系统拥有者（参考BlockMekanism.setPlacedBy）
 			if (updateable instanceof ISecurityTile securityTile
 					&& securityTile.getOwnerUUID() == null && placer != null) {

@@ -1,7 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import com.ayoshiko.productivebeesgenesis.util.UselessByproductUpgradeHelper;
@@ -10,10 +10,12 @@ import cy.jdkdigital.productivebees.init.ModFluids;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.fluid.IExtendedFluidTank;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.fluids.FluidStack;
 
 /**
@@ -30,7 +32,7 @@ import net.minecraftforge.fluids.FluidStack;
 	 * <b>性能优化：</b>缓存流体槽满载状态，避免循环内重复调用
 	 * {@link IExtendedFluidTank#getFluidAmount()} 和 {@link IExtendedFluidTank#getCapacity()}。
 	 * <p>
-	 * <b>线程安全：</b>方块实体在服务端单线程执行，volatile 保证可见性即可，无需 synchronized。
+	 * <b>线程安全：</b>缓存只由服务端线程读取和失效。
 	 *
 	 * @since 1.0.0
 	 */
@@ -62,18 +64,28 @@ public class MyriadFluidOutputHandler {
 	/** 日志前缀（区分原版/ME/EME工厂） */
 	private final String logPrefix;
 
-	/** 每进程的流体诊断日志冷却器 — 避免流体不产出时 WARN 刷屏 */
-	private final LogThrottle[] fluidDiagThrottles;
-	private final long[] pendingFluidAmounts;
+	private final FluidFailure[] fluidFailures;
 
-	/**
-	 * Task 3 性能优化：每 tick 缓存的流体槽满载状态
-	 * <br/>
-	 * 避免循环内重复调用 {@link IExtendedFluidTank#getFluidAmount()} 和
-	 * {@link IExtendedFluidTank#getCapacity()}。在 {@link #initFluidTankFullCache()} 中计算，
-	 * {@link #insertFluidOutput} 后通过 {@link #refreshFluidTankFullCache()} 更新。
-	 */
-	private volatile boolean cachedFluidTankFull = false;
+	private static final class FluidFailure {
+		final String phase;
+		final Throwable cause;
+		final ItemStack input;
+		final ResourceLocation recipe;
+		long repeats;
+		long lastSummaryNanos = System.nanoTime();
+
+		FluidFailure(String phase, Throwable cause, ItemStack input, ResourceLocation recipe) {
+			this.phase = phase;
+			this.cause = cause;
+			this.input = input.copyWithCount(1);
+			this.recipe = recipe;
+		}
+	}
+	private final long[] pendingFluidAmounts;
+	private Tag invalidPendingFluid;
+
+	/** 本地输出资格共享同刻快照，真实流体交付后失效，下一次资格查询再计算。 */
+	private boolean cachedFluidTankFull;
 	private long lastFullCacheTick = Long.MIN_VALUE;
 
 	/**
@@ -89,11 +101,8 @@ public class MyriadFluidOutputHandler {
 		this.context = context;
 		this.recipeFinder = recipeFinder;
 		this.logPrefix = logPrefix;
-		this.fluidDiagThrottles = new LogThrottle[processes];
+		this.fluidFailures = new FluidFailure[processes];
 		this.pendingFluidAmounts = new long[processes];
-		for (int i = 0; i < processes; i++) {
-			this.fluidDiagThrottles[i] = new LogThrottle();
-		}
 	}
 
 	/**
@@ -131,23 +140,8 @@ public class MyriadFluidOutputHandler {
 		return cachedFluidTankFull;
 	}
 
-	/**
-	 * 刷新流体槽满载缓存（在 insertFluidOutput 后调用）
-	 * <br/>
-	 * insertFluidOutput 通过 tank.insert 改变流体槽内容，可能使槽变满。
-	 * 调用此方法更新缓存，避免循环内 isFluidTankFull() 返回 stale 值。
-	 * fluidOutputTank() 为 O(1) 字段访问，每次产物插入后调用一次无性能影响。
-	 * <p>
-	 * Task 4 修复:使用复合判断,与 initFluidTankFullCache 保持一致。
-	 */
-	public void refreshFluidTankFullCache() {
-		if (context.suppressesUselessByproducts()) {
-			cachedFluidTankFull = false;
-			return;
-		}
-		cachedFluidTankFull = context.areAllFluidTanksFull() && !context.canAllocateNewFluidTank();
-		Level level = context.level();
-		lastFullCacheTick = level == null ? Long.MIN_VALUE : level.getGameTime();
+	void invalidateFluidTankFullCache() {
+		lastFullCacheTick = Long.MIN_VALUE;
 	}
 
 	/**
@@ -216,8 +210,11 @@ public class MyriadFluidOutputHandler {
 	 */
 	public InsertResult insertFluidOutput(ItemStack input, long amount, int processIndex) {
 		if (amount <= 0) {
-			logThrottledWarn(processIndex,
-					"{}insertFluidOutput 跳过：amount<=0 amount={} input={}", logPrefix, amount, input);
+			if (DevModeManager.isLoggingEnabled("centrifuge_batch")) {
+				LogThrottle.infoWithCooldown("myriad_empty_fluid_batch", 60_000L,
+						"[DEV][centrifuge_batch] {}流体批次为空，车道 {}，amount={} input={}",
+						logPrefix, processIndex, amount, input);
+			}
 			return InsertResult.COMPLETE;
 		}
 		// Task 8 修复：万象创世蜜脾没有 PB CentrifugeRecipe（其产物是动态随机蜜脾），
@@ -264,9 +261,10 @@ public class MyriadFluidOutputHandler {
 		long localAmount = Math.min(amount, availableLocalCapacity(tank, fluid));
 		int offeredAmount = SaturatingMath.saturatingToInt(localAmount);
 		if (offeredAmount <= 0) return 0L;
-		FluidStack scaledFluid = com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(fluid, offeredAmount);
+		FluidStack scaledFluid = ForgeFluidStacks.copyWithAmount(fluid, offeredAmount);
 		FluidStack remainder = tank.insert(scaledFluid, Action.EXECUTE, AutomationType.INTERNAL);
 		long inserted = scaledFluid.getAmount() - (remainder.isEmpty() ? 0L : remainder.getAmount());
+		if (inserted > 0L) invalidateFluidTankFullCache();
 		if (inserted > 0L && LocalFluidDrainPolicy.shouldDrainAfterCommit(
 				tank.getNeeded(), amount)) {
 			context.productivebeesgenesis$onLocalFluidOutputCommitted();
@@ -275,12 +273,9 @@ public class MyriadFluidOutputHandler {
 	}
 
 	public boolean flushPendingFluid(int processIndex) {
+		if (invalidPendingFluid != null) return false;
 		long pending = pendingFluidAmounts[processIndex];
 		if (pending <= 0L) return true;
-		if (context.suppressesUselessByproducts()) {
-			setPendingFluid(processIndex, 0L);
-			return true;
-		}
 
 		FluidStack honey = new FluidStack(ModFluids.HONEY.get(), 1);
 		if (context.productivebeesgenesis$isDirectAeOutputEnabled()) {
@@ -314,17 +309,32 @@ public class MyriadFluidOutputHandler {
 		context.productivebeesgenesis$markForSave();
 	}
 
+	public boolean hasUnresolvedState() {
+		return invalidPendingFluid != null;
+	}
+
 	public void saveAdditional(CompoundTag nbt) {
-		nbt.putLongArray(NBT_PENDING_FLUID, pendingFluidAmounts);
+		if (invalidPendingFluid != null) nbt.put(NBT_PENDING_FLUID, invalidPendingFluid.copy());
+		else nbt.putLongArray(NBT_PENDING_FLUID, pendingFluidAmounts);
 	}
 
 	public void loadAdditional(CompoundTag nbt) {
-		if (!nbt.contains(NBT_PENDING_FLUID, Tag.TAG_LONG_ARRAY)) return;
-		long[] saved = nbt.getLongArray(NBT_PENDING_FLUID);
-		int length = Math.min(saved.length, pendingFluidAmounts.length);
-		for (int i = 0; i < length; i++) {
-			pendingFluidAmounts[i] = Math.max(0L, saved[i]);
+		java.util.Arrays.fill(pendingFluidAmounts, 0);
+		invalidPendingFluid = null;
+		Tag raw = nbt.get(NBT_PENDING_FLUID);
+		if (raw == null) return;
+		if (!(raw instanceof net.minecraft.nbt.LongArrayTag values)) {
+			invalidPendingFluid = raw.copy();
+			return;
 		}
+		long[] saved = values.getAsLongArray();
+		for (int process = 0; process < saved.length; process++) {
+			if (saved[process] < 0 || process >= pendingFluidAmounts.length && saved[process] > 0) {
+				invalidPendingFluid = raw.copy();
+				return;
+			}
+		}
+		System.arraycopy(saved, 0, pendingFluidAmounts, 0, Math.min(saved.length, pendingFluidAmounts.length));
 	}
 
 	/**
@@ -346,17 +356,19 @@ public class MyriadFluidOutputHandler {
 	 * @param processIndex 进程索引（用于日志冷却）
 	 * @return 解析出的流体输出栈（非 EMPTY）
 	 */
-	private FluidStack resolveFluidOutput(ItemStack input, int processIndex) {
+	FluidStack resolveFluidOutput(ItemStack input, int processIndex) {
 		// 路径 1：万象创世蜜脾/蜜脾块 — 无 PB 配方，蜂蜜为固定副产物
 		// v13 修复：与 PB 原版蜜脾(100mB)/蜜脾块(400mB)标准对齐,4 倍比例
 		// 之前硬编码 250mB 导致：1) 蜜脾产出比 PB 原版多 150mB；2) 蜜脾块产出比 PB 原版少 150mB
 		boolean isCombBlock = MyriadCreationsEventHandler.isMyriadCreationsCombBlock(input);
 		boolean isHoneycomb = MyriadCreationsEventHandler.isMyriadCreationsHoneycomb(input);
 		if (isCombBlock) {
+			completeFluidRecovery(processIndex);
 			// 蜜脾块 = 4 个蜜脾,流体产出 4 × 100mB = 400mB
 			return new FluidStack(ModFluids.HONEY.get(), 400);
 		}
 		if (isHoneycomb) {
+			completeFluidRecovery(processIndex);
 			// 蜜脾 = 100mB,与 PB 原版 honeycomb.json 标准一致
 			return new FluidStack(ModFluids.HONEY.get(), 100);
 		}
@@ -372,17 +384,15 @@ public class MyriadFluidOutputHandler {
 					// 直接访问 fluidOutput 字段构造 FluidStack 作为 fallback
 					fluidOutput = extractFluidFromIngredient(recipe);
 				}
+				completeFluidRecovery(processIndex);
 				if (!fluidOutput.isEmpty()) return fluidOutput;
-			} catch (RuntimeException e) {
-				LogThrottle.warn("fluid_output_lookup",
-						"PB 配方流体输出查询异常，不生成流体：recipe={}, error={}", recipeHolder.getId(), e.toString());
+			} catch (RuntimeException | LinkageError failure) {
+				reportFluidFailure(processIndex, input, recipeHolder.getId(), "流体配方查询", failure);
 			}
 		} else {
 			// 普通 PB 蜜脾查找失败 — 真正异常（非万象创世场景），保留 WARN 日志。
 			// 没有可验证的配方时不能伪造蜂蜜输出。
-			logThrottledWarn(processIndex,
-					"{}resolveFluidOutput 未找到PB配方（非万象创世蜜脾），不生成流体：input={}",
-					logPrefix, input);
+			reportFluidFailure(processIndex, input, null, "缺少流体配方", null);
 		}
 		// 普通 PB 配方没有流体输出时必须返回 EMPTY。蜂蜜只属于万象创世固定副产物，
 		// 不能因为配方缺少 fluid 字段而隐式生成 250 mB 蜂蜜。
@@ -398,34 +408,41 @@ public class MyriadFluidOutputHandler {
 	 * @return 构造的 FluidStack，若 ingredient 无匹配流体则返回 EMPTY
 	 */
 	private FluidStack extractFluidFromIngredient(CentrifugeRecipe recipe) {
-		try {
-			return com.ayoshiko.productivebeesgenesis.util.PbRecipeOutputs.fluid(recipe.fluidOutput);
-		} catch (Exception e) {
-			LogThrottle.warn("fluid_extract", "extractFluidFromIngredient 异常: {}", e.getMessage());
-			return FluidStack.EMPTY;
+		return com.ayoshiko.productivebeesgenesis.util.PbRecipeOutputs.fluid(recipe);
+	}
+
+	private void reportFluidFailure(int lane, ItemStack input, ResourceLocation recipe, String phase, Throwable failure) {
+		FluidFailure first = fluidFailures[lane];
+		if (first == null) {
+			first = new FluidFailure(phase, failure, input, recipe);
+			fluidFailures[lane] = first;
+			LogThrottle.warnWithCooldown("myriad_fluid_query_failure", 60_000L,
+					"{}流体查询失败，车道 {}，位置 {}，阶段 {}，配方 {}，输入 {}；保留原首因",
+					logPrefix, lane, context instanceof BlockEntity entity ? entity.getBlockPos() : null,
+					first.phase, first.recipe, first.input, first.cause);
+			return;
+		}
+		first.repeats++;
+		long now = System.nanoTime();
+		if (now - first.lastSummaryNanos >= 60_000_000_000L) {
+			first.lastSummaryNanos = now;
+			LogThrottle.warnWithCooldown("myriad_fluid_query_failure", 60_000L,
+					"{}流体查询持续失败，车道 {}，位置 {}，原阶段 {}，配方 {}，首因 {}，期间重复 {} 次",
+					logPrefix, lane, context instanceof BlockEntity entity ? entity.getBlockPos() : null,
+					first.phase, first.recipe, first.cause == null ? "缺少配方" : first.cause.toString(), first.repeats);
 		}
 	}
 
-	/**
-	 * 记录流体诊断 WARN 日志（带冷却和抑制计数）
-	 * <br/>
-	 * L-28 修复：冷却期内仅计数不输出，冷却结束后输出日志并附加上次抑制次数，
-	 * 避免 256x 加速下多进程同时阻塞时 WARN 刷屏。
-	 *
-	 * @param processIndex 进程索引
-	 * @param pattern      日志消息模板（SLF4J 风格 {}）
-	 * @param args         模板参数
-	 */
-	private void logThrottledWarn(int processIndex, String pattern, Object... args) {
-		Level level = context.level();
-		if (level == null) return;
-		long currentTick = level.getGameTime();
-		LogThrottle throttle = fluidDiagThrottles[processIndex];
-		if (throttle.canLog(currentTick)) {
-			throttle.logged(currentTick);
-			ProductiveBeesGenesis.LOGGER.warn(pattern, args);
-		} else {
-			throttle.incrementSuppressed();
-		}
+	private void completeFluidRecovery(int lane) {
+		FluidFailure first = fluidFailures[lane];
+		if (first == null) return;
+		fluidFailures[lane] = null;
+		LogThrottle.infoWithCooldown("myriad_fluid_query_recovery", 60_000L,
+				"{}流体查询已恢复，车道 {}，位置 {}，原阶段 {}，期间重复 {} 次",
+				logPrefix, lane, context instanceof BlockEntity entity ? entity.getBlockPos() : null, first.phase, first.repeats);
+	}
+
+	void clearTransientFailures() {
+		java.util.Arrays.fill(fluidFailures, null);
 	}
 }

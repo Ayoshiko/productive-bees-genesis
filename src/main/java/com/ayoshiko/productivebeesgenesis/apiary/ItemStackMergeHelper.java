@@ -38,6 +38,7 @@ import java.util.Map;
 	 * </ul>
 	 */
 public final class ItemStackMergeHelper {
+	static final int MAX_GENERATED_STACKS = 4096;
 
 	/** 工具类禁止实例化 */
 	private ItemStackMergeHelper() {
@@ -152,10 +153,27 @@ public final class ItemStackMergeHelper {
 		for (ItemStack stack : group) {
 			totalCount = SaturatingMath.saturatingAdd(totalCount, stack.getCount());
 		}
-		// int 溢出保护：超过上限的部分拆成后续栈，数量零丢失
+		appendBulkCount(result, first, totalCount);
+	}
+
+	/** 在采样或拆栈前限制单次对象展开；失败由原已付周期保管，不截断数量。 */
+	public static long bulkStackCount(long totalCount) {
+		return totalCount <= 0 ? 0 : (totalCount - 1) / Integer.MAX_VALUE + 1;
+	}
+
+	public static void checkBulkCount(int existingStacks, long totalCount) {
+		long required = bulkStackCount(totalCount);
+		if (required > MAX_GENERATED_STACKS - (long) existingStacks) {
+			throw new ArithmeticException("Generated item batch exceeds stack expansion budget");
+		}
+	}
+
+	/** 仅在 ItemStack 的 int 数量边界拆栈，保留完整聚合数量及组件。 */
+	public static void appendBulkCount(List<ItemStack> result, ItemStack template, long totalCount) {
+		checkBulkCount(result.size(), totalCount);
 		while (totalCount > 0L) {
 			int count = (int) Math.min(totalCount, Integer.MAX_VALUE);
-			result.add(first.copyWithCount(count));
+			result.add(template.copyWithCount(count));
 			totalCount -= count;
 		}
 	}

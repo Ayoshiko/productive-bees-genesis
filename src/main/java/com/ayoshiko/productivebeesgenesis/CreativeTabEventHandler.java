@@ -2,17 +2,16 @@ package com.ayoshiko.productivebeesgenesis;
 
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
-import cy.jdkdigital.productivebees.ProductiveBees;
 import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
+import cy.jdkdigital.productivebees.ProductiveBees;
 import cy.jdkdigital.productivebees.init.ModItems;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SpawnEggItem;
+import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
-import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -47,6 +46,19 @@ public final class CreativeTabEventHandler {
 	 */
 	@SubscribeEvent
 	public static void onBuildCreativeModeTabContents(BuildCreativeModeTabContentsEvent event) {
+		boolean beeTab = event.getTabKey().equals(ProductiveBees.TAB_KEY);
+		boolean eggsTab = event.getTabKey().equals(net.minecraft.world.item.CreativeModeTabs.SPAWN_EGGS);
+		if ((beeTab || eggsTab) && com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity.hasMigrations()) {
+			for (ItemStack stack : creativeEntries(event)) {
+				var id = PbDataComponents.rawBeeType(stack);
+				if (id == null && stack.getItem() instanceof SpawnEggItem) {
+					id = com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerEggs.bee(stack);
+				}
+				if (com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity.isAlias(id)) {
+					event.getEntries().remove(stack);
+				}
+			}
+		}
 		// 检查配置是否加载
 		if (!ModConfig.areServerSpecsLoaded()) {
 			return; // 配置未加载，不干预（保持默认行为）
@@ -54,15 +66,14 @@ public final class CreativeTabEventHandler {
 
 		if (ModConfig.SERVER.myriadCreationsEnabled.get()) {
 			// 万象创世启用：向 PB 创造栏添加蜜脾和蜜脾块
-			if (event.getTabKey().equals(ProductiveBees.TAB_KEY)) {
+			if (beeTab) {
 				addMyriadCreationsCombs(event);
 			}
 			return; // 启用时不执行移除逻辑
 		}
 
 		// 万象创世禁用：只处理 ProductiveBees 的标签页和刷怪蛋标签页
-		if (!event.getTabKey().equals(ProductiveBees.TAB_KEY)
-				&& !event.getTabKey().equals(net.minecraft.world.item.CreativeModeTabs.SPAWN_EGGS)) {
+		if (!beeTab && !eggsTab) {
 			return;
 		}
 
@@ -71,12 +82,11 @@ public final class CreativeTabEventHandler {
 				PBConstants.PRODUCTIVE_BEES_MOD_ID, "spawn_egg_" + PBConstants.MYRIADCREATIONS_TYPE.getPath());
 		var myriadSpawnEgg = BuiltInRegistries.ITEM.get(myriadSpawnEggId);
 
-		// 从父标签页中移除万象创世刷怪蛋
-		removeSpawnEggsFromList(creativeEntries(event), myriadSpawnEgg, event,
-			CreativeModeTab.TabVisibility.PARENT_TAB_ONLY);
-		// 从搜索标签页中移除万象创世刷怪蛋
-		removeSpawnEggsFromList(creativeEntries(event), myriadSpawnEgg, event,
-			CreativeModeTab.TabVisibility.SEARCH_TAB_ONLY);
+		for (ItemStack stack : creativeEntries(event)) {
+			if (!stack.isEmpty() && isMyriadCreationsSpawnEgg(stack, myriadSpawnEgg)) {
+				event.getEntries().remove(stack);
+			}
+		}
 	}
 
 	/**
@@ -105,7 +115,7 @@ public final class CreativeTabEventHandler {
 	 */
 	private static void safeAccept(BuildCreativeModeTabContentsEvent event, ItemStack stack) {
 		// 检查父标签页和搜索标签页是否已存在相同条目
-		if (containsStack(creativeEntries(event), stack) || containsStack(creativeEntries(event), stack)) {
+		if (containsStack(creativeEntries(event), stack)) {
 			return;
 		}
 		event.accept(stack);
@@ -126,25 +136,6 @@ public final class CreativeTabEventHandler {
 			}
 		}
 		return false;
-	}
-
-	/**
-	 * 从条目列表中移除万象创世蜜蜂的刷怪蛋
-	 * <br/>
-	 * 遍历列表的副本（避免并发修改），检查每个ItemStack，如果是万象创世刷怪蛋则调用event.remove()
-	 */
-	private static void removeSpawnEggsFromList(
-			Collection<ItemStack> entries,
-			net.minecraft.world.item.Item myriadSpawnEgg,
-			BuildCreativeModeTabContentsEvent event,
-			CreativeModeTab.TabVisibility visibility) {
-		// 遍历副本，避免 event.remove() 触发 ConcurrentModificationException
-		for (ItemStack stack : new ArrayList<>(entries)) {
-			if (stack.isEmpty()) continue;
-			if (isMyriadCreationsSpawnEgg(stack, myriadSpawnEgg)) {
-				event.getEntries().remove(stack);
-			}
-		}
 	}
 
 	/**

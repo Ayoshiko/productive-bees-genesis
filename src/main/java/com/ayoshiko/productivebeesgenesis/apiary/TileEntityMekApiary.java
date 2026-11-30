@@ -2,14 +2,18 @@ package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.mek.IMekApiaryTile;
+import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeEnergyScaling;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
 import com.ayoshiko.productivebeesgenesis.mek.MekCreativeEnergyHelper;
-import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeEnergyScaling;
 import com.ayoshiko.productivebeesgenesis.mek.MekUpgradeSupport;
-import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2FluidPusher;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2GridNodeManager;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputStateHolder;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.MekAe2LifecycleHandler;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.TileEntityElectricMachineAccessor;
+import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import cy.jdkdigital.productivelib.common.block.entity.UpgradeableBlockEntity;
@@ -17,6 +21,7 @@ import mekanism.api.IContentsListener;
 import mekanism.api.Upgrade;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
+import mekanism.api.providers.IBlockProvider;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.cache.CachedRecipe.OperationTracker.RecipeError;
 import mekanism.client.jei.MekanismJEIRecipeType;
@@ -32,10 +37,10 @@ import mekanism.common.recipe.lookup.cache.InputRecipeCache.SingleItem;
 import mekanism.common.tile.prefab.TileEntityElectricMachine;
 import mekanism.common.upgrade.IUpgradeData;
 import net.minecraft.core.BlockPos;
-import mekanism.api.providers.IBlockProvider;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -48,6 +53,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 
 /**
 	 * MEK通用机械蜂箱方块实体 — 继承 TileEntityElectricMachine，复用能量/侧面/升级/GUI 体系。
@@ -61,7 +67,8 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	/** 生产周期：1200 ticks = 60秒（MEK原版标准） */
 	public static final int APIARY_TICKS_REQUIRED = 1200;
 
-	private static final LogThrottle AE2_ERROR_THROTTLE = new LogThrottle(100L, 5000L);
+	private final ApiaryFailureLog[] routingFailures = new ApiaryFailureLog[5];
+	private boolean routedItemOutput;
 
 	protected ApiarySlotManager slotManager;
 	protected FeederSlotManager feederSlotManager;
@@ -166,10 +173,31 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	/** F4: 获取产物溢出缓冲区 — 供同包组件（NbtSerializer/TickHandler/SlotTickProcessor）访问 */
 	ApiaryOutputBuffer getOutputBuffer() { return outputBuffer; }
 	public ApiaryProductionState productionState() { return produceProcessor.production; }
-	public void retryOutputData() { outputBuffer.retryQuarantined(getLevel().registryAccess()); }
+	public ApiaryUpgradeRecovery upgradeRecovery() { return nbtSerializer.upgradeRecovery(); }
+	public void retryOutputData() {
+		outputBuffer.retryQuarantined(getLevel().registryAccess());
+		slotManager.retryInvalidBeeData();
+		nbtSerializer.retryInvalidFluidData(getLevel().registryAccess());
+	}
+
+	public boolean hasInvalidFluidData() {
+		return nbtSerializer != null && nbtSerializer.hasInvalidFluidData();
+	}
 	int pushGeneratedItemToAe(ItemStack stack) { return ae2HostAdapter.pushGeneratedItem(stack); }
+	long pushGeneratedItemToAe(ItemStack stack, long amount) {
+		return ae2HostAdapter.pushGeneratedItem(stack, amount);
+	}
 	long pushGeneratedFluidToAe(FluidStack stack, long amount) {
 		return ae2HostAdapter.pushGeneratedFluid(stack, amount);
+	}
+
+	/** 蜂箱使用自己的直出开关；本地罐排空仍遵守 AE 流体开关、预算和保管协议。 */
+	@Override
+	public void productivebeesgenesis$onLocalFluidOutputCommitted() {
+		if (isDirectAeOutputEnabled() || hasInvalidFluidData() || !Ae2IntegrationLoader.isAe2Loaded()) {
+			return;
+		}
+		Ae2FluidPusher.pushLocalTankContentsNow(this);
 	}
 
 	long getPendingHoneyFluidAmount() {
@@ -178,12 +206,13 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	@Nullable
 	FluidStack getPendingHoneyFluidTemplate() {
-		return pendingHoneyFluidTemplate == null ? null : com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(pendingHoneyFluidTemplate, 1);
+		return pendingHoneyFluidTemplate == null ? null : ForgeFluidStacks.copyWithAmount(pendingHoneyFluidTemplate, 1);
 	}
 
 	void addPendingHoneyFluid(FluidStack template, long amount) {
+		if (hasInvalidFluidData()) throw new IllegalStateException("Apiary fluid data is retained");
 		if (template == null || template.isEmpty() || amount <= 0) return;
-		FluidStack normalized = com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(template, 1);
+		FluidStack normalized = ForgeFluidStacks.copyWithAmount(template, 1);
 		if (pendingHoneyFluidTemplate == null || pendingHoneyFluidTemplate.isEmpty()) {
 			pendingHoneyFluidTemplate = normalized;
 		} else if (!com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.isSameFluid(pendingHoneyFluidTemplate, normalized)) {
@@ -207,7 +236,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 			pendingHoneyFluidTemplate = null;
 		} else {
 			pendingHoneyFluidAmount = amount;
-			pendingHoneyFluidTemplate = com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(template, 1);
+			pendingHoneyFluidTemplate = ForgeFluidStacks.copyWithAmount(template, 1);
 		}
 		boolean templateChanged = previousTemplate == null ? pendingHoneyFluidTemplate != null
 				: pendingHoneyFluidTemplate == null
@@ -298,7 +327,14 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 		ApiarySideConfigSupport.setupSideConfig(this);
 	}
 
-	/** 获取配方类型 — 占位返回SMELTING，蜂箱产出由 BeeProduceProcessor 处理 */
+	/** 蜂笼槽只参与蜜蜂交接；父 tick 的能量／弹出仍运行，但不能消费熔炼配方。 */
+	@Nullable
+	@Override
+	public ItemStackToItemStackRecipe getRecipe(int cacheIndex) {
+		return null;
+	}
+
+	/** 父类接口的类型占位；实际配方查询由 getRecipe 显式禁用。 */
 	@NotNull @Override
 	public IMekanismRecipeTypeProvider<ItemStackToItemStackRecipe,
 			SingleItem<ItemStackToItemStackRecipe>> getRecipeType() {
@@ -341,31 +377,64 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	/** Prepares AE2 only after this invocation wins the real-tick gate. */
 	void prepareAe2ForTick() {
-		try { ae2HostAdapter.tryConnectNode(); } catch (Exception | LinkageError e) { logAe2(e, "tryConnectNode"); }
-		try { ae2HostAdapter.refreshAe2ConfigCache(); } catch (Exception | LinkageError e) { logAe2(e, "refreshAe2ConfigCache"); }
+		try {
+			ae2HostAdapter.tryConnectNode();
+			if (routingFailures[0] != null && Ae2IntegrationLoader.isAe2Loaded()
+					&& Ae2GridNodeManager.getGridNodeState(this)
+					== Ae2GridNodeManager.STATE_ONLINE) {
+				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[0]);
+				routingFailures[0] = null;
+			}
+		} catch (Exception | LinkageError e) {
+			routingFailures[0] = ApiaryFailureLog.record(getBlockPos(), routingFailures[0], this, "ae2-connect", -1, e);
+		}
+		try {
+			if (ae2HostAdapter.refreshAe2ConfigCache()) {
+				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[1]);
+				routingFailures[1] = null;
+			}
+		} catch (Exception | LinkageError e) {
+			routingFailures[1] = ApiaryFailureLog.record(getBlockPos(), routingFailures[1], this, "ae2-config", -1, e);
+		}
 	}
 
 	/** Runs apiary post-production routing once for the selected real game tick. */
 	private void productivebeesgenesis$runPostProductionAe2() {
-		// LinkageError 兜底：NoClassDefFoundError 属 Error 非 Exception，原 catch 拦不住类加载失败；
-		// 漏守卫路径降级为节流日志而非 tick 崩溃（Issue #8 防御深度）
-		try { directEjectHandler.tryDirectEject(); } catch (Exception | LinkageError e) { logAe2(e, "tryDirectEject"); }
+		if (hasInvalidFluidData() || upgradeRecovery().blocked()) return;
+		try {
+			if (directEjectHandler.tryDirectEject()) {
+				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[2]);
+				routingFailures[2] = null;
+			}
+		} catch (Exception | LinkageError e) {
+			routingFailures[2] = ApiaryFailureLog.record(getBlockPos(), routingFailures[2], this, "direct-eject", -1, e);
+		}
 		// 缓冲区产物直通：在 AE 推送之前，先让相邻容器把积压产物取走
 		// （顺序与产出阶段一致：离心机直连 → 相邻容器直通 → AE）
-		try { directContainerOutput.drainBuffer(); } catch (Exception | LinkageError e) {
-			logAe2(e, "drainDirectContainerOutput");
+		try {
+			if (directContainerOutput.drainBuffer()) {
+				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[3]);
+				routingFailures[3] = null;
+			}
+		} catch (Exception | LinkageError e) {
+			routingFailures[3] = ApiaryFailureLog.record(getBlockPos(), routingFailures[3], this, "direct-container", -1, e);
 		}
-		try { ae2HostAdapter.pushOutputs(); } catch (Exception | LinkageError e) { logAe2(e, "pushOutputs"); }
+		try {
+			routedItemOutput = false;
+			ae2HostAdapter.pushOutputs();
+			if (routedItemOutput) {
+				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[4]);
+				routingFailures[4] = null;
+			}
+		} catch (Exception | LinkageError e) {
+			routingFailures[4] = ApiaryFailureLog.record(getBlockPos(), routingFailures[4], this, "ae2-output", -1, e);
+		}
 	}
-	private void logAe2(Throwable e, String n) {
-		// NPE 防御:getLevel() 在方块实体卸载后可能返回 null(参考 MEK BlockEntity 源码),
-		// tryLog 失败时降级为直接日志输出,避免日志记录本身引发二次异常
-		Level level = getLevel();
-		if (level != null) {
-			AE2_ERROR_THROTTLE.tryLog(level.getGameTime(), s -> ProductiveBeesGenesis.LOGGER.error("AE2 {} 异常", n, e));
-		} else {
-			ProductiveBeesGenesis.LOGGER.error("AE2 {} 异常(关卡已卸载,跳过节流)", n, e);
-		}
+
+	@Override
+	public void productivebeesgenesis$onAe2PushComplete(int pushedItems) {
+		IAe2OutputHostBase.super.productivebeesgenesis$onAe2PushComplete(pushedItems);
+		routedItemOutput |= pushedItems > 0;
 	}
 
 	/** 标记直连弹出检测为脏 — 委托 ApiaryDirectEjectHandler.markEjectDirty()，下 tick 立即执行 */
@@ -383,9 +452,14 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 		return directEjectHandler.transferProducedStacks(stacks);
 	}
 
+	long directTransferProducedToCentrifuges(ItemStack template, long amount, LongConsumer debit) {
+		return directEjectHandler.transferProduced(template, amount, debit);
+	}
+
 	/** Called when item-side routing changes, so same-tick direct-eject caches cannot stay stale. */
 	void onDirectEjectRoutingChanged() {
 		directEjectHandler.onRoutingConfigChanged();
+		if (produceProcessor != null) produceProcessor.onOutputRoutingChanged();
 	}
 
 	/** Called by every physical output slot, including changes made by external automation. */
@@ -575,8 +649,18 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	@Override public void saveAdditional(CompoundTag nbt) { saveAdditional(nbt, portRegistryAccess()); }
 	public void saveAdditional(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
-		super.saveAdditional(nbt);
-		ApiaryTilePersistence.saveAdditional(this, nbt, provider);
+		upgradeRecovery().save(nbt);
+		try {
+			super.saveAdditional(nbt);
+			ApiaryTilePersistence.saveAdditional(this, nbt, provider);
+		} catch (RuntimeException | LinkageError failure) {
+			if (!upgradeRecovery().blocked()) {
+				throw failure;
+			}
+			upgradeRecovery().fail(failure);
+			upgradeRecovery().save(nbt);
+			ProductiveBeesGenesis.LOGGER.error("蜂箱升级保管期间保存局部状态失败，原快照仍保留：{}", getBlockPos(), failure);
+		}
 	}
 
 	@NotNull @Override
@@ -586,8 +670,17 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	@Override public void load(CompoundTag nbt) { loadAdditional(nbt, portRegistryAccess()); }
 	public void loadAdditional(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
-		super.load(nbt);
-		ApiaryTilePersistence.loadAdditional(this, nbt, provider);
+		upgradeRecovery().load(nbt);
+		try {
+			super.load(nbt);
+			ApiaryTilePersistence.loadAdditional(this, nbt, provider);
+		} catch (RuntimeException | LinkageError failure) {
+			if (!upgradeRecovery().blocked()) {
+				throw failure;
+			}
+			upgradeRecovery().fail(failure);
+			ProductiveBeesGenesis.LOGGER.error("蜂箱升级保管期间加载局部状态失败，禁止自动重放：{}", getBlockPos(), failure);
+		}
 	}
 
 	/** 保存PB升级数量映射 — protected 供工厂版子类调用 */
@@ -626,7 +719,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	@Override public void parseUpgradeData(IUpgradeData data) { parseUpgradeData(portRegistryAccess(), data); }
 	public void parseUpgradeData(HolderLookup.Provider provider, @NotNull IUpgradeData upgradeData) {
-		if (!ApiaryTilePersistence.applyUpgradeData(this, provider, upgradeData)) {
+		if (ApiaryTilePersistence.applyUpgradeData(this, provider, upgradeData) == ApiaryNbtSerializer.UpgradeResult.NOT_HANDLED) {
 			super.parseUpgradeData(upgradeData);
 		}
 	}
@@ -783,9 +876,10 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	public void setConfigurationData(@NotNull HolderLookup.Provider provider,
 			@Nullable net.minecraft.world.entity.player.Player player,
 			@NotNull CompoundTag data) {
-		super.setConfigurationData(player, data);
+		if (ApiaryTilePersistence.setConfigurationData(this, player, data)) {
+			super.setConfigurationData(player, data);
 		readSustainedData(portRegistryAccess(), data);
-		ApiaryTilePersistence.setConfigurationData(this, provider, player, data);
+		}
 	}
 
 	/** 保存AE2 per-tile状态到NBT — 供 ApiaryNbtSerializer 扳手拆卸持久化调用 */
@@ -795,8 +889,23 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	// ===== AE2 生命周期与 IAe2OutputHostBase 实现 — 委托给 ae2HostAdapter =====
 
+	@Override
+	public void onLoad() {
+		super.onLoad();
+		if (level instanceof ServerLevel) {
+			try {
+				upgradeRecovery().settleIntactSource(level.registryAccess());
+			} catch (RuntimeException | LinkageError failure) {
+				upgradeRecovery().fail(failure);
+				ProductiveBeesGenesis.LOGGER.error("蜂箱旧升级源端核对失败，原记录继续保管：{}", getBlockPos(), failure);
+			}
+		}
+	}
+
 	@Override public void clearRemoved() { super.clearRemoved(); ae2HostAdapter.prepareForLoad(); }
 	@Override public void setRemoved() {
+		outputBuffer.stopRecovery();
+		produceProcessor.outputEvidence.clear();
 		super.setRemoved();
 		// 模块 2 修复（v2.4 最终版）：移除 outputBuffer.dumpToWorld 调用
 		// v2.3 的 dumpToWorld 是项目中唯一的 Block.popResource 源，导致创造模式/镐子破坏时
@@ -806,7 +915,12 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 		// onRemove 中的 saveAllItemsForDrop 仍保留，作为防御性措施清空槽位，防止未来引入新的 popResource 路径。
 		ae2HostAdapter.destroyForRemoval();
 	}
-	@Override public void onChunkUnloaded() { super.onChunkUnloaded(); ae2HostAdapter.destroyForChunkUnload(); }
+	@Override public void onChunkUnloaded() {
+		outputBuffer.stopRecovery();
+		produceProcessor.outputEvidence.clear();
+		super.onChunkUnloaded();
+		ae2HostAdapter.destroyForChunkUnload();
+	}
 	@Override public MekAe2LifecycleHandler productivebeesgenesis$getAe2LifecycleHandler(
 	) {
 		return ae2HostAdapter.getAe2LifecycleHandler();
@@ -886,7 +1000,9 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	}
 	@Override public IExtendedFluidTank fluidOutputTank() { return ae2HostAdapter.getPbRecipeAdapter().fluidOutputTank(); }
 	@Override public int baseTicksRequired() { return ae2HostAdapter.getPbRecipeAdapter().baseTicksRequired(); }
-	@Override public boolean canFunction() { return ae2HostAdapter.getPbRecipeAdapter().canFunction(); }
+	@Override public boolean canFunction() {
+		return (nbtSerializer == null || !upgradeRecovery().blocked()) && ae2HostAdapter.getPbRecipeAdapter().canFunction();
+	}
 	@Override public void setPbActiveState(boolean active, int process) {
 		ae2HostAdapter.getPbRecipeAdapter().setPbActiveState(active, process);
 	}

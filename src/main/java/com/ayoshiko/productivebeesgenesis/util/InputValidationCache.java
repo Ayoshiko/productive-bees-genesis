@@ -1,16 +1,19 @@
 package com.ayoshiko.productivebeesgenesis.util;
 
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.port.NbtStacks;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import net.minecraft.world.level.Level;
 
 import javax.annotation.Nullable;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -22,11 +25,10 @@ import java.util.function.Supplier;
 	 * 默认保留最近 {@value #DEFAULT_MAX_ENTRIES} 个输入，覆盖最高等级工厂的双倍候选窗口，
 	 * 避免多进程工厂交替输入时缓存槽位互相驱逐。
 	 * <p>
-	 * <b>缓存键优化</b>：使用 {@link InputFingerprint}（Item + beeType）替代完整
-	 * {@link ItemStack#isSameItemAndComponents} 比对，避免 owo {@code DerivedComponentMap.hashCode()}
-	 * 和 {@code PatchedDataComponentMap.hashCode()} 的高昂开销。
-	 * 对于 configurable_honeycomb / configurable_comb_block，只需比较 Item + bee_type 即可唯一确定身份；
-	 * 其他物品使用官方组件哈希，保证带数据组件的物品不会错误共享结果。
+	 * {@link InputFingerprint} 保留完整组件身份；PB 蜜脾按 Item + bee_type 计算轻量哈希，
+	 * 同一哈希桶内仍比较全部组件，正、负结果都不会跨组件输入复用。
+	 * 查询键只用于本次查找；命中不复制组件，未命中才封存组件快照。
+	 * 普通物品没有组件补丁时跳过完整组件哈希，带补丁时使用官方哈希分桶。
 	 * <p>
 	 * 支持两种缓存粒度：
 	 * <ul>
@@ -34,7 +36,7 @@ import java.util.function.Supplier;
 	 *   <li>{@link #getResult} — 缓存完整 {@link ValidationResult}（包含配方/蜜蜂类型/是否蜜脾块），
 	 *       供 {@code tryProcessPbRecipe} 等需要配方信息的路径直接复用，避免重复 {@code findPbRecipe}</li>
 	 * </ul>
-	 * 缓存有效期默认 100 tick（约 5 秒），升级/配方重载等导致的语义变化会在下次 tick 后自动反映。
+	 * 缓存有效期默认 100 tick（约 5 秒）；世界或配方/标签代际变化在下次查询立即失效。
 	 * 线程安全：方块实体在服务端单线程执行，无需同步锁。
 	 *
 	 * @author ayoshiko
@@ -57,33 +59,103 @@ public class InputValidationCache {
 	 */
 	private static final int DEFAULT_MAX_ENTRIES = 64;
 
-	/**
-	 * 输入指纹 — Item + beeType + 通用组件哈希，不含 count
-	 * <br/>
-	 * 与 {@link ItemStack#isSameItemSameComponents} 语义近似（不比较 count），
-	 * 但对 configurable_honeycomb / configurable_comb_block 只比较 bee_type，
-	 * 跳过其他数据组件的哈希计算（这些物品除 bee_type 外组件固定）。
-	 * 其他物品保留组件哈希，避免同一 Item 的不同数据组件错误共享配方结果。
-	 */
-	private record InputFingerprint(Item item, @Nullable ResourceLocation beeType, int componentHash) {
-		static final InputFingerprint EMPTY = new InputFingerprint(Items.AIR, null, 0);
+	/** 不含数量的完整输入身份；查询对象永远不进入缓存，存储键持有写时复制快照。 */
+	private interface InputIdentity {
+		Item item();
+		@Nullable ResourceLocation beeType();
+		CompoundTag components();
+		int componentHash();
+	}
 
-		/** 从 ItemStack 提取指纹（空栈返回 EMPTY 常量） */
-		static InputFingerprint of(ItemStack stack) {
-			if (stack.isEmpty()) {
-				return EMPTY;
-			}
-			Item item = stack.getItem();
-			// configurable_honeycomb / configurable_comb_block 提取 bee_type 作为身份的一部分（缓存物品引用，避免每次 DeferredHolder.value）
-			if (item == PbCombItemRefs.honeycomb() || item == PbCombItemRefs.combBlock()) {
-				return new InputFingerprint(item, PbDataComponents.getBeeType(stack), 0);
-			}
-			// 普通熔炼原料通常没有组件补丁；同 Item 的默认组件固定，无需每次计算完整组件哈希。
-			if (!stack.hasTag()) {
-				return new InputFingerprint(item, null, 0);
-			}
-			return new InputFingerprint(item, null, java.util.Objects.hash(stack.getItem(), stack.getTag()));
+	private record InputFingerprint(Item item, @Nullable ResourceLocation beeType,
+			CompoundTag components, int componentHash) implements InputIdentity {
+		static final InputFingerprint EMPTY = new InputFingerprint(Items.AIR, null, new CompoundTag(), 0);
+
+		@Override
+		public int hashCode() {
+			return identityHash(this);
 		}
+
+		@Override
+		public boolean equals(Object other) {
+			return sameIdentity(this, other);
+		}
+	}
+
+	/** 只在 Map.get 期间持有原组件引用，避免每条产线命中都构造指纹和补丁。 */
+	private static final class InputLookup implements InputIdentity {
+		private Item item;
+		private ResourceLocation beeType;
+		private CompoundTag components;
+		private int componentHash;
+
+		void prepare(ItemStack stack) {
+			item = stack.getItem();
+			components = StackTags.view(stack);
+			if (item == PbCombItemRefs.honeycomb() || item == PbCombItemRefs.combBlock()) {
+				beeType = PbDataComponents.getBeeType(stack);
+				componentHash = 0;
+			} else {
+				beeType = null;
+				componentHash = !stack.hasTag() ? 0 : NbtStacks.hash(stack);
+			}
+		}
+
+		InputFingerprint snapshot() {
+			if (item == Items.AIR && components.isEmpty()) return InputFingerprint.EMPTY;
+			CompoundTag snapshot = components.copy();
+			return new InputFingerprint(item, beeType, snapshot, componentHash);
+		}
+
+		void clear() {
+			item = null;
+			beeType = null;
+			components = null;
+			componentHash = 0;
+		}
+
+		@Override
+		public Item item() {
+			return item;
+		}
+
+		@Override
+		public ResourceLocation beeType() {
+			return beeType;
+		}
+
+		@Override
+		public CompoundTag components() {
+			return components;
+		}
+
+		@Override
+		public int componentHash() {
+			return componentHash;
+		}
+
+		@Override
+		public int hashCode() {
+			return identityHash(this);
+		}
+
+		@Override
+		public boolean equals(Object other) {
+			return sameIdentity(this, other);
+		}
+	}
+
+	private static int identityHash(InputIdentity input) {
+		int hash = 31 * input.item().hashCode() + (input.beeType() == null ? 0 : input.beeType().hashCode());
+		return 31 * hash + input.componentHash();
+	}
+
+	private static boolean sameIdentity(InputIdentity first, Object other) {
+		if (first == other) return true;
+		return other instanceof InputIdentity second && first.item() == second.item()
+				&& Objects.equals(first.beeType(), second.beeType())
+				&& first.componentHash() == second.componentHash()
+				&& first.components().equals(second.components());
 	}
 
 	/**
@@ -104,6 +176,9 @@ public class InputValidationCache {
 	private final int ttlTicks;
 	private final Map<InputFingerprint, CacheEntry> entries;
 	private long generation;
+	private Level cachedLevel;
+	private long recipeVersion = Long.MIN_VALUE;
+	private final InputLookup reusableLookup = new InputLookup();
 
 	private static final class CacheEntry {
 		private final ValidationResult result;
@@ -152,9 +227,8 @@ public class InputValidationCache {
 	 * 命中时直接返回 {@link ValidationResult}，调用方可读取 {@code recipe()} / {@code beeType()} 等，
 	 * 避免 {@code findPbRecipe} 重复调用。
 	 * <p>
-	 * 仅使用指纹比对（Item + bee_type）作为缓存命中条件，不再使用引用相等短路。
-	 * 修复产物锁定 bug：Mekanism 槽位 ItemStack 引用可能不变但内容变化（自动化模组修改 bee_type），
-	 * 引用相等短路会错误返回缓存结果。指纹提取开销极低（仅读取 Item 和 bee_type 组件），可接受。
+	 * 指纹保存完整组件快照；槽位复用同一 ItemStack 并修改 bee_type 或其它组件时，
+	 * 原缓存键不会随栈变化，必须按新的完整身份重新校验。
 	 *
 	 * @param level     世界（用于获取当前游戏刻），为 null 时直接走校验
 	 * @param input     输入物品
@@ -166,15 +240,24 @@ public class InputValidationCache {
 		if (level == null || input == null) {
 			return validator.get();
 		}
+		long version = refreshContext(level);
 		long now = level.getGameTime();
-		// 指纹比对（轻量 key，避免 isSameItemSameComponents 的全组件哈希）
-		InputFingerprint fp = InputFingerprint.of(input);
-		CacheEntry hit = findFreshEntry(fp, now);
-		if (hit != null) return hit.result;
-		// 未命中 — 重新校验并缓存指纹
+		InputFingerprint fp;
+		InputLookup lookup = reusableLookup;
+		try {
+			lookup.prepare(input);
+			CacheEntry hit = findFreshEntry(lookup, now);
+			if (hit != null) return hit.result;
+			// 校验回调可能改原栈或嵌套查询；必须先封存当前完整身份。
+			fp = lookup.snapshot();
+		} finally {
+			lookup.clear();
+		}
 		long validationGeneration = generation;
 		ValidationResult result = validator.get();
-		if (generation == validationGeneration) entries.put(fp, new CacheEntry(result, now));
+		if (generation == validationGeneration && version == ProductiveBeesGenesis.RECIPE_VERSION.get()) {
+			entries.put(fp, new CacheEntry(result, now));
+		}
 		return result;
 	}
 
@@ -193,20 +276,37 @@ public class InputValidationCache {
 		if (level == null || input == null) {
 			return validator.get();
 		}
+		long version = refreshContext(level);
 		long now = level.getGameTime();
-		// 指纹比对
-		InputFingerprint fp = InputFingerprint.of(input);
-		CacheEntry hit = findFreshEntry(fp, now);
-		if (hit != null) return hit.result.valid();
+		InputFingerprint fp;
+		InputLookup lookup = reusableLookup;
+		try {
+			lookup.prepare(input);
+			CacheEntry hit = findFreshEntry(lookup, now);
+			if (hit != null) return hit.result.valid();
+			fp = lookup.snapshot();
+		} finally {
+			lookup.clear();
+		}
 		long validationGeneration = generation;
 		boolean result = validator.get();
-		if (generation == validationGeneration) {
+		if (generation == validationGeneration && version == ProductiveBeesGenesis.RECIPE_VERSION.get()) {
 			entries.put(fp, new CacheEntry(new ValidationResult(result, null, null, false), now));
 		}
 		return result;
 	}
 
-	private CacheEntry findFreshEntry(InputFingerprint fingerprint, long now) {
+	private long refreshContext(Level level) {
+		long version = ProductiveBeesGenesis.RECIPE_VERSION.get();
+		if (cachedLevel != level || recipeVersion != version) {
+			clear();
+			cachedLevel = level;
+			recipeVersion = version;
+		}
+		return version;
+	}
+
+	private CacheEntry findFreshEntry(InputLookup fingerprint, long now) {
 		CacheEntry entry = entries.get(fingerprint);
 		return entry != null && now >= entry.cachedAt && now - entry.cachedAt < ttlTicks ? entry : null;
 	}
@@ -215,5 +315,7 @@ public class InputValidationCache {
 	public void clear() {
 		generation++;
 		entries.clear();
+		cachedLevel = null;
+		recipeVersion = Long.MIN_VALUE;
 	}
 }

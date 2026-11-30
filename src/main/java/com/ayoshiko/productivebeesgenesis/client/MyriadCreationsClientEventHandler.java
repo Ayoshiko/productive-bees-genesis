@@ -2,14 +2,16 @@ package com.ayoshiko.productivebeesgenesis.client;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
+import com.mojang.blaze3d.vertex.PoseStack;
+import cy.jdkdigital.productivebees.common.entity.bee.ProductiveBee;
+import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.entity.LivingEntity;
 import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.event.TickEvent.LevelTickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
-import net.minecraftforge.client.event.RenderLivingEvent;
-import net.minecraftforge.event.entity.EntityJoinLevelEvent;
-import net.minecraftforge.event.TickEvent.LevelTickEvent;
 
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -90,9 +92,9 @@ public final class MyriadCreationsClientEventHandler extends AbstractClientCombE
 		INSTANCE.handleClientTick(event);
 	}
 
-	@SubscribeEvent
-	public static void onRenderLivingPost(RenderLivingEvent.Post<LivingEntity, ?> event) {
-		INSTANCE.handleRenderLivingPost(event);
+	public static void renderBeeGlow(ProductiveBee bee, EntityModel<ProductiveBee> model, PoseStack poseStack,
+			MultiBufferSource buffers, int packedLight, ResourceLocation texture) {
+		INSTANCE.renderGlow(bee, model, poseStack, buffers, packedLight, texture);
 	}
 
 	@SubscribeEvent

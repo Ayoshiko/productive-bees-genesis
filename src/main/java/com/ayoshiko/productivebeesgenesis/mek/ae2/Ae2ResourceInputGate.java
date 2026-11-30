@@ -8,8 +8,8 @@ import appeng.api.stacks.AEKey;
 import appeng.api.storage.MEStorage;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.mek.IMekCentrifugeTile;
-import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceAccount;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceKey;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceManualOutput;
@@ -20,9 +20,11 @@ import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
+import java.math.BigInteger;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 
 /** 新取料的资源出口检查；不创建账户、不扣原料，不改变已付产物的恢复。 */
 final class Ae2ResourceInputGate {
@@ -48,7 +50,9 @@ final class Ae2ResourceInputGate {
         Decision decision = Decision.DEFERRED;
         int productivity;
         double stability;
-        java.util.Map<ResourceKey, java.math.BigInteger> maximum;
+        Map<ResourceKey, BigInteger> maximum;
+        long scaledUnits;
+        Map<ResourceKey, BigInteger> scaledMaximum;
     }
 
     private final LinkedHashMap<ResourceKey, Route> routes = new LinkedHashMap<>();
@@ -63,6 +67,8 @@ final class Ae2ResourceInputGate {
     private MEStorage storage;
     private IActionSource actionSource;
     private ResourceRecipeIndex recipeIndex;
+    private boolean registrationFailed;
+    private boolean resourceReloadBlocked;
     private long recipeVersion = Long.MIN_VALUE;
     private long tick;
     private long probeTick = Long.MIN_VALUE;
@@ -89,29 +95,43 @@ final class Ae2ResourceInputGate {
             try {
                 nextAccount = resourceHost.account(next);
                 nextReady = nextAccount.canExtract(nextSource);
-            } catch (IllegalStateException unavailable) {
+            } catch (RuntimeException | LinkageError unavailable) {
                 nextReady = false;
+                report(next, unavailable);
             }
         }
         boolean enabled = inputHost.productivebeesgenesis$isOutputPushEnabled()
                 && (resourceHost == null || resourceHost.meOutputEnabled());
         long version = ProductiveBeesGenesis.RECIPE_VERSION.get();
+        boolean nextReloadBlocked = nextLevel != null && ResourceRuntime.reloadBlocked(nextLevel.getServer());
         long nextNativeRevision = resourceHost == null ? 0 : resourceHost.nativeConfig().revision();
         if (invalidated || host != next || this.storage != storage || recipeVersion != version || meEnabled != enabled
                 || nativeRevision != nextNativeRevision
                 || nativeConfig != (resourceHost == null ? null : resourceHost.nativeConfig())
-                || account != nextAccount || !java.util.Objects.equals(source, nextSource) || accountReady != nextReady) {
+                || account != nextAccount || !java.util.Objects.equals(source, nextSource) || accountReady != nextReady
+                || resourceReloadBlocked != nextReloadBlocked) {
             invalidated = false;
             routes.clear();
             recipes.clear();
             checks.clear();
+            waiting.clear();
             var managed = holder.getAe2GridNode();
             actionSource = managed instanceof IManagedGridNode node && node.getNode() != null
                     ? IActionSource.ofMachine(node::getNode) : IActionSource.empty();
         }
         host = next;
         level = nextLevel;
-        recipeIndex = nextLevel == null ? null : ResourceRuntime.recipes(nextLevel.getServer());
+        registrationFailed = nextLevel != null && ResourceRuntime.recipeRegistrationFailed(nextLevel.getServer());
+        recipeIndex = null;
+        if (nextLevel != null && !registrationFailed) {
+            try {
+                recipeIndex = ResourceRuntime.recipes(nextLevel.getServer());
+            } catch (IllegalStateException failure) {
+                if (!ResourceRuntime.recipeRegistrationFailed(nextLevel.getServer())) throw failure;
+                registrationFailed = true;
+            }
+        }
+        resourceReloadBlocked = nextReloadBlocked;
         this.holder = holder;
         this.buffers = buffers;
         this.storage = storage;
@@ -149,6 +169,10 @@ final class Ae2ResourceInputGate {
     }
 
     boolean resourcesAvailable(AEItemKey key) {
+        if (registrationFailed || resourceReloadBlocked) {
+            return ResourceRuntime.centrifugeAdmission(level.getServer(), key.getReadOnlyStack())
+                    == ResourceRuntime.CentrifugeAdmission.UNMANAGED;
+        }
         if (recipeIndex == null || recipeIndex.centrifugeRecipes().isEmpty()) return true;
         try {
             var recipe = recipeIndex.centrifuge(key.getReadOnlyStack());
@@ -178,6 +202,9 @@ final class Ae2ResourceInputGate {
     }
 
     Decision decision(AEItemKey key) {
+        if (registrationFailed || resourceReloadBlocked) {
+            return resourcesAvailable(key) ? Decision.ACCEPTED : Decision.REJECTED;
+        }
         if (recipeIndex == null || recipeIndex.centrifugeRecipes().isEmpty()) return Decision.ACCEPTED;
         try {
             var recipe = recipeIndex.centrifuge(key.getReadOnlyStack());
@@ -186,7 +213,7 @@ final class Ae2ResourceInputGate {
             if (result == Decision.ACCEPTED && account != null) {
                 var check = checks.get(recipe.value());
                 long units = recipe.value().units(key.getReadOnlyStack());
-                if (!ResourceHiveHost.existing(host).fitsExact(account, scaledMaximum(check.maximum, units))) {
+                if (!ResourceHiveHost.existing(host).fitsExact(account, scaledMaximum(check, units))) {
                     waiting.add(recipe.value());
                     return Decision.REJECTED;
                 }
@@ -199,6 +226,7 @@ final class Ae2ResourceInputGate {
     }
 
     Decision decision(ResourceCentrifugeRecipe recipe) {
+        if (registrationFailed || resourceReloadBlocked) return Decision.REJECTED;
         var result = evaluate(recipe);
 		var resourceHost = host == null ? null : ResourceHiveHost.existing(host);
 		if (resourceHost != null && result != Decision.DEFERRED) {
@@ -230,6 +258,7 @@ final class Ae2ResourceInputGate {
                 if (check.maximum == null || check.productivity != productivity || check.stability != stability) {
                     check.maximum = com.ayoshiko.productivebeesgenesis.api.resource.ResourceProductionApi
                             .planCentrifuging(recipe, productivity, stability, 0).maximumExact();
+                    check.scaledMaximum = null;
                     check.productivity = productivity;
                     check.stability = stability;
                 }
@@ -314,12 +343,19 @@ final class Ae2ResourceInputGate {
         return accepted ? Decision.ACCEPTED : Decision.REJECTED;
     }
 
-    private static java.util.Map<ResourceKey, java.math.BigInteger> scaledMaximum(
-            java.util.Map<ResourceKey, java.math.BigInteger> maximum, long units) {
-        if (units == 1) return maximum;
-        var result = new LinkedHashMap<ResourceKey, java.math.BigInteger>();
-        maximum.forEach((key, value) -> result.put(key, value.multiply(java.math.BigInteger.valueOf(units))));
-        return result;
+    private static Map<ResourceKey, BigInteger> scaledMaximum(RecipeCheck check, long units) {
+        if (units == 1) return check.maximum;
+        // 只复用当前产出计划的静态缩放；账户容量与权限仍由调用方当次核验。
+        if (check.scaledMaximum == null || check.scaledUnits != units) {
+            var factor = BigInteger.valueOf(units);
+            var result = new LinkedHashMap<ResourceKey, BigInteger>();
+            for (var entry : check.maximum.entrySet()) {
+                result.put(entry.getKey(), entry.getValue().multiply(factor));
+            }
+            check.scaledUnits = units;
+            check.scaledMaximum = result;
+        }
+        return check.scaledMaximum;
     }
 
     private static void report(Object key, Throwable failure) {

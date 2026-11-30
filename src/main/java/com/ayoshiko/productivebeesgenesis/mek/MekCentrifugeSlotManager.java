@@ -4,13 +4,15 @@ import com.ayoshiko.productivebeesgenesis.config.FactoryTierConfigService;
 import com.ayoshiko.productivebeesgenesis.config.FactoryTierKey;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.inventory.CentrifugeInputStackMultipliers;
+import com.ayoshiko.productivebeesgenesis.inventory.OutputFluidTank;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredInputSlot;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredOutputInventorySlot;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
+import mekanism.api.AutomationType;
 import mekanism.api.IContentsListener;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.recipes.cache.CachedRecipe.OperationTracker.RecipeError;
-import mekanism.common.capabilities.fluid.BasicFluidTank;
 import mekanism.common.capabilities.holder.fluid.FluidTankHelper;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
 import mekanism.common.capabilities.holder.slot.IInventorySlotHolder;
@@ -182,7 +184,11 @@ class MekCentrifugeSlotManager {
 			IContentsListener recipeCacheListener,
 			IContentsListener recipeCacheUnpauseListener) {
 		FluidTankHelper helper = FluidTankHelper.forSideWithConfig(tile::getDirection, tile::getConfig);
-		fluidOutputTank = BasicFluidTank.output(ModConfig.SERVER.mekCentrifugeFluidTankCapacity.get(), listener);
+		fluidOutputTank = new OutputFluidTank(ModConfig.SERVER.mekCentrifugeFluidTankCapacity.get(),
+				(stack, automation) -> !tile.hasUnresolvedFluidState()
+						&& !OutputCustody.of(tile).localOutputBlocked() && !OutputCustody.of(tile).localFluidBlocked(0),
+				(stack, automation) -> !tile.hasUnresolvedFluidState() && automation == AutomationType.INTERNAL,
+				stack -> true, listener);
 		helper.addTank(fluidOutputTank);
 		return helper.build();
 	}

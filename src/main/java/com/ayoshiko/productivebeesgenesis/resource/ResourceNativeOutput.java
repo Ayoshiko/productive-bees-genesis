@@ -1,10 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.resource;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.api.resource.ResourceHostApi;
+import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import mekanism.api.Action;
-import mekanism.api.MekanismAPI;
-import mekanism.api.chemical.ChemicalStack;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -104,7 +102,7 @@ public final class ResourceNativeOutput {
             nextAttempt = now + 40;
             if (!reportedFailure) {
                 reportedFailure = true;
-                ProductiveBeesGenesis.LOGGER.error("扩展资源原生输出暂不可用，位置 {}，资源 {}；保留资产", host.getBlockPos(), chosen, failure);
+                LogThrottle.error("resource_native_output", "扩展资源原生输出暂不可用，位置 {}，资源 {}；保留资产", host.getBlockPos(), chosen, failure);
             }
         }
     }
@@ -119,7 +117,10 @@ public final class ResourceNativeOutput {
         if (type == ResourceNativeType.SOUL
                 && false) return true;
         var receiver = receiver(level, host, key, side);
-        return receiver != null && checked(receiver.simulate(1), 1) > 0;
+        // FE 接收桥可能按整数换算；单个 FE 的往返舍入为零不代表接收方满载。
+        long probeAmount = type == ResourceNativeType.ENERGY
+                ? Math.min(Integer.MAX_VALUE, ResourceTypes.transferLimit(key)) : 1;
+        return receiver != null && checked(receiver.simulate(probeAmount), probeAmount) > 0;
     }
     private static boolean stateOutput(BlockEntity host, ResourceNativeType type, Direction side) {
         return ResourceHiveHost.existing(host).nativeOutput(host, type, side);

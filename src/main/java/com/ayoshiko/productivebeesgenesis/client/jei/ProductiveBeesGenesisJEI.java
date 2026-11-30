@@ -5,24 +5,25 @@ import com.ayoshiko.productivebeesgenesis.apiary.client.GuiMekApiary;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.init.ModBlocks;
 import com.ayoshiko.productivebeesgenesis.util.CentrifugeRecipeIndex;
+import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
+import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
+import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
 import cy.jdkdigital.productivebees.compat.jei.ingredients.BeeIngredient;
 import cy.jdkdigital.productivebees.compat.jei.ingredients.BeeIngredientFactory;
-import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
-import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
 import cy.jdkdigital.productivebees.init.ModItems;
 import cy.jdkdigital.productivebees.init.ModRecipeTypes;
-import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
 import mekanism.client.jei.MekanismJEIRecipeType;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
 import mezz.jei.api.constants.RecipeTypes;
 import mezz.jei.api.helpers.IGuiHelper;
 import mezz.jei.api.ingredients.IIngredientType;
-import mezz.jei.api.registration.IRecipeCatalystRegistration;
 import mezz.jei.api.registration.IGuiHandlerRegistration;
+import mezz.jei.api.registration.IIngredientAliasRegistration;
+import mezz.jei.api.registration.IRecipeCatalystRegistration;
 import mezz.jei.api.registration.IRecipeCategoryRegistration;
 import mezz.jei.api.registration.IRecipeRegistration;
 import mezz.jei.api.runtime.IIngredientManager;
@@ -35,7 +36,6 @@ import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
-import com.ayoshiko.productivebeesgenesis.port.RecipeHolder;
 import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.block.Blocks;
 import org.jetbrains.annotations.NotNull;
@@ -138,6 +138,22 @@ public class ProductiveBeesGenesisJEI implements IModPlugin {
 		return PLUGIN_ID;
 	}
 
+	@Override
+	public void registerIngredientAliases(IIngredientAliasRegistration registration) {
+		registration.addAliases(mezz.jei.api.constants.VanillaTypes.ITEM_STACK, new ItemStack(com.ayoshiko.productivebeesgenesis.init.ModItems.BEE_DESIGNER.get()), List.of(
+				"item.productivebeesgenesis.bee_designer",
+				"蜂蜂应援手册",
+				"蜜蜂编辑器",
+				"BeeBee Support Handbook",
+				"Bee Designer",
+				"productivebeesgenesis:bee_designer",
+				"bee_designer",
+				"fengfengyingyuanshouce",
+				"feng feng ying yuan shou ce",
+				"mifengbianjiqi",
+				"mi feng bian ji qi"));
+	}
+
 	/**
 	 * 注册JEI分类
 	 * <br/>
@@ -205,7 +221,7 @@ public class ProductiveBeesGenesisJEI implements IModPlugin {
 	/**
 	 * Wax 物品标签 — 复刻 PB 热力离心机 stripWax 行为
 	 * <br/>
-	 * PB 原版 com.ayoshiko.productivebeesgenesis.util.ForgeBeeTags.WAXES = c:waxes，蜜脾块离心时过滤此标签的产出。
+	 * PB 原版 com.ayoshiko.productivebeesgenesis.util.ForgeBeeTags.WAXES = forge:wax，蜜脾块离心时过滤此标签的产出。
 	 * 蜜脾离心保留 Wax（符合 PB 原版），仅蜜脾块配方派生时过滤。
 	 */
 	private static final TagKey<Item> WAXES_TAG = TagKey.create(
@@ -218,7 +234,7 @@ public class ProductiveBeesGenesisJEI implements IModPlugin {
 	 * 遍历所有蜜脾离心配方，为每个有bee_type的蜜脾生成对应的蜜脾块配方。
 	 * 跳过没有bee_type的配方（如原版蜜脾）和已是蜜脾块配方的条目。
 	 * <p>
-	 * 模块 3 修复：复刻 PB 热力离心机 stripWax 行为，蜜脾块配方过滤 c:waxes 标签的产出。
+	 * 模块 3 修复：复刻 PB 热力离心机 stripWax 行为，蜜脾块配方过滤 forge:wax 标签的产出。
 	 * PB 原版 HeatedCentrifugeBlockEntity 处理蜜脾块时 stripWax=true，蜜脾块离心不产出 Wax。
 	 * 蜜脾配方保留 Wax 不变（蜜脾离心产出 Wax 是正常的）。
 	 * <p>
@@ -496,6 +512,7 @@ public class ProductiveBeesGenesisJEI implements IModPlugin {
 
 	@Override
 	public void onRuntimeUnavailable() {
+		MyriadJeiOutputs.clear();
 		com.ayoshiko.productivebeesgenesis.client.screen.authoring.BeeDesignerClient.recipeViewer((id, stack) -> "designer.jei_unavailable");
 		com.ayoshiko.productivebeesgenesis.client.screen.authoring.BeeDesignerClient.externalIngredients(java.util.Collections::emptyIterator);
 	}

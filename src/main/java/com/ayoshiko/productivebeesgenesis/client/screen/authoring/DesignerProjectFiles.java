@@ -2,11 +2,15 @@ package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerArchive;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCollection;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCompatibility;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCredits;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDrafts;
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerProtocol;
-import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMachineSources;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerExportName;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerInstallation;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMachineRecipes;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerMachineSources;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerProtocol;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
 
@@ -19,6 +23,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -162,16 +167,67 @@ final class DesignerProjectFiles {
 
 	static void exportCollection(Map<String, String> documents, JsonObject credits, String format,
 			Consumer<Path> exported, Consumer<String> failed) {
+		prepareExport(documents, credits, format, preview -> writeExport(preview,
+				BeeDesignerExportName.suggest(documents.keySet(), format), exported, failed), failed);
+	}
+
+	record PreparedExport(String format, Map<String, String> files, long bytes, BeeDesignerInstallation.Plan installation,
+			BeeDesignerCompatibility.Report compatibility) {
+		PreparedExport {
+			files = Map.copyOf(files);
+		}
+	}
+
+	static void prepareExport(Map<String, String> documents, JsonObject credits, String format,
+			Consumer<PreparedExport> prepared, Consumer<String> failed) {
 		Map<String, String> snapshot = Map.copyOf(documents);
 		JsonObject source = credits.deepCopy();
+		Path instance = Minecraft.getInstance().gameDirectory.toPath().toAbsolutePath().normalize();
+		Path world = null;
+		if (format.equals("install_world_datapack")) {
+			var server = Minecraft.getInstance().getSingleplayerServer();
+			if (server == null) {
+				throw new IllegalStateException("designer.error.world_install_local");
+			}
+			world = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).toAbsolutePath().normalize();
+		}
+		Path worldDirectory = world;
+		submit(() -> {
+			Map<String, String> files = BeeDesignerArchive.exportFiles(snapshot, source, format);
+			BeeDesignerInstallation.Plan installation = null;
+			if (format.startsWith("install_")) {
+				installation = switch (format) {
+					case "install_kubejs" -> BeeDesignerInstallation.prepareKubeJs(instance, files);
+					case "install_world_datapack" -> BeeDesignerInstallation.prepareWorldDatapack(instance, worldDirectory, files);
+					default -> BeeDesignerInstallation.prepareDatapack(instance, files);
+				};
+				files = installation.files();
+			}
+			long bytes = files.values().stream().mapToLong(value -> value.getBytes(StandardCharsets.UTF_8).length).sum();
+			return new PreparedExport(format, files, bytes, installation, BeeDesignerCompatibility.describe(snapshot));
+		}, prepared, failed);
+	}
+
+	static void writeExport(PreparedExport preview, String name, Consumer<Path> exported, Consumer<String> failed) {
 		Path directory = workspace();
-		submit(() -> switch (format) {
-			case "portable" -> BeeDesignerCollection.export(directory, snapshot, source);
-			case "datapack" -> BeeDesignerArchive.export(directory, snapshot, source);
-			case "kubejs" -> BeeDesignerArchive.exportKubeJs(directory, snapshot, source);
-			default -> throw new IllegalArgumentException("designer.error.collection_format");
+		submit(() -> {
+			if (preview.installation() != null) {
+				return BeeDesignerInstallation.install(preview.installation());
+			}
+			return BeeDesignerArchive.writeExport(directory, preview.files(), preview.format(), name);
 		}, path -> {
 			lastExport = path;
+			if (preview.format().equals("install_world_datapack")) {
+				var client = Minecraft.getInstance();
+				var repository = client.getResourcePackRepository();
+				repository.reload();
+				var selected = new java.util.ArrayList<>(repository.getSelectedIds());
+				if (!selected.contains("file/bee-designer")) {
+					selected.add("file/bee-designer");
+					repository.setSelected(selected);
+				}
+				client.options.updateResourcePacks(repository);
+			}
 			exported.accept(path);
 		}, failed);
 	}
@@ -304,6 +360,24 @@ final class DesignerProjectFiles {
 		submit(() -> BeeDesignerDrafts.read(directory, id), loaded, failed);
 	}
 
+	static void drafts(List<String> ids, Consumer<Map<String, String>> loaded, Consumer<String> failed) {
+		Path directory = workspace();
+		List<String> selected = List.copyOf(ids);
+		submit(() -> {
+			if (selected.isEmpty() || selected.size() > BeeDesignerCollection.MAX_BEES) {
+				throw new IllegalArgumentException("designer.error.collection_count");
+			}
+			Map<String, String> documents = new LinkedHashMap<>();
+			for (String id : selected) {
+				JsonObject document = BeeDesignerDrafts.read(directory, id);
+				if (document == null || !id.equals(BeeDesignerDocument.text(document, "id", "")) || documents.putIfAbsent(id, document.toString()) != null) {
+					throw new IllegalArgumentException("designer.error.collection_identity");
+				}
+			}
+			return Map.copyOf(documents);
+		}, loaded, failed);
+	}
+
 	static void archiveDraft(String id, Runnable archived, Consumer<String> failed) {
 		Path directory = Minecraft.getInstance().gameDirectory.toPath().resolve("bee-designer");
 		submit(() -> BeeDesignerDrafts.archive(directory, id), unused -> archived.run(), failed);
@@ -350,6 +424,17 @@ final class DesignerProjectFiles {
 			BeeDesignerDrafts.discard(directory, id, modified);
 			return true;
 		}, unused -> discarded.run(), failed);
+	}
+
+	static void archiveRenamedDraft(String id, String expected, Runnable archived, Consumer<String> failed) {
+		Path directory = Minecraft.getInstance().gameDirectory.toPath().resolve("bee-designer");
+		submit(() -> {
+			JsonObject previous = BeeDesignerDrafts.read(directory, id);
+			if (!BeeDesignerDocument.fingerprint(previous).equals(BeeDesignerDocument.fingerprint(BeeDesignerProtocol.parse(expected)))) {
+				throw new IOException("designer.error.recycle_changed");
+			}
+			return BeeDesignerDrafts.archive(directory, id);
+		}, unused -> archived.run(), failed);
 	}
 
 	private static <T> void submit(FileAction<T> action, Consumer<T> completed, Consumer<String> failed) {

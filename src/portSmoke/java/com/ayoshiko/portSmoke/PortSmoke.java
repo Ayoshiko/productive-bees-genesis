@@ -1,15 +1,26 @@
 package com.ayoshiko.portSmoke;
+import com.ayoshiko.productivebeesgenesis.apiary.BeeNbtHelper;
+import com.ayoshiko.productivebeesgenesis.apiary.BeeProductivityGene;
 import com.ayoshiko.productivebeesgenesis.api.resource.*;
 import com.ayoshiko.productivebeesgenesis.init.ModBlocks;
+import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import com.ayoshiko.productivebeesgenesis.port.*;
 import com.ayoshiko.productivebeesgenesis.resource.*;
 import com.google.gson.*;
 import io.netty.buffer.Unpooled;
+import mekanism.api.DataHandlerUtils;
+import mekanism.api.NBTConstants;
+import mekanism.common.tile.base.TileEntityMekanism;
 import net.minecraft.core.*;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.inventory.TransientCraftingContainer;
 import net.minecraft.world.item.*;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.event.server.ServerStartedEvent;
@@ -33,6 +44,7 @@ public final class PortSmoke {
    com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCompiler.validate(document,server);
    var exported=com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCompiler.files(Map.of("productivebees:iron",document.toString()));
    check(exported.keySet().stream().noneMatch(path->path.contains("/recipe/"))&&exported.keySet().stream().anyMatch(path->path.contains("/recipes/")),"Designer exported the wrong recipe directory");checks.add("existing 1.20 bee authoring, validation and datapack export");
+   reviewRegressions(server, document, checks);
    var id=new ResourceLocation("genesis_port_smoke:network");
    var source=JsonParser.parseString("{\"bee\":\"productivebees:iron\",\"outputs\":[{\"kind\":\"energy\",\"energy_type\":\"FE\",\"amount\":\"64\"}]}").getAsJsonObject();
    var recipe=ResourceProductionRecipe.SERIALIZER.fromJson(id,source);
@@ -64,5 +76,70 @@ public final class PortSmoke {
    report.addProperty("passed",true);System.out.println("PBG_PORT_SMOKE_PASSED "+checks);
   }catch(Throwable error){report.addProperty("passed",false);report.addProperty("failure",error.toString());error.printStackTrace();System.out.println("PBG_PORT_SMOKE_FAILED "+error);}
   finally{try{level.removeBlock(pos,false);Files.writeString(Path.of("port-smoke-result.json"),new GsonBuilder().setPrettyPrinting().create().toJson(report));}catch(Exception e){e.printStackTrace();}server.halt(false);}
+ }
+
+ private static void reviewRegressions(MinecraftServer server, JsonObject document, JsonArray checks) {
+  RecipeManager manager = server.getRecipeManager();
+  String id = document.getAsJsonObject("recipes").keySet().iterator().next();
+  Recipe<?> recipe = manager.byKey(new ResourceLocation(id)).orElseThrow();
+  JsonObject raw = ForgeRecipeCodecs.source(manager, recipe);
+  check(raw != null, "No source JSON attached to the loaded recipe");
+  Recipe<?> replacement = RecipeManager.fromJson(recipe.getId(), raw);
+  check(ForgeRecipeCodecs.source(manager, replacement) == null, "Same-id recipe inherited another recipe's source");
+  check(com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerReader.unchanged(server, document),
+          "An untouched bee document was marked as changed");
+  checks.add("editor source identity and unchanged document");
+
+  CompoundTag bee = new CompoundTag();
+  bee.putInt("bee_productivity", 3);
+  bee.putInt("bee_behavior", 1);
+  bee.putInt("bee_weather_tolerance", 2);
+  check(BeeProductivityGene.readLevel(bee) == 3 && BeeNbtHelper.geneName(bee, "behavior").equals("behavior.nocturnal")
+          && BeeNbtHelper.geneName(bee, "weather_tolerance").equals("weather_tolerance.any"), "PB12 gene values changed");
+  checks.add("PB12 native productivity, day cycle and weather genes");
+
+  var sourceBlock = ModBlocks.MEK_CENTRIFUGE.get();
+  var sourceTile = (TileEntityMekanism) sourceBlock.newBlockEntity(BlockPos.ZERO, sourceBlock.defaultBlockState());
+  PbRecipeContext source = (PbRecipeContext) sourceTile;
+  source.inputSlot(0).deserializeNBT(slot(new ItemStack(Items.IRON_ORE, 13)));
+  source.secondaryOutputSlot(0).deserializeNBT(slot(new ItemStack(Items.GOLD_NUGGET, 17)));
+  ItemStack machine = new ItemStack(sourceBlock);
+  machine.getOrCreateTagElement("BlockEntityTag").put(NBTConstants.ITEMS, DataHandlerUtils.writeContainers(sourceTile.getInventorySlots(null)));
+  var upgrade = (com.ayoshiko.productivebeesgenesis.recipe.ApiaryShapedRecipe) ForgeRecipeCodecs.decode(JsonParser.parseString("""
+          {"type":"productivebeesgenesis:apiary_shaped","pattern":["PP"],
+           "key":{"P":{"item":"productivebeesgenesis:mek_centrifuge"}},
+           "result":{"item":"productivebeesgenesis:basic_mek_centrifuge_factory"}}
+          """).getAsJsonObject());
+  NonNullList<ItemStack> ingredients = NonNullList.of(ItemStack.EMPTY, machine, new ItemStack(sourceBlock));
+  var grid = new TransientCraftingContainer(null, 2, 1, ingredients);
+  ItemStack upgraded = upgrade.assemble(grid, server.registryAccess());
+  check(!upgraded.isEmpty(), "A centrifuge with inventory could not be crafted into a factory");
+  var targetBlock = ModBlocks.BASIC_MEK_CENTRIFUGE_FACTORY.get();
+  var targetTile = (TileEntityMekanism) targetBlock.newBlockEntity(BlockPos.ZERO, targetBlock.defaultBlockState());
+  DataHandlerUtils.readContainers(targetTile.getInventorySlots(null),
+          upgraded.getTagElement("BlockEntityTag").getList(NBTConstants.ITEMS, Tag.TAG_COMPOUND));
+  PbRecipeContext target = (PbRecipeContext) targetTile;
+  check(target.inputSlot(0).getStack().is(Items.IRON_ORE) && target.inputSlot(0).getCount() == 13
+          && target.secondaryOutputSlot(0).getStack().is(Items.GOLD_NUGGET) && target.secondaryOutputSlot(0).getCount() == 17,
+          "Centrifuge inventory moved to the wrong factory lane");
+  CompoundTag capabilities = new CompoundTag();
+  capabilities.put("productivebeesgenesis:resource_host", resourceBinding());
+  ingredients.get(1).getOrCreateTagElement("BlockEntityTag").put("ForgeCaps", capabilities);
+  check(upgrade.assemble(grid, server.registryAccess()).isEmpty(), "A second input's resource account would be lost");
+  checks.add("centrifuge upgrade inventory lanes and resource binding protection");
+ }
+
+ private static CompoundTag slot(ItemStack stack) {
+  CompoundTag nbt = new CompoundTag();
+  nbt.put(NBTConstants.ITEM, stack.save(new CompoundTag()));
+  return nbt;
+ }
+
+ private static CompoundTag resourceBinding() {
+  CompoundTag binding = new CompoundTag();
+  binding.putInt("version", 1);
+  binding.putUUID("source", UUID.randomUUID());
+  binding.putLong("generation", 1);
+  return binding;
  }
 }

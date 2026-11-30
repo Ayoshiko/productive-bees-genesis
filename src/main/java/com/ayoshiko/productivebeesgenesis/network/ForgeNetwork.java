@@ -3,16 +3,18 @@ package com.ayoshiko.productivebeesgenesis.network;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraftforge.network.*;
 import net.minecraftforge.network.simple.SimpleChannel;
+
 import java.util.function.*;
 
 /** Forge transport. Packet directions are enforced before handlers are dispatched. */
 public final class ForgeNetwork {
-    private static final String VERSION = "forge-1.2.1";
+    // The channel protocol changes with the editor's request and receipt format.
+    private static final String VERSION = "forge-2";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         new ResourceLocation(ProductiveBeesGenesis.MOD_ID, "main"),
         () -> VERSION, VERSION::equals, VERSION::equals);
@@ -26,7 +28,9 @@ public final class ForgeNetwork {
                 var ctx = context.get();
                 var player = ctx.getDirection().getReceptionSide().isServer()
                     ? ctx.getSender() : ForgeClientPacketContext.player();
-                if (player != null) handler.accept(packet, new ForgePayloadContext(player));
+                if (player != null) {
+                    handler.accept(packet, new ForgePayloadContext(player, ctx.getNetworkManager()));
+                }
                 ctx.setPacketHandled(true);
             }).add();
     }

@@ -12,7 +12,7 @@ package com.ayoshiko.productivebeesgenesis.util.tagfilter;
  *   primary := '(' expr ')' | literal  括号优先 / 字面量
  *   literal := 任意非运算符字符（含 '*' 通配、':' '/' '_' '.' '-'）
  * </pre>
- * 优先级：{@code ! > & > ^ > |}；字面量既可写标签 id（{@code c:honeycombs}），
+ * 优先级：{@code ! > & > ^ > |}；字面量既可写标签 id（{@code forge:honeycombs}），
  * 也可直接写物品 id（{@code minecraft:honeycomb_block}）。
  * <p>
  * <b>安全上限</b>（防止玩家输入拖垮服务端，客户端与服务端使用同一套常量重复校验）：
