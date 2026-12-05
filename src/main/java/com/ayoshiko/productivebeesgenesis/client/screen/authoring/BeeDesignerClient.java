@@ -104,6 +104,12 @@ public final class BeeDesignerClient {
 		return DesignerEnglishNames.generation();
 	}
 
+	/** 返回资源包语言，供 JEI 区分全局翻译重载与服务端蜂名覆盖层的替换。 */
+	public static Language resourceLanguage() {
+		Language current = Language.getInstance();
+		return current instanceof NamesLanguage names ? names.base : current;
+	}
+
 	public static List<String> registeredSearchNames(String id) {
 		JsonObject names = NAMES.get(id);
 		String english = names == null ? "" : BeeDesignerDocument.text(names, "en_us", "");

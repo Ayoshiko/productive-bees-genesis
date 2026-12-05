@@ -31,6 +31,16 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 修复首次打开背包时，初始蜂名同步或未改变名称的资源更新再次触发 JEI 全物品搜索索引重建、造成额外卡顿的问题。实际蜂名变化在支持材料刷新的 JEI 版本中只刷新相关蜜蜂和物品，保留语言切换与改名后的搜索更新。
+
+### English
+
+#### Fixed
+
+- Fixed initial bee name synchronization or resource updates with unchanged names triggering another full JEI ingredient search rebuild when first opening the inventory. Bee renames refresh the affected bees and items on JEI versions with ingredient refresh support, while language changes and renamed bees remain searchable.
+
 ## [1.2.8] - 2026-11-28
 
 ### 修复

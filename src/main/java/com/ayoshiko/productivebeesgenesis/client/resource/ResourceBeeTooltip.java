@@ -46,8 +46,9 @@ public final class ResourceBeeTooltip {
 				Component.translatable("resource.productivebeesgenesis.bee_support.feedback").withStyle(ChatFormatting.GRAY));
 	}
 
+	/** 从物品组件解析蜂种，供提示与 JEI 改名刷新共用，不生成 tooltip。 */
 	@Nullable
-	private static ResourceLocation beeType(ItemStack stack) {
+	public static ResourceLocation beeType(ItemStack stack) {
 		if (stack.isEmpty()) {
 			return null;
 		}
