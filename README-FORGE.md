@@ -52,11 +52,12 @@ and is never bundled. Java 17 and Forge 47.4.0 remain the build targets.
   optional integration interfaces have been backported to 1.20.1.
 - The older `src/test` tree remains outside `forgeTest`; the default Gradle
   `test` suite was not part of this validation.
-- Thirteen checks passed on a dedicated Forge server. They cover native recipe
-  loading, PB12 bee genes, centrifuge upgrades, resource accounts, and the local
-  Useless integration. The Issue #16 client profile reached the title screen,
-  completed its first resource reload and registered all three shaders. Visual
-  rendering and Multiblocked2 gameplay remain to be tested.
+- Fourteen checks passed on a dedicated Forge 47.4.0 server. They cover native
+  recipe loading, PB12 bee genes, centrifuge upgrades, resource accounts, the
+  local Useless integration, and live apiary redstone-state preservation during
+  Mekanism tier upgrade. The Issue #16 client profile on Forge 47.4.20 reached
+  the title screen, completed its first resource reload and registered all three
+  shaders. Visual rendering and Multiblocked2 gameplay remain to be tested.
 
 CI checks Forge metadata, Java 17 bytecode, MixinExtras, project license notices,
 and exclusion of JDTE API classes. The packaging job has a five-minute time limit.
@@ -70,10 +71,12 @@ commit is on `forge/1.20.1`. The release notes must include a `## English` secti
 The workflow builds from that tag, checks the Forge 1.20.1 JAR, then uploads the
 verified artifact as Forge / Minecraft 1.20.1 / Java 17.
 
-For a controlled manual run, select the `forge/1.20.1` branch in the
-`Publish Forge 1.20.1 to CurseForge` workflow and enter an existing published
-Forge release tag. The workflow loads that release's notes and prerelease status
-before validating and uploading it.
+For a controlled manual run, the workflow must first be available on the
+repository's default branch. Then select the `forge/1.20.1` branch in the
+`Publish Forge 1.20.1 to CurseForge` workflow and enter a published Forge release
+tag whose commit contains the validator. The workflow loads that release's notes
+and prerelease status before validating and uploading it. Older tags are rejected
+before build or upload.
 
 The repository Actions settings use the `CURSEFORGE_PROJECT_ID` variable and the
 `CURSEFORGE_TOKEN` secret. Configure them under **Settings → Secrets and variables
