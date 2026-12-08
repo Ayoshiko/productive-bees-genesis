@@ -68,7 +68,14 @@ sourceSets.main.resources.srcDir 'src/generated/resources'
 sourceSets {
     jdteApi { java.srcDir 'src/compatApi/jdte' }
     // 将 Forge 回归测试与保留的 NeoForge 1.21.1 测试源码隔离。
-    forgeTest { java.srcDir 'src/forgeTest/java' }
+    // 只接入明确兼容 Forge 的蜜蜂槽 GUI 几何回归，不把其余 NeoForge 测试误纳入 Forge 测试。
+    forgeTest {
+        java.srcDir 'src/forgeTest/java'
+        java.srcDir 'src/test/java'
+        java.include '**/UselessRecipeAdapterMixinTest.java', '**/ApiaryBeeSlotGeometryTest.java'
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
 }
 dependencies {
     compileOnly sourceSets.jdteApi.output
@@ -130,6 +137,9 @@ if(project.hasProperty('portSmoke')) {
 }
 
 if(project.hasProperty('portClientSmoke')) {
+    def clientSmokeDirectory = providers.gradleProperty('portClientSmokeDir')
+            .map { project.file(it) }
+            .getOrElse(project.file('build/port-client-smoke'))
     sourceSets {
         portClientSmoke {
             java.setSrcDirs(['src/portClientSmoke/java'])
@@ -138,7 +148,7 @@ if(project.hasProperty('portClientSmoke')) {
         }
     }
     minecraft.runs.client {
-        workingDirectory project.file('build/port-client-smoke')
+        workingDirectory clientSmokeDirectory
         mods { genesis_port_client_smoke { source sourceSets.portClientSmoke } }
         jvmArg '-Dmixin.debug.export=true'
         args '--width','1280','--height','800'
