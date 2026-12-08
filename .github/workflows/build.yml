@@ -45,7 +45,7 @@ jobs:
     needs: toolchain
     if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Require successful toolchain preparation
         if: needs.toolchain.result != 'success'
@@ -66,8 +66,8 @@ jobs:
           fail-on-cache-miss: true
       - name: Restore verified Forge compile inputs
         run: python3 tools/prepare_forge_dependencies.py
-      - name: Compile and reobfuscate distributable
-        run: timeout --signal=TERM --kill-after=10s 240s ./gradlew --no-daemon jarJar reobfJarJar
+      - name: Run Forge regression tests and build distributable
+        run: timeout --signal=TERM --kill-after=10s 300s ./gradlew --no-daemon forgeTest jarJar reobfJarJar
       - name: Verify Forge artifact boundaries
         run: python3 tools/verify_forge_artifact.py
       - name: Upload Forge artifact

@@ -68,8 +68,22 @@ sourceSets.main.resources.srcDir 'src/generated/resources'
 // Its classes must never be included in our main JAR or runtime classpath.
 sourceSets {
     jdteApi { java.srcDir 'src/compatApi/jdte' }
+    // 将 Forge 回归测试与保留的 NeoForge 1.21.1 测试源码隔离。
+    forgeTest { java.srcDir 'src/forgeTest/java' }
 }
-dependencies { compileOnly sourceSets.jdteApi.output }
+dependencies {
+    compileOnly sourceSets.jdteApi.output
+    forgeTestImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    forgeTestRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+}
+tasks.register('forgeTest', Test) {
+    description = '运行 Forge 1.20.1 专项回归测试。'
+    group = 'verification'
+    testClassesDirs = sourceSets.forgeTest.output.classesDirs
+    classpath = sourceSets.forgeTest.runtimeClasspath
+    workingDir = project.projectDir
+    useJUnitPlatform()
+}
 mixin {
     add sourceSets.main, 'productivebeesgenesis.refmap.json'
     config 'productivebeesgenesis.mixins.json'
