@@ -51,6 +51,25 @@ CI checks Forge metadata, Java 17 bytecode, MixinExtras, project license notices
 and exclusion of JDTE API classes. The packaging job has a five-minute time limit.
 Forge builds are published to GitHub Releases under Forge-specific version tags.
 
+## CurseForge publishing
+
+Publishing runs when a Forge-specific GitHub Release is published. Use a tag that
+exactly matches `v<mod_version>`, such as `v1.2.8-forge-1.20.1`, and make sure its
+commit is on `forge/1.20.1`. The release notes must include a `## English` section.
+The workflow builds from that tag, checks the Forge 1.20.1 JAR, then uploads the
+verified artifact as Forge / Minecraft 1.20.1 / Java 17.
+
+For a controlled manual run, select the `forge/1.20.1` branch in the
+`Publish Forge 1.20.1 to CurseForge` workflow and enter an existing published
+Forge release tag. The workflow loads that release's notes and prerelease status
+before validating and uploading it.
+
+The repository Actions settings use the `CURSEFORGE_PROJECT_ID` variable and the
+`CURSEFORGE_TOKEN` secret. Configure them under **Settings → Secrets and variables
+→ Actions**. The project ID identifies the existing Productive Bees Genesis
+CurseForge project. Keep the API token in the secret and never add it to a release
+note or repository file.
+
 See [PORT-COMPATIBILITY.md](PORT-COMPATIBILITY.md) for source references and
 integration decisions. [README.md](README.md) and [README_zh.md](README_zh.md)
 are the English and Chinese branch entry points. Target `forge/1.20.1` for
