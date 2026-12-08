@@ -48,8 +48,8 @@ Windows 下将 `./gradlew` 替换为 `.\gradlew.bat`。
 
 ## 当前状态与兼容边界
 
-独立 Forge 服务端通过 13 项检查，覆盖配方加载、蜜蜂基因、机器升级库存、资源账户和本地无用联动。
-客户端渲染与 Multiblocked2 游戏内联动待验证。上方构建命令已用于验证发行包。[移植更新记录](PORT-COMPATIBILITY.md)
+独立 Forge 1.20.1 服务端通过 14 项检查，覆盖配方加载、蜜蜂基因、机器升级库存、资源账户、本地无用联动，以及 Mekanism 蜂箱升级时红石状态的保留。
+客户端目视渲染与 Multiblocked2 游戏内联动仍待验证。上方构建命令已用于验证发行包。[移植更新记录](PORT-COMPATIBILITY.md)
 
 [NeoForge 1.21.1 分支](https://github.com/Ayoshiko/productive-bees-genesis/tree/main-neo/1.21.1)
 是独立维护的新版及其文档入口。该分支的依赖、发行文件、编辑器功能与运行验证结论不适用于此分支。

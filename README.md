@@ -45,10 +45,11 @@ See [README-FORGE.md](README-FORGE.md) for dependency preparation and packaging 
 
 ## Status and compatibility
 
-Thirteen dedicated Forge server checks passed, covering recipe loading, bee gene
-data, upgrade inventory migration, resource accounts, and the local Useless integration.
-Client rendering and Multiblocked2 gameplay remain to be tested. The packaging
-commands above are the verified build path. [Port update notes](PORT-COMPATIBILITY.md)
+Fourteen dedicated Forge server checks passed, covering recipe loading, bee gene
+data, upgrade inventory migration, resource accounts, the local Useless integration,
+and apiary redstone control across a Mekanism tier upgrade. Client rendering and
+Multiblocked2 gameplay remain to be tested. The packaging commands above are the
+verified build path. [Port update notes](PORT-COMPATIBILITY.md)
 
 The [NeoForge 1.21.1 branch](https://github.com/Ayoshiko/productive-bees-genesis/tree/main-neo/1.21.1)
 contains the separate modern edition and its documentation. Its dependencies,
