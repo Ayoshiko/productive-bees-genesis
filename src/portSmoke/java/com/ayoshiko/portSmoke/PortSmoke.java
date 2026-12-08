@@ -67,11 +67,11 @@ public final class PortSmoke {
     var manager=com.sorrowmist.useless.content.recipe.AlloyFurnaceRecipeManager.getInstance();
     var adapter=manager.getRegisteredAdapters().stream().filter(a->manager.getAdapterSourceId(a).equals("productivebeesgenesis")).findFirst().orElseThrow(()->new AssertionError("Local Useless adapter was not registered"));
     var bridge=(com.ayoshiko.productivebeesgenesis.mek.ae2.UselessResourceRecipes.Centrifuging)adapter;
-    check(bridge.getGeneratedRecipes(level).size()>0,"Local Useless CoreRecipeHolder source enumeration failed");checks.add("local UselessMod and UselessCore adapter registration");
+    check(bridge.getGeneratedRecipes(level).size()>0,"Useless RecipeHolder source enumeration failed");checks.add("Useless 20.2.5.6 adapter registration and source enumeration");
     var nativeKey=appeng.api.stacks.AEItemKey.of(Items.DIAMOND);var key=ResourceKey.aeKey(nativeKey.getType().getId(),nativeKey.getId(),nativeKey.toTag());
     var conversion=new ResourceCentrifugeRecipe(new ResourceLocation("productivebees:iron"),List.of(new ResourceProductionRecipe.Output(key,4,1)),20,false);
-    var converted=bridge.convertAll(new com.sorrowmist.uselesscore.api.recipe.CoreRecipeHolder<>(new ResourceLocation("genesis_port_smoke:useless"),conversion),level);
-    check(converted.size()==2&&converted.stream().allMatch(result->result.keyOutputs().stream().anyMatch(output->output.what().equals(nativeKey)&&output.amount()>0)),"Local Useless native ME outputs could not be built");checks.add("local Useless comb/block recipe construction with native ME outputs");
+    var converted=bridge.convertAll(new com.sorrowmist.useless.compat.forge1201.recipe.RecipeHolder<>(new ResourceLocation("genesis_port_smoke:useless"),conversion),level);
+    check(converted.size()==2&&converted.stream().allMatch(result->result.keyOutputs().stream().anyMatch(output->output.what().equals(nativeKey)&&output.amount()>0)),"Useless native ME outputs could not be built");checks.add("Useless comb/block recipe construction with native ME outputs");
    }
    report.addProperty("passed",true);System.out.println("PBG_PORT_SMOKE_PASSED "+checks);
   }catch(Throwable error){report.addProperty("passed",false);report.addProperty("failure",error.toString());error.printStackTrace();System.out.println("PBG_PORT_SMOKE_FAILED "+error);}

@@ -14,13 +14,15 @@ public final class UselessResourceIntegration {
         }
         try {
             Class<?> adapter = Class.forName("com.sorrowmist.useless.api.recipe.IRecipeAdapter");
+            Class.forName("com.sorrowmist.useless.compat.forge1201.recipe.RecipeHolder");
+            Class.forName("com.sorrowmist.useless.api.enums.AlloyFurnaceMode");
             Class<?> adapters = java.lang.reflect.Array.newInstance(adapter, 0).getClass();
             Class.forName("com.sorrowmist.useless.api.recipe.AlloyFurnaceCompatApi")
                     .getMethod("register", String.class, adapters);
             Class.forName("com.ayoshiko.productivebeesgenesis.mek.ae2.UselessResourceRecipes")
                     .getMethod("register", boolean.class).invoke(null, supportsLegacyRecovery());
         } catch (ClassNotFoundException | NoSuchMethodException missing) {
-            ProductiveBeesGenesis.LOGGER.info("Useless resource recipes require the public alloy-furnace recipe API");
+            ProductiveBeesGenesis.LOGGER.info("Useless resource recipes require the current public recipe adapter API");
         } catch (ReflectiveOperationException | LinkageError failure) {
             ProductiveBeesGenesis.LOGGER.error("Useless resource recipe integration is unavailable", failure);
         }

@@ -26,8 +26,8 @@
 
 本版本移植了上游 1.2.8 的蜜蜂设计器、资源产出和 JEI 搜索更新。[Forge 1.20.1 发行页](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.8-forge-1.20.1)
 
-新增联动的六项编译依赖需要按 `tools/forge_optional_compile_inputs.json` 准备；
-无用联动使用本地无用 1.4.6 / 无用核心 1.0.17 的实际接口。可使用
+新增联动的五项编译依赖需要按 `tools/forge_optional_compile_inputs.json` 准备；
+无用联动使用 Useless Mod 20.2.5.6 的 Forge 1.20.1 公开配方接口。可使用
 `tools/prepare_optional_compile_inputs.py` 从已有模组目录准备依赖，详见 [构建说明](README-FORGE.md)。
 这些第三方 JAR 不随源码或发行 JAR 一同提交。
 

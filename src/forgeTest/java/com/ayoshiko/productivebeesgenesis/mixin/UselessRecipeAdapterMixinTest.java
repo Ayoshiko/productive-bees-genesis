@@ -32,4 +32,21 @@ class UselessRecipeAdapterMixinTest {
 				&& plugin.contains("isModLoaded(\"useless_mod\")"),
 				"该 Mixin 只能在可选 Useless 模组加载时应用");
 	}
+
+	@Test
+	@DisplayName("Useless adapter compiles against the current 1.20.1 public API")
+	void adapterUsesCurrentUselessRecipeHolderAndModeTypes() throws Exception {
+		String adapter = Files.readString(Path.of(SOURCE_ROOT + "mek/ae2/UselessResourceRecipes.java"));
+		assertTrue(adapter.contains("com.sorrowmist.useless.compat.forge1201.recipe.RecipeHolder"),
+				"The current Useless API uses its Forge RecipeHolder contract");
+		assertTrue(adapter.contains("com.sorrowmist.useless.api.enums.AlloyFurnaceMode"),
+				"The recipe builder mode enum belongs to the public Useless API");
+		assertTrue(!adapter.contains("CoreRecipeHolder") && !adapter.contains("uselesscore.api.enums.AlloyFurnaceMode"),
+				"The adapter must not link the obsolete Useless Core API types");
+
+		String inputs = Files.readString(Path.of("tools/forge_optional_compile_inputs.json"));
+		assertTrue(inputs.contains("\"version\": \"20.2.5.6\"")
+				&& inputs.contains("\"id\": \"useless_mod\""),
+				"The pinned compile API must match the runtime-tested Useless Mod version");
+	}
 }

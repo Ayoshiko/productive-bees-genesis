@@ -5,10 +5,11 @@ import appeng.api.stacks.GenericStack;
 import com.ayoshiko.productivebeesgenesis.api.resource.ResourceProductionApi;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceKey;
-import com.sorrowmist.uselesscore.api.enums.AlloyFurnaceMode;
 import com.sorrowmist.useless.api.recipe.AlloyFurnaceCompatApi;
 import com.sorrowmist.useless.api.recipe.AlloyFurnaceRecipeBuilder;
+import com.sorrowmist.useless.api.enums.AlloyFurnaceMode;
 import com.sorrowmist.useless.api.recipe.IRecipeAdapter;
+import com.sorrowmist.useless.compat.forge1201.recipe.RecipeHolder;
 import com.sorrowmist.useless.content.recipe.AdvancedAlloyFurnaceRecipe;
 import net.minecraftforge.common.crafting.StrictNBTIngredient;
 import cy.jdkdigital.productivebees.init.ModBlocks;
@@ -16,7 +17,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
-import com.sorrowmist.uselesscore.api.recipe.CoreRecipeHolder;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.fluids.FluidStack;
 
@@ -46,16 +46,16 @@ public final class UselessResourceRecipes {
 		@Override public Class<ResourceCentrifugeRecipe> getRecipeClass() { return ResourceCentrifugeRecipe.class; }
 		@Override public ItemStack getMoldItem() { return new ItemStack(ModBlocks.CENTRIFUGE.get()); }
 
-		@Override public List<CoreRecipeHolder<ResourceCentrifugeRecipe>> getGeneratedRecipes(Level level) {
+		@Override public List<RecipeHolder<ResourceCentrifugeRecipe>> getGeneratedRecipes(Level level) {
 			if (!(level instanceof ServerLevel serverLevel)) return List.of();
 			var snapshot = ResourceProductionApi.snapshot(serverLevel.getServer());
 			// 与 Genesis 一样，每蜂种按 ID 选择首个离心配方；包含 Java 注册和数据包覆盖。
 			return snapshot.centrifugeRecipes().stream()
-					.filter(holder -> holder == snapshot.centrifuge(holder.value().input(false))).map(holder -> new CoreRecipeHolder<>(holder.id(),holder.value())).toList();
+					.filter(holder -> holder == snapshot.centrifuge(holder.value().input(false))).map(holder -> new RecipeHolder<>(holder.id(), holder.value())).toList();
 		}
 
 		@Override public List<AdvancedAlloyFurnaceRecipe> convertAll(
-				CoreRecipeHolder<ResourceCentrifugeRecipe> holder, Level level) {
+				RecipeHolder<ResourceCentrifugeRecipe> holder, Level level) {
 			var recipe = holder.value();
 			if (recipe.includePbOutputs() || recipe.outputs().stream().anyMatch(out -> out.chance() != 0 && out.chance() != 1)) return List.of();
 			var plan = ResourceProductionApi.planCentrifuging(recipe, 1, 0, 0);
@@ -80,7 +80,7 @@ public final class UselessResourceRecipes {
 			return List.copyOf(results);
 		}
 
-		@Override public List<CoreRecipeHolder<ResourceCentrifugeRecipe>> findMatchingRecipes(Level level,
+		@Override public List<RecipeHolder<ResourceCentrifugeRecipe>> findMatchingRecipes(Level level,
 				Map<Ingredient, Long> inputs, Map<FluidStack, Long> fluids, Map<AEKey, Long> keys, ItemStack mold) {
 			if (!matchesMold(mold)) return List.of();
 			return getGeneratedRecipes(level).stream().filter(holder ->

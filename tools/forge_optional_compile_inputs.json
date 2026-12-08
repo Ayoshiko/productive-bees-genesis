@@ -48,27 +48,15 @@
     "url": "https://cursemaven.com/curse/maven/projecte-226410/4901949/projecte-226410-4901949.jar"
   },
   {
-    "artifact": "useless-core-port",
-    "version": "1.20.1",
-    "sha256": "c02be6ce7df2bbe459e28d02e9126c03c64f05b8dcb1089c687d4a4f10e465e2",
-    "mods": [
-      {
-        "id": "useless_core",
-        "version": "1.0.17"
-      }
-    ],
-    "url": "https://github.com/mybong9/Useless-Core/releases/download/v1.0.17/useless_core-1.0.17.jar"
-  },
-  {
     "artifact": "useless-port",
-    "version": "1.20.1",
-    "sha256": "5519a174ce52459c68b703e04bc768c9c4dde92e4668ff55efe151f12cf0a56d",
+    "version": "20.2.5.6",
+    "sha256": "47d7f048da4fe343c22cdf4644227f7e65550da86c2d8a38e07959b43a8d457f",
     "mods": [
       {
         "id": "useless_mod",
-        "version": "1.4.6"
+        "version": "20.2.5.6"
       }
     ],
-    "url": "https://github.com/mybong9/Useless-CE-Unofficial/releases/download/v1.4.6/useless_mod-1.4.6.jar"
+    "url": "https://cursemaven.com/curse/maven/some-useless-things-1401600/10109291/some-useless-things-1401600-10109291.jar"
   }
 ]

@@ -38,8 +38,7 @@ repositories {
     maven { url = 'https://cursemaven.com'; content { includeGroup 'curse.maven' } }
 }
 dependencies {
-    compileOnly fg.deobf('local:useless-port:1.20.1')
-    compileOnly fg.deobf('local:useless-core-port:1.20.1')
+    compileOnly fg.deobf('local:useless-port:20.2.5.6')
     compileOnly fg.deobf('local:ars-port:1.20.1')
     compileOnly fg.deobf('local:ae2lt-port:1.20.1')
     compileOnly fg.deobf('local:pneumatic-port:1.20.1')
@@ -100,11 +99,12 @@ tasks.matching { it.name in ['reobfJar','reobfJarJar'] }.configureEach { useArgs
 
 
 // Local integration smoke run; these dependencies are never bundled.
-if(project.hasProperty('portCompatSmoke')) {
+if (project.hasProperty('portCompatSmoke')
+        || project.hasProperty('portSmoke')
+        || project.hasProperty('portClientSmoke')) {
     dependencies {
         runtimeOnly fg.deobf('curse.maven:applied-energistics-2-223794:7148487')
-        runtimeOnly fg.deobf('local:useless-port:1.20.1')
-        runtimeOnly fg.deobf('local:useless-core-port:1.20.1')
+        runtimeOnly fg.deobf('local:useless-port:20.2.5.6')
         runtimeOnly fg.deobf('maven.modrinth:guideme:i7Tp1AHw')
     }
 }
@@ -130,8 +130,23 @@ if(project.hasProperty('portSmoke')) {
 }
 
 if(project.hasProperty('portClientSmoke')) {
+    sourceSets {
+        portClientSmoke {
+            java.setSrcDirs(['src/portClientSmoke/java'])
+            resources.setSrcDirs(['src/portClientSmoke/resources'])
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        }
+    }
     minecraft.runs.client {
-        workingDirectory project.file('run-client-check')
+        workingDirectory project.file('build/port-client-smoke')
+        mods { genesis_port_client_smoke { source sourceSets.portClientSmoke } }
+        jvmArg '-Dmixin.debug.export=true'
         args '--width','1280','--height','800'
+    }
+    tasks.named('processPortClientSmokeResources') {
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+    tasks.matching { it.name == 'runClient' }.configureEach {
+        dependsOn 'portClientSmokeClasses'
     }
 }

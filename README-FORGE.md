@@ -18,17 +18,17 @@ On Windows use `gradlew.bat`. The output is
 `build/libs/productivebeesgenesis-1.2.8-forge-1.20.1-all.jar`.
 Do not distribute an artifact before `reobfJarJar` finishes.
 
-The new optional integrations additionally require six compile-only inputs, listed
+The new optional integrations additionally require five compile-only inputs, listed
 with SHA-256 hashes in `tools/forge_optional_compile_inputs.json`. Obtain the matching
-AE2 LT, Ars Nouveau, PneumaticCraft, ProjectE and locally built Useless Mod 1.4.6 /
-Useless Core 1.0.17 JARs, then stage them before building:
+AE2 LT, Ars Nouveau, PneumaticCraft, ProjectE and Useless Mod 20.2.5.6 JARs, then
+stage them before building:
 
 ```sh
-python tools/prepare_optional_compile_inputs.py /path/to/mods /path/to/useless/build/libs /path/to/useless-core/build/libs
+python tools/prepare_optional_compile_inputs.py /path/to/mods /path/to/useless-mods
 ```
 
 These dependencies remain local, excluded from Git and from the Genesis JAR.
-Useless integration targets the local Forge 1.20.1 project's actual API.
+Useless integration targets the public Forge 1.20.1 recipe API in version 20.2.5.6.
 The CI bootstrap prepares the pinned optional inputs alongside the base dependencies.
 The release JAR was built and reobfuscated locally.
 
@@ -39,13 +39,24 @@ and is never bundled. Java 17 and Forge 47.4.0 remain the build targets.
 
 - Production compilation and `jarJar reobfJarJar` have passed locally with
   Forge 47.4.0, Mekanism 10.4.16.80 and Productive Bees 12.6.0.
+- `gradlew.bat forgeTest --no-daemon` runs the focused Forge regression tests
+  without starting Minecraft. The build workflow runs this task before packaging.
+- `gradlew.bat '-Pforge_version=47.4.20' -PportSmoke runServer --no-daemon`
+  runs the isolated dedicated-server port smoke with the pinned Useless Mod,
+  AE2 and GuideME runtime dependencies.
+- `gradlew.bat '-Pforge_version=47.4.20' -PportClientSmoke runClient --no-daemon`
+  launches the isolated client probe. It checks the target mod versions, the
+  Useless adapter Mixin output, first resource reload and shader registration.
+  The probe uses a separate source set and is excluded from the distributable.
 - Recipe/tag resource paths, NBT serialization, Forge networking, GUI APIs and
   optional integration interfaces have been backported to 1.20.1.
-- The legacy JUnit source tree is retained. The packaging command above does
-  not compile or run it; `build`/`test` are not claimed to pass.
+- The older `src/test` tree remains outside `forgeTest`; the default Gradle
+  `test` suite was not part of this validation.
 - Thirteen checks passed on a dedicated Forge server. They cover native recipe
   loading, PB12 bee genes, centrifuge upgrades, resource accounts, and the local
-  Useless integration. Client rendering and Multiblocked2 gameplay remain to be tested.
+  Useless integration. The Issue #16 client profile reached the title screen,
+  completed its first resource reload and registered all three shaders. Visual
+  rendering and Multiblocked2 gameplay remain to be tested.
 
 CI checks Forge metadata, Java 17 bytecode, MixinExtras, project license notices,
 and exclusion of JDTE API classes. The packaging job has a five-minute time limit.
