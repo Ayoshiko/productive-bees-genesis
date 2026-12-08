@@ -1,3 +1,13 @@
+## [Unreleased]
+
+### 修复
+
+- 修复 Useless Mod 重构 Productive Bees 配方适配器后，旧调用点缺失导致 Forge 1.20.1 启动失败的问题。兼容修正保留在旧适配器调用点存在时使用。
+
+### Fixed
+
+- Prevent Forge 1.20.1 startup failure when a Useless Mod Productive Bees adapter refactor removes the legacy call site. The compatibility patch still applies when that legacy call remains.
+
 ## Forge 1.20.1 — 1.2.8
 
 移植蜜蜂设计器的批量导入与发布核验、机器升级的数据保管，以及 JEI 名称和别名索引。[更新记录](PORT-COMPATIBILITY.md) · [Forge 发行页](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.8-forge-1.20.1)

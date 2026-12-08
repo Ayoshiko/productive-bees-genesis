@@ -25,6 +25,7 @@ body:
     attributes:
       label: Target Minecraft and loader / 目标 Minecraft 与加载器
       options:
+        - "Minecraft 1.20.1 + Forge"
         - "Minecraft 1.21.1 + NeoForge"
         - "Future version / 未来版本"
     validations:
