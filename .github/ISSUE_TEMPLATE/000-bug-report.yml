@@ -24,8 +24,9 @@ body:
     id: mc-version
     attributes:
       label: Minecraft and loader / Minecraft 与加载器
-      description: This project currently supports the listed environment only. / 本项目当前仅支持列表中的环境。
+      description: Select the environment matching the installed Genesis jar. / 请选择与已安装 Genesis 模组文件相符的游戏环境。
       options:
+        - "Minecraft 1.20.1 + Forge"
         - "Minecraft 1.21.1 + NeoForge"
     validations:
       required: true
@@ -35,7 +36,25 @@ body:
     attributes:
       label: Productive Bees Genesis version / 本模组版本
       description: Find the version in the mod list or the jar filename. / 可在游戏模组列表或 jar 文件名中找到版本。
-      placeholder: "Example: 1.0.10 / 例如：1.0.10"
+      placeholder: "Examples: 1.2.8-forge-1.20.1; 1.2.8 / 例如：1.2.8-forge-1.20.1；1.2.8"
+    validations:
+      required: true
+
+  - type: input
+    id: loader-version
+    attributes:
+      label: Forge or NeoForge version / Forge 或 NeoForge 版本
+      description: Copy the exact loader version from the launcher or crash report. / 请从启动器或崩溃报告填写完整加载器版本。
+      placeholder: "Examples: Forge 47.4.20; NeoForge 21.1.216 / 例如：Forge 47.4.20；NeoForge 21.1.216"
+    validations:
+      required: true
+
+  - type: input
+    id: java-version
+    attributes:
+      label: Java version / Java 版本
+      description: Include the full Java runtime version when available. / 请尽可能填写完整 Java 运行时版本。
+      placeholder: "Example: Java 17.0.9 / 例如：Java 17.0.9"
     validations:
       required: true
 
@@ -44,7 +63,7 @@ body:
     attributes:
       label: Relevant dependency versions / 相关前置模组版本
       description: Include Productive Bees, Mekanism, and any mod directly involved. / 请填写 Productive Bees、Mekanism 及直接相关模组的版本。
-      placeholder: "Example: Productive Bees 13.14.0; Mekanism 10.7.19.85; AE2 19.2.17"
+      placeholder: "Forge: Productive Bees 12.6.0, Mekanism 10.4.16.80. NeoForge: Productive Bees 13.14.0, Mekanism 10.7.19.85."
     validations:
       required: true
 
