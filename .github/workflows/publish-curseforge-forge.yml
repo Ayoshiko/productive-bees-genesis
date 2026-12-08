@@ -1,0 +1,125 @@
+name: Publish Forge 1.20.1 to CurseForge
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Forge 1.20.1 GitHub Release tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: curseforge-forge-${{ github.event.release.tag_name || github.event.inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish verified Forge release
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.release.tag_name, '-forge-1.20.1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the exact release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Confirm the tag belongs to the Forge maintenance branch
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin forge/1.20.1:refs/remotes/origin/forge/1.20.1
+          git merge-base --is-ancestor HEAD origin/forge/1.20.1 || {
+            echo "Release tag is not reachable from forge/1.20.1" >&2
+            exit 1
+          }
+
+      - name: Load the published release metadata for manual runs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+            --jq '{body: .body, prerelease: .prerelease}' > build/release-metadata.json
+
+      - name: Validate Forge version and release notes
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          RELEASE_IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_METADATA_FILE: build/release-metadata.json
+        run: python3 .github/scripts/prepare_forge_curseforge_release.py
+
+      - name: Set up Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+
+      - name: Restore verified Forge compile inputs
+        run: timeout --signal=TERM --kill-after=10s 240s python3 tools/prepare_forge_dependencies.py
+
+      - name: Build and reobfuscate the distributable
+        run: timeout --signal=TERM --kill-after=10s 300s ./gradlew --no-daemon jarJar reobfJarJar
+
+      - name: Verify the Forge artifact
+        env:
+          ARTIFACT: ${{ steps.release.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          test -f "$ARTIFACT"
+          python3 tools/verify_forge_artifact.py "$ARTIFACT"
+
+      - name: Confirm required CurseForge Actions settings
+        env:
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CURSEFORGE_PROJECT_ID" ]; then
+            echo "Configure the CURSEFORGE_PROJECT_ID Actions variable in repository settings." >&2
+            exit 1
+          fi
+          if [ -z "$CURSEFORGE_TOKEN" ]; then
+            echo "Configure the CURSEFORGE_TOKEN Actions secret in repository settings." >&2
+            exit 1
+          fi
+
+      - name: Upload verified Forge artifact to CurseForge
+        uses: Kira-NT/mc-publish@c23376546a97f5ba7984e94445da359459b14419 # v3.3
+        with:
+          curseforge-id: ${{ vars.CURSEFORGE_PROJECT_ID }}
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          files: ${{ steps.release.outputs.artifact }}
+          curseforge-name: ${{ steps.release.outputs.name }}
+          version: ${{ steps.release.outputs.version }}
+          version-type: ${{ steps.release.outputs.version_type }}
+          changelog: ${{ steps.release.outputs.changelog }}
+
+          dependencies: |
+            curseforge:377897(required)
+            curseforge:268560(required)
+            curseforge:223794(optional)
+
+          loaders: |
+            forge
+          game-versions: |
+            1.20.1
+          java: |
+            17
