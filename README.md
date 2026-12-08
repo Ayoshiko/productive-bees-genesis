@@ -16,9 +16,12 @@ apiaries and centrifuges, and optional AE2 integration.
 | Productive Bees | `1.20.1-12.6.0` |
 | Mekanism | `1.20.1-10.4.16.80` |
 
-The port was contributed by [mybong9](https://github.com/mybong9) in
-[PR #13](https://github.com/Ayoshiko/productive-bees-genesis/pull/13).
-Ayoshiko maintains the upstream project and assists with this branch.
+## Contributors
+
+- [mybong9](https://github.com/mybong9) — Forge 1.20.1 port in
+  [PR #13](https://github.com/Ayoshiko/productive-bees-genesis/pull/13).
+- Ayoshiko — upstream project and Forge branch maintenance.
+
 The independent [bpkiu port](https://github.com/bpkiu/Productive-Bees-Genesis-1.20.1)
 is a separate repository and code lineage; its releases are not this branch's artifacts.
 

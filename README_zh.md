@@ -15,9 +15,12 @@
 | Productive Bees | `1.20.1-12.6.0` |
 | Mekanism | `1.20.1-10.4.16.80` |
 
-本次移植由 [mybong9](https://github.com/mybong9) 通过
-[PR #13](https://github.com/Ayoshiko/productive-bees-genesis/pull/13) 贡献，
-Ayoshiko 维护上游项目并协助本分支维护。
+## 贡献者
+
+- [mybong9](https://github.com/mybong9)：通过
+  [PR #13](https://github.com/Ayoshiko/productive-bees-genesis/pull/13) 贡献 Forge 1.20.1 移植。
+- Ayoshiko：维护上游项目与 Forge 分支。
+
 [bpkiu 的独立移植](https://github.com/bpkiu/Productive-Bees-Genesis-1.20.1)
 属于另一个仓库与代码来源，其发行文件不属于本分支。
 
