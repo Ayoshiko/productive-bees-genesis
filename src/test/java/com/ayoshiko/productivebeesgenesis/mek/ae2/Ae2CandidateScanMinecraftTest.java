@@ -65,6 +65,35 @@ class Ae2CandidateScanMinecraftTest {
     }
 
     @Test
+    void unresolvedDirectEntryRetriesAfterInventoryAppearsThenUsesResolvedKey() {
+        var fixture = new Fixture();
+        var configured = namedComb("restored");
+        fixture.filter.setFilterMode(Ae2InputFilter.FilterMode.WHITELIST);
+        fixture.filter.setPreciseMode(true);
+        fixture.holder.setAeInputNbtIgnore(false);
+        fixture.filter.setDirectEntryFingerprintAt(0, configured.toString());
+        fixture.filter.setDirectAmountAt(0, 7);
+        when(fixture.service.getCachedInventory()).thenReturn(fixture.inventory);
+
+        assertTrue(fixture.collect(100).isEmpty());
+
+        fixture.inventory.add(configured, 1);
+        when(fixture.level.getGameTime()).thenReturn(101L);
+        var selected = fixture.collect(101);
+        assertEquals(1, selected.size());
+        assertEquals(configured, selected.getFirst().key);
+        assertEquals(7, selected.getFirst().remaining);
+        assertEquals(configured, fixture.filter.getDirectEntries().getFirst().key());
+
+        clearInvocations(fixture.service, fixture.storage);
+        when(fixture.level.getGameTime()).thenReturn(102L);
+        var repeated = fixture.collect(102);
+        assertEquals(1, repeated.size());
+        assertEquals(configured, repeated.getFirst().key);
+        verifyNoInteractions(fixture.service, fixture.storage);
+    }
+
+    @Test
     void resolvedDirectEntriesKeepAmountsAndResolveReplacementFingerprints() {
         var fixture = new Fixture();
         var first = namedComb("first");

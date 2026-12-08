@@ -15,7 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 英文名称随客户端资源重载发布；快照只保留字符串，不持有世界或资源管理器。 */
+/** 英文名称快照在客户端资源重载后发布；仅内容变化时推进代际。快照只保留字符串，不持有世界或资源管理器。 */
 @EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID, bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 public final class DesignerEnglishNames {
 	private record Snapshot(Map<String, String> names, long generation) {}
@@ -53,7 +53,11 @@ public final class DesignerEnglishNames {
 
 			@Override
 			protected void apply(Map<String, String> names, ResourceManager manager, ProfilerFiller profiler) {
-				snapshot = new Snapshot(names, snapshot.generation() + 1);
+				Snapshot current = snapshot;
+				if (current.names().equals(names)) {
+					return;
+				}
+				snapshot = new Snapshot(names, current.generation() + 1);
 			}
 		});
 	}

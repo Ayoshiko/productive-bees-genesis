@@ -139,7 +139,6 @@ class ApiaryTickHandler {
 		if (tile.hasInvalidFluidData() || tile.upgradeRecovery().blocked()) return false;
 		// Task 6 批量收获模式：虚拟 tick 银行 + 每 tick 预算（对齐 JDTE 调度器哲学）
 		// decideAction 内部完成 onTick 计数、同 gameTick 门控与共享预算取款，消除 1024x 尖峰。
-		boolean skipBeeProcessing = false;
 		int batchMultiplier = 1;
 		Level level = tile.getLevel();
 		if (level != null && !level.isClientSide) {
@@ -148,19 +147,16 @@ class ApiaryTickHandler {
 				// 同 gameTick 已由 JDTE flush 完整处理：完全跳过（含 super，避免双跑）
 				return false;
 			}
-			skipBeeProcessing = action == TickBatchSkipState.TickAction.SKIP;
-			if (skipBeeProcessing) {
+			if (action == TickBatchSkipState.TickAction.SKIP) {
 				// 同 gameTick 后续 ticker 调用已由 decideAction 合并；对齐 JDTE
 				// CoalescedAcceleratedMachine 语义，完全跳过 super/能量/AE2 重路径。
 				// 同一 gameTick 只需首个入口完整处理一次。
 				return false;
 			}
-			if (!skipBeeProcessing) {
-				batchMultiplier = skipState.getBatchMultiplier();
-			}
+			batchMultiplier = skipState.getBatchMultiplier();
 		}
 		handledLastInvocation = true;
-		return runTick(skipBeeProcessing, batchMultiplier);
+		return runTick(batchMultiplier);
 	}
 
 	/**
@@ -196,7 +192,7 @@ class ApiaryTickHandler {
 		}
 		int batchMultiplier = skipState.takeSharedBatchMultiplier(tickAccelTracker, gameTick);
 		handledLastInvocation = true;
-		runTick(false, batchMultiplier);
+		runTick(batchMultiplier);
 	}
 
 	/**
@@ -212,9 +208,9 @@ class ApiaryTickHandler {
 	/**
 	 * 完整 tick 主体 — 由 {@link #onUpdateServer()} 与 {@link #flushAcceleratedTicks()} 共享。
 	 * <br/>
-	 * 批量倍率在进入前已从虚拟 tick 银行取出，skip 时仍执行 super 保证 ejector/能量管线工作。
+	 * 批量倍率在进入前已从虚拟 tick 银行取出；被调度器跳过的入口会在主体前返回。
 	 */
-	private boolean runTick(boolean skipBeeProcessing, int batchMultiplier) {
+	private boolean runTick(int batchMultiplier) {
 		tile.prepareAe2ForTick();
 		// One demand calculation and one batched AE request per real tick.
 		tile.productivebeesgenesis$injectAe2Energy(batchMultiplier);
@@ -224,35 +220,29 @@ class ApiaryTickHandler {
 			tile.getOutputBuffer().tickRecovery(level);
 		}
 
-		if (!skipBeeProcessing) {
-			beeSlotProcessor.setTickMultiplier(batchMultiplier);
-			try {
-				tile.ae2HostAdapter().restockGeneTreat();
-				// 蜂笼输入 — 蜜蜂从蜂笼转移到蜂槽（在生产逻辑前执行）
-				cageProcessor.tick();
-				// 蜜蜂生产逻辑独立处理（花朵检查/推进计时/批量产出/能量扣除）
-				beeSlotProcessor.tick();
-				// PB升级输入槽自动安装处理
-				tile.processPbUpgradeInput();
-				// Bug 4：递减PB升级动画计数器
-				tile.tickPbUpgradeAnim();
-				ApiaryFailureLog.recovered(tile.getBlockPos(), tickerFailure);
-				tickerFailure = null;
-			} catch (Exception | LinkageError e) {
-				tickerFailure = ApiaryFailureLog.record(tile.getBlockPos(), tickerFailure, tile, "ticker", -1, e);
-			}
+		beeSlotProcessor.setTickMultiplier(batchMultiplier);
+		try {
+			tile.ae2HostAdapter().restockGeneTreat();
+			// 蜂笼输入 — 蜜蜂从蜂笼转移到蜂槽（在生产逻辑前执行）
+			cageProcessor.tick();
+			// 蜜蜂生产逻辑独立处理（花朵检查/推进计时/批量产出/能量扣除）
+			beeSlotProcessor.tick();
+			// PB升级输入槽自动安装处理
+			tile.processPbUpgradeInput();
+			// Bug 4：递减PB升级动画计数器
+			tile.tickPbUpgradeAnim();
+			ApiaryFailureLog.recovered(tile.getBlockPos(), tickerFailure);
+			tickerFailure = null;
+		} catch (Exception | LinkageError e) {
+			tickerFailure = ApiaryFailureLog.record(tile.getBlockPos(), tickerFailure, tile, "ticker", -1, e);
 		}
 		// F4: 重试将缓冲区产物注入输出槽
-		// Tick 加速模式（skipBeeProcessing=true）下降低频率：缓冲区在加速期间无新产物入队，
-		// 仅需每 4 tick 检查一次输出槽是否有空间（Ejector 腾出空间后缓冲区填充）
-		if (!skipBeeProcessing || (tickAccelTracker.getMultiplier() & 3) == 0) {
-			try {
-				tile.getOutputBuffer().tickRedistribute(tile.getSlotManager().getOutputSlots());
-				ApiaryFailureLog.recovered(tile.getBlockPos(), redistributeFailure);
-				redistributeFailure = null;
-			} catch (Exception e) {
-				redistributeFailure = ApiaryFailureLog.record(tile.getBlockPos(), redistributeFailure, tile, "buffer-redistribute", -1, e);
-			}
+		try {
+			tile.getOutputBuffer().tickRedistribute(tile.getSlotManager().getOutputSlots());
+			ApiaryFailureLog.recovered(tile.getBlockPos(), redistributeFailure);
+			redistributeFailure = null;
+		} catch (Exception e) {
+			redistributeFailure = ApiaryFailureLog.record(tile.getBlockPos(), redistributeFailure, tile, "buffer-redistribute", -1, e);
 		}
 		// active 状态管理 — O(1) 计数器读取
 		boolean isWorking = activationCounter.hasActiveBee();

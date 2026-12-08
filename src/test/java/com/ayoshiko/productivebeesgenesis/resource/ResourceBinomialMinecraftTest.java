@@ -21,4 +21,16 @@ class ResourceBinomialMinecraftTest {
         }
     }
 
+    @Test void preparedSamplesRejectNegativeCycleCountsForBothSamplingPaths() {
+        var output = List.of(new ResourceProductionRecipe.Output(ResourceKey.energy(), 1, 1));
+        var deterministic = new ResourceRollPlan(output, 1, 0, 7);
+        var randomized = new ResourceRollPlan(List.of(
+                new ResourceProductionRecipe.Output(ResourceKey.energy(), 1, 0.5)), 1, 0, 7);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> deterministic.samplePrepared(-1, 7, deterministic.maximumExact(1)));
+        assertThrows(IllegalArgumentException.class,
+                () -> randomized.samplePrepared(-1, 7, randomized.maximumExact(1)));
+    }
+
 }

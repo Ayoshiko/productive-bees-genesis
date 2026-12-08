@@ -84,6 +84,22 @@ class BeeDesignerMinecraftTest {
 	}
 
 	@Test
+	void resourceLocationIdentityOperationsPreserveOriginalWithoutMigrations() {
+		var previous = BeeReloadListener.INSTANCE.getData();
+		ResourceLocation available = ResourceLocation.parse("test:available");
+		ResourceLocation unaliased = ResourceLocation.parse("test:unaliased");
+		try {
+			BeeReloadListener.INSTANCE.setData(Map.of(available, new CompoundTag()));
+			BeeDesignerIdentity.generation();
+			assertSame(unaliased, BeeDesignerIdentity.resolve(unaliased));
+			assertSame(unaliased, BeeDesignerIdentity.migrate(unaliased));
+		} finally {
+			BeeReloadListener.INSTANCE.setData(previous);
+			BeeDesignerIdentity.generation();
+		}
+	}
+
+	@Test
 	void invalidIdentityOnlyIsolatesItsOwnBeeAndRetainsOriginalData() {
 		var previous = BeeReloadListener.INSTANCE.getData();
 		ResourceLocation healthy = ResourceLocation.parse("test:healthy");

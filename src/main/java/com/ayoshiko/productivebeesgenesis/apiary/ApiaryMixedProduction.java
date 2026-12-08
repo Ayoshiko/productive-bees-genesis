@@ -34,24 +34,23 @@ final class ApiaryMixedProduction {
 	private long limit;
 
 	ApiaryMixedProduction(TileEntityMekApiary tile, ServerLevel level, ResourceLocation type,
-			PbResourceCatalog.Spec spec, ApiaryUpgradeHandler upgrades, BeeSlot slot) {
+			PbResourceCatalog.Spec spec, ApiaryBatchUpgradeSnapshot upgrades, BeeSlot slot) {
 		this.tile = tile;
 		this.slot = slot;
 		this.type = type;
 		this.nativeProduction = spec.mixed() || spec.dynamic();
-		this.upgrades = ApiaryBatchUpgradeSnapshot.capture(tile, upgrades);
+		this.upgrades = upgrades;
 		routed = spec.dynamic() || this.upgrades.directAeOutputEnabled()
 				|| this.upgrades.directContainerOutputEnabled() || this.upgrades.centrifugeDirectTransferEnabled();
 		this.gene = slot.getProductivityLevel();
-		conversion = tile.getPbUpgradeInstalledCount(PbUpgradeType.ESSENCE_CONVERSION) > 0
+		conversion = upgrades.hasEssenceConversionUpgrade()
 				? EssenceConversionUpgradeHelper.plan(level) : null;
-		discard = tile.getPbUpgradeInstalledCount(PbUpgradeType.USELESS_BYPRODUCT) > 0;
+		discard = upgrades.discardUselessByproducts();
 		blocks = upgrades.hasCombBlockUpgrade();
-		sampling = GeneSampler.snapshot(slot.getBeeData(), type, upgrades.getGeneSamplerCount(),
-				tile.getPbUpgradeInstalledCount(PbUpgradeType.GENE_TYPE_ONLY) > 0,
-				tile.getPbUpgradeInstalledCount(PbUpgradeType.GENE_FULL_PURITY) > 0);
+		sampling = GeneSampler.snapshot(slot.getBeeData(), type, upgrades.geneSamplerCount(),
+				upgrades.geneTypeOnly(), upgrades.geneFullPurity());
 		alternatives = sampling.possible();
-		long rolls = (long) Math.ceil(upgrades.getProductivityMultiplier());
+		long rolls = (long) Math.ceil(upgrades.productivityMultiplier());
 		if (rolls < 1 || rolls > 1_000_000) throw new IllegalArgumentException("Invalid mixed upgrade rounds");
 		limit = Integer.MAX_VALUE / rolls;
 		for (var entry : spec.items()) {

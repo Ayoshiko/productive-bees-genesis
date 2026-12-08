@@ -66,8 +66,12 @@ public final class ResourceRollPlan {
 
 	public Sample sampleWithRolls(long cycles) { return sampleWithRolls(cycles, seed); }
 
-	/** 包内已为同批份数生成并验证上界；确定性结果复用它，未完成周期仍没有产物。 */
-	Sample samplePrepared(long cycles, long seed, Map<ResourceKey, BigInteger> preparedMaximum) {
+	/**
+	 * 复用本计划对同批非负周期数计算并校验的不可变上界；随机采样仍使用原路径。
+	 * 零周期始终返回空产物，允许传入费用／进度预约所需的单周期上界。
+	 */
+	public Sample samplePrepared(long cycles, long seed, Map<ResourceKey, BigInteger> preparedMaximum) {
+		if (cycles < 0) throw new IllegalArgumentException("Negative resource cycle count");
 		if (cycles == 0) return new Sample(Map.of(), 0);
 		if (deterministic) {
 			return new Sample(preparedMaximum, Math.multiplyExact((long) Math.floor(rolls), cycles));

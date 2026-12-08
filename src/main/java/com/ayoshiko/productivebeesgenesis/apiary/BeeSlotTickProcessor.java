@@ -142,6 +142,7 @@ class BeeSlotTickProcessor {
     private ApiaryFailureLog flushFailure;
 	private final PbResourceCatalog.Spec[] resourceSpecs;
 	private final ApiaryResourceProduction.Prepared[] resourcePrepared;
+	private final boolean[] resourcePreparationEligible;
 
 	/** Reusable open-addressed groups for pending production slots. */
 	private final PendingProductionGroup[] pendingProductionGroups;
@@ -186,6 +187,7 @@ class BeeSlotTickProcessor {
         this.retainedFailures = new ApiaryFailureLog[ApiaryRetainedCycles.MAX_GROUPS];
 		this.resourceSpecs = new PbResourceCatalog.Spec[slotManager.getBeeSlotCount()];
 		this.resourcePrepared = new ApiaryResourceProduction.Prepared[slotManager.getBeeSlotCount()];
+		this.resourcePreparationEligible = new boolean[slotManager.getBeeSlotCount()];
 		this.pendingProductionGroups = new PendingProductionGroup[slotManager.getBeeSlotCount()];
         retainedGroupIndices.reset(ApiaryRetainedCycles.MAX_GROUPS);
 		for (int i = 0; i < pendingProductionGroups.length; i++) {
@@ -380,9 +382,14 @@ class BeeSlotTickProcessor {
 			}
 			var resourceSpec = resourceCatalog == null ? null : resourceCatalog.get(beeTypeKey);
 			resourceSpecs[i] = resourceSpec;
-			resourcePrepared[i] = resourceSpec == null || resourceReloadBlocked ? null
-					: ApiaryResourceProduction.prepare(tile, resourceSpec, upgradeHandler, slot, i, beeTypeKey, resourcePrepared[i], batchUpgrades, flowerCacheVersion);
-			boolean resourceBlocked = resourceSpec != null && resourcePrepared[i] == null;
+			if (resourceSpec == null || resourceReloadBlocked) {
+				resourcePrepared[i] = null;
+				resourcePreparationEligible[i] = false;
+			} else {
+				resourcePrepared[i] = ApiaryResourceProduction.prepare(tile, resourceSpec, upgradeHandler, slot, i,
+						beeTypeKey, resourcePrepared[i], resourcePreparationEligible, i, batchUpgrades, flowerCacheVersion);
+			}
+			boolean resourceBlocked = resourceSpec != null && (resourceReloadBlocked || !resourcePreparationEligible[i]);
 			BeeState blockingState = sharedBlockingState;
 			if (blockingState == null && production.slotSuspended(i)) {
                 blockingState = BeeState.PRODUCTION_SUSPENDED;
@@ -778,6 +785,7 @@ class BeeSlotTickProcessor {
 	private void clearBeeDataCache(int index) {
 		produceProcessor.production.releaseEmptyBee(index);
 		resourcePrepared[index] = null;
+		resourcePreparationEligible[index] = false;
         preparationFailed[index] = false;
         liveFailures[index] = null;
 		lastCheckedBeeData[index] = null;

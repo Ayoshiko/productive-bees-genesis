@@ -151,19 +151,18 @@ final class Ae2InputCandidatePolicy {
 		// 会再次遍历每个存储单元；在大型 Omni Cell 网络中这正是 Spark 的主要热点。
 		// 单次拉取固定使用同一快照，游标回绕也不会触发第二次网络聚合。
 		KeyCounter availableStacks = null;
-		List<Ae2InputFilter.DirectEntry> directEntries = filter != null && filter.hasDirectEntries()
-				? filter.getDirectEntries() : List.of();
-		if (!directEntries.isEmpty()) {
-			boolean unresolved = directEntries.stream().anyMatch(entry -> entry.key() == null);
-			if (unresolved) {
-				availableStacks = storageService.getCachedInventory();
-				var resolvedKeys = Ae2ItemFingerprint.resolve(
-						directEntries, availableStacks, level.registryAccess());
-				for (Ae2InputFilter.DirectEntry direct : directEntries) {
-					if (direct.key() != null) continue;
-					AEItemKey resolved = resolvedKeys.get(direct.fingerprint());
-					if (resolved != null) filter.resolveDirectKey(direct.index(), resolved);
-				}
+		Ae2InputFilter.DirectEntriesSnapshot directEntrySnapshot = filter == null
+				? null : filter.directEntrySnapshot();
+		List<Ae2InputFilter.DirectEntry> directEntries = directEntrySnapshot == null
+				? List.of() : directEntrySnapshot.entries();
+		if (directEntrySnapshot != null && directEntrySnapshot.hasUnresolvedKeys()) {
+			availableStacks = storageService.getCachedInventory();
+			var resolvedKeys = Ae2ItemFingerprint.resolve(
+					directEntries, availableStacks, level.registryAccess());
+			for (Ae2InputFilter.DirectEntry direct : directEntries) {
+				if (direct.key() != null) continue;
+				AEItemKey resolved = resolvedKeys.get(direct.fingerprint());
+				if (resolved != null) filter.resolveDirectKey(direct.index(), resolved);
 			}
 		}
 		Ae2FilterMatchCache filterSnapshot = filter == null ? null : filter.pullSnapshot(tagFilterActive);

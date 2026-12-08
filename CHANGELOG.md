@@ -29,17 +29,33 @@
 > 已统一迁移为 `dev-v...` 标签、`dev-...` 标题和 GitHub Pre-release。本文件中的对应章节
 > 也使用 `dev-...` 前缀。历史 JAR 保持原文件名与校验和，避免破坏既有下载和验证记录。
 
-## [Unreleased]
+## [1.2.9] - 2026-12-09
 
 ### 修复
 
-- 修复首次打开背包时，初始蜂名同步或未改变名称的资源更新再次触发 JEI 全物品搜索索引重建、造成额外卡顿的问题。实际蜂名变化在支持材料刷新的 JEI 版本中只刷新相关蜜蜂和物品，保留语言切换与改名后的搜索更新。
+- 修复首次打开背包时，初始蜂名同步或未改变名称的资源更新再次触发 JEI 全物品搜索索引重建、造成额外卡顿的问题。实际蜂名变化在支持材料刷新的 JEI 版本中只刷新相关蜜蜂和物品，保留语言切换与改名后的搜索更新。英文名称资源重载内容未变化时不推进名称代际，避免额外扫描全部蜜蜂的搜索名称。
+- 修复 AE2 输入过滤器已解析配置指纹后仍在每次候选收集时重新扫描全部精确条目、检查未解析键的问题。未解析的旧指纹仍会在库存变化后自动重试，解析后的快照不再重复检查。
+- 修复资源准备采样对负周期数处理不一致的问题。确定性采样曾返回预计算产物，随机采样则拒绝该输入；两条路径现统一拒绝，零周期仍返回空产物。
+
+### 变更
+
+- 补齐法语中生产与离心状态、资源交接以及蜂种编辑器提示的翻译，并修正蜂箱状态命令中遗漏的状态占位符。
+- 简化蜂箱、基础离心机和标准离心工厂的加速 tick 入口，移除不可达的重复处理路径；标准工厂的普通 tick 与 JDTE 合并批次共用处理流程，保留批量调度、生产与恢复顺序。
+- 资源蜂箱的混合产物共用本轮升级快照；确定性多周期生产复用已计算的产出上界，减少重复查询与临时分配。
 
 ### English
 
 #### Fixed
 
-- Fixed initial bee name synchronization or resource updates with unchanged names triggering another full JEI ingredient search rebuild when first opening the inventory. Bee renames refresh the affected bees and items on JEI versions with ingredient refresh support, while language changes and renamed bees remain searchable.
+- Fixed the initial inventory open triggering an extra full JEI search-index rebuild when bee names are first synchronized or unchanged resources reload. Actual bee renames refresh only affected bees and items on JEI versions with ingredient-refresh support, while language changes and renamed bees remain searchable. English-name resource reloads with unchanged contents no longer advance the name generation or rescan every bee's search names.
+- Fixed AE2 input candidate collection scanning every exact filter entry on each pull to check for unresolved keys after the configured fingerprints had already been resolved. Unresolved legacy fingerprints still retry after inventory changes, while resolved snapshots skip the repeated check.
+- Fixed inconsistent handling of negative cycles in prepared resource sampling. Deterministic sampling could return the prepared outputs while randomized sampling rejected the input. Both paths now reject negative cycles, while zero cycles still return an empty result.
+
+#### Changed
+
+- Completed missing French translations for production and centrifuge states, resource handoff, and bee designer messages, and restored the omitted status placeholders in the apiary output command.
+- Simplified accelerated apiary, base centrifuge, and standard centrifuge-factory tick entry points by removing unreachable duplicate-processing paths. Standard factories share processing between normal ticks and JDTE coalesced batches while preserving batch scheduling, production, and recovery order.
+- Resource apiaries reuse the current batch's upgrade snapshot for mixed outputs and reuse calculated output bounds for deterministic production across multiple cycles, reducing repeated queries and temporary allocations.
 
 ## [1.2.8] - 2026-11-28
 

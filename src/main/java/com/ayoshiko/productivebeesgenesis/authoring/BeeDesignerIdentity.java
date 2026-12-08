@@ -107,8 +107,18 @@ public final class BeeDesignerIdentity {
 		if (id == null) {
 			return null;
 		}
-		String resolved = resolve(id.toString());
-		return resolved.equals(id.toString()) ? id : ResourceLocation.parse(resolved);
+		Map<String, String> current = index();
+		Map<String, String> failures = invalid;
+		if (current.isEmpty() && failures.isEmpty()) {
+			return id;
+		}
+		String original = id.toString();
+		String failure = failures.get(original);
+		if (failure != null) {
+			throw new IllegalStateException(failure);
+		}
+		String resolved = current.getOrDefault(original, original);
+		return resolved.equals(original) ? id : ResourceLocation.parse(resolved);
 	}
 
 	public static String failure(String id) {
@@ -125,8 +135,13 @@ public final class BeeDesignerIdentity {
 		if (id == null) {
 			return null;
 		}
-		String migrated = migrate(id.toString());
-		return migrated.equals(id.toString()) ? id : ResourceLocation.parse(migrated);
+		Map<String, String> current = index();
+		if (current.isEmpty()) {
+			return id;
+		}
+		String original = id.toString();
+		String migrated = current.getOrDefault(original, original);
+		return migrated.equals(original) ? id : ResourceLocation.parse(migrated);
 	}
 
 	public static boolean isAlias(ResourceLocation id) {

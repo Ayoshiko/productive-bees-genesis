@@ -141,7 +141,7 @@ public final class Ae2InputFilter {
 	/** Default stock floor used by {@link #globalNetworkStock}. */
 	private volatile long globalReserveAmount;
 	/** Immutable direct-entry snapshot; invalidated only by configuration changes. */
-	private volatile List<DirectEntry> directEntriesCache;
+	private volatile DirectEntriesSnapshot directEntriesCache;
 	/** Parsed fuzzy entries keyed by the copy-on-write slots array identity. */
 	private volatile FuzzyEntriesCache fuzzyEntriesCache;
 	/** 精确条目 {@code AEItemKey → 槽位} 索引，按 slots+keys 两个数组身份判版本 */
@@ -574,15 +574,21 @@ public final class Ae2InputFilter {
 	}
 
 	public List<DirectEntry> getDirectEntries() {
-		List<DirectEntry> cached = directEntriesCache;
+		return directEntrySnapshot().entries();
+	}
+
+	DirectEntriesSnapshot directEntrySnapshot() {
+		DirectEntriesSnapshot cached = directEntriesCache;
 		if (cached != null) return cached;
 		synchronized (this) {
 			cached = directEntriesCache;
 			if (cached != null) return cached;
-			List<DirectEntry> snapshot = List.copyOf(Ae2InputFilterQuerySupport.collectDirectEntries(
+			List<DirectEntry> entries = List.copyOf(Ae2InputFilterQuerySupport.collectDirectEntries(
 					slots, resolvedDirectKeys, directAmounts, directReserveAmounts, directUnlimited, directNetworkStock));
-			directEntriesCache = snapshot;
-			return snapshot;
+			boolean hasUnresolvedKeys = entries.stream().anyMatch(entry -> entry.key() == null);
+			cached = new DirectEntriesSnapshot(entries, hasUnresolvedKeys);
+			directEntriesCache = cached;
+			return cached;
 		}
 	}
 
@@ -822,6 +828,8 @@ public final class Ae2InputFilter {
 
 	/** 带位置索引的条目记录 — 用于网络同步 */
 	public record IndexedEntry(int index, String entry) {}
+
+	record DirectEntriesSnapshot(List<DirectEntry> entries, boolean hasUnresolvedKeys) {}
 
 	public record DirectEntry(int index, String fingerprint, AEItemKey key, long amount, long reserveAmount,
 			boolean unlimited, boolean networkStock) {}

@@ -22,7 +22,7 @@ import net.minecraft.world.level.Level;
 	 * <p>
 	 * Task 4 扩展：批量收获模式 — 通过 {@link TickAccelTracker} 检测加速模组（JDT/加速火把/JDTE 等），
 	 * 采用"虚拟 tick 银行 + 每 tick 预算"策略：每次 tick 调用向银行入账，本 gameTick 第一次 tick 时取出批量预算，
-	 * 后续重复 tick 跳过 PB 处理（仍调用 super 让 ejector 工作），实现 N 倍产出跳过 N-1 次重复处理。
+	 * 批量调度要求跳过的入口或同 gameTick 的重复调用直接返回，避免重复执行 super、PB 与 AE2 路径。
 	 * <p>
 	 * 职责：
 	 * <ul>
@@ -96,8 +96,7 @@ class MekCentrifugeTickHandler {
 	 * <ul>
 	 *   <li>multiplier == 1（本 gameTick 第一次调用）：从虚拟 tick 银行取出批量预算（每真实 tick 上限受配置与 TPS 因子约束）,
 	 *       设置到 pbProcessor,正常处理（产出 N 倍）</li>
-	 *   <li>multiplier > 1（本 gameTick 后续调用）：仅入账（onTick 内完成）,跳过 PB 处理,
-	 *       但仍调用 super 让 ejector 工作（避免产物滞留）</li>
+	 *   <li>SKIP 或 ALREADY_HANDLED：在入口直接返回，不重复执行 super 与 PB 处理</li>
 	 * </ul>
 	 *
 	 * @return 是否需要发送客户端同步包（由 super 返回）
@@ -105,7 +104,6 @@ class MekCentrifugeTickHandler {
 	boolean onUpdateServer() {
 		// Task 4 批量收获模式：虚拟 tick 银行 + 每 tick 预算（对齐 JDTE 调度器哲学）
 		// decideAction 内部完成 onTick 计数、同 gameTick 门控与共享预算取款
-		boolean skipPb = false;
 		int batchMultiplier = 1;
 		if (tickAccelTracker != null) {
 			Level level = tile.getLevel();
@@ -115,19 +113,14 @@ class MekCentrifugeTickHandler {
 					// 同 gameTick 已由 JDTE flush 完整处理：完全跳过（含 super，避免双跑）
 					return false;
 				}
-				skipPb = action == TickBatchSkipState.TickAction.SKIP;
-				if (skipPb) {
-					// 同 gameTick 后续 ticker 调用已由 decideAction 合并；对齐 JDTE
-					// CoalescedAcceleratedMachine 语义，完全跳过 super/能量/AE2 重路径。
-					// 同一 gameTick 只需首个入口完整处理一次。
+				if (action == TickBatchSkipState.TickAction.SKIP) {
+					// 批量调度器要求跳过本次 ticker 时，不重复执行完整机器处理。
 					return false;
 				}
-				if (!skipPb) {
-					batchMultiplier = skipState.getBatchMultiplier();
-				}
+				batchMultiplier = skipState.getBatchMultiplier();
 			}
 		}
-		return runTick(skipPb, batchMultiplier);
+		return runTick(batchMultiplier);
 	}
 
 	/**
@@ -172,22 +165,20 @@ class MekCentrifugeTickHandler {
 			return;
 		}
 		int batchMultiplier = skipState.takeSharedBatchMultiplier(tickAccelTracker, gameTick);
-		runTick(false, batchMultiplier);
+		runTick(batchMultiplier);
 	}
 
 	/**
 	 * 完整 tick 主体 — 由 {@link #onUpdateServer()} 与 {@link #flushAcceleratedTicks()} 共享。
 	 * <br/>
-	 * 批量倍率在进入前已从虚拟 tick 银行取出，skip 时仍执行 super 保证 ejector/能量管线工作。
+	 * 批量倍率由入口根据本 gameTick 的调度结果确定，主体执行完整处理流程。
 	 */
-	private boolean runTick(boolean skipPb, int batchMultiplier) {
+	private boolean runTick(int batchMultiplier) {
 		// 延迟连接 AE2 网格节点（避免在 clearRemoved 中连接导致递归栈溢出；内部有 isAe2Loaded 守卫）
 		tile.ae2Handler().tryConnectNode();
 
 		// 升级槽与 PB 批处理使用相同的真实游戏刻门控，避免 JDTE 子 tick 重复扫描。
-		if (!skipPb) {
-			tile.pbUpgradeHandler().processPbUpgradeInput();
-		}
+		tile.pbUpgradeHandler().processPbUpgradeInput();
 
 		// v2.0.0: 在 super 调用前从 AE 网络注入 FE 能量
 		tile.productivebeesgenesis$injectAe2Energy(batchMultiplier);
@@ -207,7 +198,7 @@ class MekCentrifugeTickHandler {
 		// LinkageError 兜底：present-but-incompatible AE2 在 pusher 类链接/校验阶段抛
 		// NoClassDefFoundError（属 Error 非 Exception），isAe2Loaded 守卫拦不住，
 		// 与蜂箱路径（TileEntityMekApiary.runPostProductionAe2）保持同一防御深度（Issue #8）。
-		if (!skipPb && Ae2IntegrationLoader.isAe2Loaded()) {
+		if (Ae2IntegrationLoader.isAe2Loaded()) {
 			try {
 				Ae2FluidPusher.pushFluids(tile);
 			} catch (Exception | LinkageError e) {
@@ -216,27 +207,25 @@ class MekCentrifugeTickHandler {
 		}
 
 		// PB配方独立处理（不走Mekanism管线）
-		if (!skipPb) {
-			pbProcessor.setTickMultiplier(batchMultiplier);
-			// 入口缓存刷新 — 与工厂版 MekCentrifugeFactoryHelper.processPbRecipesAndUpdate 保持一致
-			pbProcessor.refreshFluidTankFullCache(tile);
-			pbProcessor.refreshEnergyAndOpsCache(tile);
-			boolean pbResult = tryProcessPbRecipe();
-			if (pbResult) {
-				tile.callSetActive(true);
-				pbWasProcessing = true;
-			} else if (pbWasProcessing) {
-				tile.callSetActive(false);
-				pbWasProcessing = false;
-			}
-			// 修复 v13: 同步 PB 处理进度到客户端
-			pbProcessor.tickProgressSync();
+		pbProcessor.setTickMultiplier(batchMultiplier);
+		// 入口缓存刷新 — 与工厂版 MekCentrifugeFactoryHelper.processPbRecipesAndUpdate 保持一致
+		pbProcessor.refreshFluidTankFullCache(tile);
+		pbProcessor.refreshEnergyAndOpsCache(tile);
+		boolean pbResult = tryProcessPbRecipe();
+		if (pbResult) {
+			tile.callSetActive(true);
+			pbWasProcessing = true;
+		} else if (pbWasProcessing) {
+			tile.callSetActive(false);
+			pbWasProcessing = false;
 		}
+		// 修复 v13: 同步 PB 处理进度到客户端
+		pbProcessor.tickProgressSync();
 
 		// AE2 输入拉取 + 输出推送（AE2 未加载时短路，避免触发 appeng 类加载）
 		// LinkageError 兜底：与上方 pushFluids 同理，present-but-incompatible AE2 会在
 		// Ae2InputPuller/Ae2OutputPusher 类链接阶段抛 Error，与蜂箱路径防御深度一致。
-		if (!skipPb && Ae2IntegrationLoader.isAe2Loaded()) {
+		if (Ae2IntegrationLoader.isAe2Loaded()) {
 			try {
 				Ae2InputPuller.pullInputs(tile, batchMultiplier);
 				Ae2OutputPusher.pushOutputs(tile);

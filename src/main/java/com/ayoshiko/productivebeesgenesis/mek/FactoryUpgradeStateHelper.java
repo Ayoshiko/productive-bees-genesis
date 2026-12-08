@@ -169,17 +169,13 @@ public final class FactoryUpgradeStateHelper {
 	 * 由 {@link AbstractMekCentrifugeFactory#onUpdateServer()} 委托执行，
 	 * super调用通过回调传入，避免辅助类无法调用super的限制。
 	 * <p>
-	 * skipPb 批量收获机制（镜像 MekCentrifugeTickHandler / ApiaryTickHandler）：
-	 * 在 256x JDTE 加速下，onUpdateServer 每游戏刻会被调用 256 次，若每次都完整执行
-	 * PB 配方处理将导致服务器冻结。通过 {@link TickBatchSkipState#decideAction} 采用
-	 * "虚拟 tick 银行 + 每 tick 预算"策略：本 gameTick 第一个入口执行 PB（从共享预算取批量倍率），
-	 * 后续 ticker 调用与同 gameTick 已由 JDTE flush 处理的情况均完全跳过
-	 * （含 super / AE2 / 能量注入，避免双跑）。decideAction 内部已调用 tracker.onTick(level)，
+	 * 批量调度由 {@link TickBatchSkipState} 负责：ALREADY_HANDLED 与 SKIP 在主体前返回，
+	 * PROCESS 才会读取共享预算并执行完整 tick。decideAction 内部已调用 tracker.onTick(level)，
 	 * 故此处不再单独调用（避免重复计数）。
 	 * <p>
 	 * AE2 推送/拉取批处理（v2.0.0+）：{@link CentrifugeFactoryCommonLogic#pushAe2OutputsAndPullInputs}
-	 * 已移入 if (!skipPb) 块内,与 PB 一致地批处理。256x 加速下仅第 1 次 tick 执行完整 AE2 操作,
-	 * 第 2-256 次 tick 完全跳过（含 tryConnectNode / injectAe2Energy / AE2 推送拉取）。
+	 * 与 PB 一致地批处理。256x 加速下仅第 1 次完整入口执行 AE2 操作，后续重复入口
+	 * 在主体前返回（含 super / tryConnectNode / injectAe2Energy / AE2 推送拉取）。
 	 * SMELTING 配方进度推进由首次完整 super + 轻量补调
 	 * （{@link MekCentrifugeFactoryHelper#runSmeltingBatch}，首 tick 与补调共用能量账本）
 	 * 处理，能量消耗按真实 tick 数计费，不损失产出速率。
@@ -191,7 +187,7 @@ public final class FactoryUpgradeStateHelper {
 	 */
 	public static boolean onUpdateServer(@NotNull AbstractMekCentrifugeFactory factory,
 			@NotNull List<IInventorySlot> inputSlots, @NotNull BooleanSupplier superCall) {
-		// 入口处通过 TickBatchSkipState 判断是否跳过 PB（内部已调用 tracker.onTick,避免重复计数）
+		// 入口处判断当前 tick 是否执行完整批次（内部已调用 tracker.onTick，避免重复计数）。
 		TickAccelTracker tracker = factory.productivebeesgenesis$getTickAccelTracker();
 		Level level = factory.productivebeesgenesis$getAe2Level();
 		TickBatchSkipState skipState = factory.productivebeesgenesis$getTickBatchSkipState();
@@ -200,54 +196,14 @@ public final class FactoryUpgradeStateHelper {
 			// 同 gameTick 已由 JDTE flush 完整处理：完全跳过（含 super，避免双跑）
 			return false;
 		}
-		boolean skipPb = action == TickBatchSkipState.TickAction.SKIP;
-		if (skipPb) {
+		if (action == TickBatchSkipState.TickAction.SKIP) {
 			// 同 gameTick 后续 ticker 调用已由 decideAction 合并；对齐 JDTE
 			// CoalescedAcceleratedMachine 语义，完全跳过 super/能量/AE2 重路径。
 			// 同一 gameTick 只需首个入口完整处理一次。
 			return false;
 		}
 
-		// tryConnectNode 由 Task 13 volatile 门控优化，仅在每个 gameTick 首个完整入口执行
-		factory.productivebeesgenesis$getAe2LifecycleHandler().tryConnectNode(factory);
-		// injectAe2Energy 同样仅在每个 gameTick 首个完整入口执行
-		int batchMultiplier = skipState.getBatchMultiplier();
-		factory.productivebeesgenesis$injectAe2Energy(batchMultiplier);
-		TileEntityFactoryAccessor accessor = (TileEntityFactoryAccessor) factory;
-		factory.pbProcessor.reconcileInputWork();
-		long energyBeforeSuper = factory.energyContainer().getEnergy();
-		boolean sendUpdatePacket = batchMultiplier > 1
-				? factory.productivebeesgenesis$runSmeltingBatch(batchMultiplier, superCall)
-				: superCall.getAsBoolean();
-
-		boolean result;
-		if (!skipPb) {
-			// SMELTING（电力熔炼炉）配方加速 — super 每 gameTick 只调用一次（后续 ticker 调用
-			// 与 JDTE flush 均被同 gameTick 门控跳过），Mekanism 管线无法按倍率推进。
-			// 存在 SMELTING 配方通道时补调 super，使熔炉配方按批量倍率 M 推进
-			// （JDTE 时间加速器与 JDT 时间手杖均生效）；PB 通道由 PbVirtualTickPlan 内部加速。
-			// 首个真实 tick 与额外虚拟 tick 已在同一批次账本中完成。
-			// 输入槽状态变化频率低,每 gameTick 1 次足够,跳过 256x 下 255 次无意义操作
-			factory.pbUpgradeDelegate.processPbUpgradeInput();
-			factory.delegate.resetSortingMark();
-			// 执行 PB：设置批量倍率（虚拟 tick 银行取款,本 gameTick 第一次调用）
-			factory.pbProcessor.setTickMultiplier(batchMultiplier);
-			result = MekCentrifugeFactoryHelper.processPbRecipesAndUpdate(
-				sendUpdatePacket, energyBeforeSuper, factory.energyContainer(), factory.processes(),
-				inputSlots, factory.pbProcessor, factory, factory.getActive(), factory::setActive,
-				v -> accessor.productivebeesgenesis$setLastUsage(v));
-			// AE2 推送/拉取与 PB 一致批处理：仅首个完整入口执行，
-			// 后续 ticker 已由 decideAction 完全跳过
-			CentrifugeFactoryCommonLogic.pushAe2OutputsAndPullInputs(factory, batchMultiplier);
-		} else {
-			// 历史兼容分支；正常路径已由 SKIP/ALREADY_HANDLED 提前返回
-			result = sendUpdatePacket;
-		}
-
-		// 本 tick 消耗完成后补回当前批次容量，但保留扩容供普通 FE 电缆跨 tick 填充。
-		factory.productivebeesgenesis$refillAe2EnergyAfterBatch();
-
-		return result;
+		return runBatch(factory, inputSlots, skipState.getBatchMultiplier(), superCall);
 	}
 
 	/**
@@ -266,10 +222,15 @@ public final class FactoryUpgradeStateHelper {
 	public static void onCoalescedFlush(@NotNull AbstractMekCentrifugeFactory factory,
 			@NotNull List<IInventorySlot> inputSlots, int batchMultiplier,
 			@NotNull BooleanSupplier superCall) {
-		TileEntityFactoryAccessor accessor = (TileEntityFactoryAccessor) factory;
-		// 与 onUpdateServer 的 !skipPb 分支对齐：tryConnectNode 与能量注入在 super 前执行
+		runBatch(factory, inputSlots, batchMultiplier, superCall);
+	}
+
+	/** 两个调度入口共用完整批次顺序，倍率和同刻去重由各自入口负责。 */
+	private static boolean runBatch(AbstractMekCentrifugeFactory factory,
+			List<IInventorySlot> inputSlots, int batchMultiplier, BooleanSupplier superCall) {
 		factory.productivebeesgenesis$getAe2LifecycleHandler().tryConnectNode(factory);
 		factory.productivebeesgenesis$injectAe2Energy(batchMultiplier);
+		TileEntityFactoryAccessor accessor = (TileEntityFactoryAccessor) factory;
 		factory.pbProcessor.reconcileInputWork();
 		long energyBeforeSuper = factory.energyContainer().getEnergy();
 		boolean sendUpdatePacket = batchMultiplier > 1
@@ -279,13 +240,14 @@ public final class FactoryUpgradeStateHelper {
 		factory.pbUpgradeDelegate.processPbUpgradeInput();
 		factory.delegate.resetSortingMark();
 		factory.pbProcessor.setTickMultiplier(batchMultiplier);
-		MekCentrifugeFactoryHelper.processPbRecipesAndUpdate(
+		boolean result = MekCentrifugeFactoryHelper.processPbRecipesAndUpdate(
 				sendUpdatePacket, energyBeforeSuper, factory.energyContainer(), factory.processes(),
 				inputSlots, factory.pbProcessor, factory, factory.getActive(), factory::setActive,
 				v -> accessor.productivebeesgenesis$setLastUsage(v));
-		// AE2 推送/拉取与 PB 同批处理（与 onUpdateServer 的 !skipPb 分支一致）
+		// AE2 推送/拉取与 PB 在本批次内共同处理。
 		CentrifugeFactoryCommonLogic.pushAe2OutputsAndPullInputs(factory, batchMultiplier);
-		// Coalesced flush 同样补回当前批次容量而不缩容。
+		// 保留扩容供普通 FE 电缆跨 tick 填充，并补回本批实际消耗。
 		factory.productivebeesgenesis$refillAe2EnergyAfterBatch();
+		return result;
 	}
 }

@@ -3,23 +3,23 @@ package com.ayoshiko.productivebeesgenesis.mek;
 import net.minecraft.world.level.Level;
 
 /**
- * Per-tile 批量收获状态管理器 — 封装 skipPb 的"虚拟 tick 银行 + 每 tick 预算"策略。
+ * Per-tile 批量收获状态管理器 — 维护虚拟 tick 银行、共享预算和 tick 入口动作。
  * <br/>
  * 由 {@link AbstractMekCentrifugeFactory} 持有实例，所有工厂变体（原版/ME/EME）共用；
  * 基础机（{@code MekCentrifugeTickHandler}）与蜂箱（{@code ApiaryTickHandler}）各自持有一个实例。
- * 逻辑镜像 ApiaryTickHandler.skipBeeProcessing 和 MekCentrifugeTickHandler.skipPb。
+ * 工厂、基础离心机与蜂箱的 tick 处理器共用此调度状态。
  * <p>
  * 策略说明：
  * <ul>
  *   <li><b>同 gameTick 去重</b>：ticker（Minecraft 方块实体 tick）与 JDTE
  *       {@code CoalescedAcceleratedMachine.flushAcceleratedTicks} 共享门控，
- *       每个真实 gameTick 只允许一个入口执行完整批量（第一次调用者执行，其余跳过），
+ *       PROCESS 的完整批次由门控限制为每个真实 gameTick 至多一次，
  *       避免 JDTE 时序不确定时双倍处理（super/SMELTING 双跑、PB 双跑、能量双扣）。</li>
 	 *   <li><b>共享预算</b>：ticker 与 flush 由同一门控选出唯一取款者，保证每 gameTick
 	 *       最多从虚拟 tick 银行取一次自适应预算，不超过 {@code maxBatchTicksPerTick}
 	 *       （默认 1024，按 MSPT 自动降级）。</li>
  *   <li><b>multiplier == 1</b>（本 gameTick 第一次 ticker 调用）：从虚拟 tick 银行取出批量预算，执行完整处理</li>
- *   <li><b>multiplier &gt; 1</b>（旧式加速模组同 gameTick 多次调用 ticker）：仅入账（onTick 内完成），跳过 PB</li>
+	 *   <li><b>multiplier &gt; 1</b>（旧式加速模组同 gameTick 多次调用 ticker）：返回 SKIP，由入口跳过完整 pass</li>
  * </ul>
  * 线程安全：所有字段仅由服务端 tick 线程访问（方块实体 tick 链），无需 volatile/同步；
 	 * tile 卸载后实例随方块实体一起释放。
@@ -41,7 +41,7 @@ public final class TickBatchSkipState {
 	public enum TickAction {
 		/** 本调用应执行完整处理（本 gameTick 第一个入口，已从银行取款） */
 		PROCESS,
-		/** 本调用应跳过 PB（旧式加速器同 tick 重复调用，仅保留 super） */
+		/** 本入口应跳过完整 pass（旧式加速器重复 ticker 调用） */
 		SKIP,
 		/** 本 gameTick 已由其他入口完整处理过，应完全跳过（含 super，避免双跑） */
 		ALREADY_HANDLED
@@ -57,7 +57,7 @@ public final class TickBatchSkipState {
 	 *   <li>tracker/level 无效或客户端：返回 PROCESS（不启用批量跳过）</li>
 	 *   <li>调用 tracker.onTick(level) 更新真实 ticker 计数</li>
 	 *   <li>门控被占用（同 gameTick 已由 ticker 或 flush 处理）：返回 ALREADY_HANDLED，调用方完全跳过</li>
-	 *   <li>multiplier &gt; 1：保留 SKIP 兼容分支；当前门控会先把同 tick 重复调用归为 ALREADY_HANDLED</li>
+	 *   <li>multiplier &gt; 1：返回 SKIP；调用方在执行完整 pass 前提前返回</li>
 	 *   <li>multiplier == 1：从共享预算中取款，返回 PROCESS</li>
 	 * </ul>
 	 *
@@ -76,7 +76,7 @@ public final class TickBatchSkipState {
 			return TickAction.ALREADY_HANDLED;
 		}
 		if (tracker.getMultiplier() > 1) {
-			// 旧式加速器同 gameTick 多次调用 ticker：首次调用已 PROCESS，本次跳过 PB
+			// 旧式加速器同 gameTick 重复调用 ticker：保留与入口控制流一致的跳过动作
 			return TickAction.SKIP;
 		}
 		batchMultiplierForCurrentTick = takeSharedBatchMultiplier(tracker, gameTick);

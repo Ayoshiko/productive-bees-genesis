@@ -132,6 +132,58 @@ class ApiaryMixedOutputMinecraftTest {
 		}
 	}
 
+	@Test void outputBlockedPreparedPlanIsRetainedUntilLocalCapacityReturns() {
+		var block = BuiltInRegistries.BLOCK.get(ResourceLocation.parse("productivebeesgenesis:mek_apiary"));
+		var tile = new TileEntityMekApiary(net.minecraft.core.Holder.direct(block), BlockPos.ZERO, block.defaultBlockState());
+		var level = mock(ServerLevel.class);
+		tile.setLevel(level);
+		var upgrades = mock(ApiaryUpgradeHandler.class);
+		when(upgrades.getProductivityMultiplier()).thenReturn(1.0F);
+		when(upgrades.getStackProductionCount()).thenReturn(1);
+		var snapshot = ApiaryBatchUpgradeSnapshot.capture(tile, upgrades);
+		var bee = tile.getBeeSlots()[0];
+		var beeData = new CompoundTag();
+		beeData.putString("entity", "productivebees:configurable_bee");
+		beeData.putString("type", "example:blocked_output");
+		bee.setBeeData(beeData);
+		var type = ResourceLocation.parse("example:blocked_output");
+		var spec = new PbResourceCatalog.Spec(
+				List.of(new ResourceProductionRecipe.Output(ResourceTypes.FE, 1000, 1)), "mixed_outputs_mechanical_only",
+				List.of(new PbResourceCatalog.ItemOutput(new ItemStack(Items.HONEYCOMB), 1, 1, 1)));
+		var mixed = mock(ApiaryMixedProduction.class);
+		when(mixed.maximumCycles(anyLong())).thenReturn(0L);
+		var prepared = new ApiaryResourceProduction.Prepared(new ResourceRollPlan(spec.outputs(), 1, 0, 0),
+				mixed, bee.getBeeData(), snapshot, tile.getFeederSlotManager().getFlowerCacheVersion(),
+				com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis.RECIPE_VERSION.get());
+		var host = mock(ResourceHiveHost.class);
+		var account = mock(ResourceAccount.class);
+		var reference = new ResourceAccount.Reference(UUID.randomUUID(), 1);
+		when(host.reference()).thenReturn(reference);
+		when(host.account(tile)).thenReturn(account);
+		when(host.productionMonitor()).thenReturn(new ResourceProductionMonitor());
+		when(account.canExtract(reference)).thenReturn(true);
+		when(host.fitsExact(eq(account), anyMap())).thenReturn(true);
+		boolean[] eligible = {true};
+
+		try (var lookup = mockStatic(ResourceHiveHost.class)) {
+			lookup.when(() -> ResourceHiveHost.ensureMechanical(tile)).thenReturn(host);
+			var blocked = ApiaryResourceProduction.prepare(tile, spec, upgrades, bee, 0, type,
+					prepared, eligible, 0, snapshot, prepared.flowerVersion());
+			assertSame(prepared, blocked);
+			assertFalse(eligible[0]);
+			assertEquals(BeeState.WAITING_OUTPUT, bee.getState());
+
+			when(mixed.maximumCycles(anyLong())).thenReturn(1L);
+			var recovered = ApiaryResourceProduction.prepare(tile, spec, upgrades, bee, 0, type,
+					blocked, eligible, 0, snapshot, prepared.flowerVersion());
+			assertSame(prepared, recovered);
+			assertTrue(eligible[0]);
+			verify(host, times(1)).fitsExact(eq(account), anyMap());
+			verify(host, times(2)).account(tile);
+			verify(account, times(2)).canExtract(reference);
+		}
+	}
+
 	private static final class NativeBeeEnergy extends MachineEnergyContainer<TileEntityMekApiary> {
 		boolean unreadable;
 

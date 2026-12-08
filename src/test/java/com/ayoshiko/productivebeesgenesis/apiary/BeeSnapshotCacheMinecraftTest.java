@@ -1,6 +1,9 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
+import cy.jdkdigital.productivebees.setup.BeeReloadListener;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -44,6 +47,35 @@ class BeeSnapshotCacheMinecraftTest {
         original.clear();
         assertNull(original.getBeeTypeKey());
         assertEquals(0, original.getProductivityLevel());
+    }
+
+    @Test
+    void paidSnapshotCopyMigratesBeforeReusingCachedIdentityAcrossReload() {
+        var previous = BeeReloadListener.INSTANCE.getData();
+        ResourceLocation oldId = ResourceLocation.parse("test:paid_old");
+        ResourceLocation newId = ResourceLocation.parse("test:paid_new");
+        var original = new BeeSlot();
+        CompoundTag data = bee(oldId.toString(), "productivity.normal");
+        original.setBeeData(data);
+        var state = new ApiaryProductionState(1, () -> {});
+        state.counts[0] = 1;
+        try {
+            BeeReloadListener.INSTANCE.setData(Map.of(oldId, new CompoundTag()));
+            state.prepareBeeSnapshot(0, original);
+            CompoundTag alias = new CompoundTag();
+            alias.putString(BeeDesignerIdentity.TARGET, newId.toString());
+            BeeReloadListener.INSTANCE.setData(Map.of(newId, new CompoundTag(), oldId, alias));
+
+            state.capture(0, original);
+
+            assertEquals(newId.toString(), original.getBeeData().getString("type"));
+            assertEquals(newId.toString(), state.bees[0].getBeeData().getString("type"));
+            assertEquals(newId, state.bees[0].getBeeTypeKey());
+            assertTrue(state.canAdvance(0, original));
+            assertEquals(1, state.counts[0]);
+        } finally {
+            BeeReloadListener.INSTANCE.setData(previous);
+        }
     }
 
     @Test

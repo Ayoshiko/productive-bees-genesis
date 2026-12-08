@@ -8,10 +8,10 @@
 | --- | --- |
 | 项目名称 | Productive Bees Genesis / 资源蜜蜂：创世 |
 | 模组 ID | `productivebeesgenesis` |
-| 内部/构建版本 | 以 `gradle.properties` 的 `mod_version` 为准；当前版本为 `1.2.6` |
-| CurseForge 版本 | 以 `curseforge_release_version` 为准；当前版本为 `1.2.6` |
-| 当前候选 | `1.2.6` 完成蜜脾块升级兼容、旧状态自动恢复、蜂箱与离心车道故障隔离、18 车道离心工厂混合供料优化及双语客户端检查；候选 JAR 5,789,894 字节，SHA-256 `e9e96009b84fcf9e7aa1beb1f334299a9cae39811861a778b5d394f32218199e`。本次 `build`、`verifyReleaseArtifact`、`verifyNoExampleBeesInJar` 和 `reportReleaseArtifact` 均退出 0；尚未正式发布。NOTICE 中 2 组未决分发来源继续如实保留 |
-| 发布状态 | `1.2.5` 于 2026-11-14 补齐旧机自动恢复后[重新正式发布并设为 Latest](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.5)，标签提交 `e292753b98908f0cd5a3cc732dd3d1e22ec2fd32`。[维护 Build](https://github.com/Ayoshiko/productive-bees-genesis/actions/runs/43594894813)、[标签 Build](https://github.com/Ayoshiko/productive-bees-genesis/actions/runs/43594894882) 和 [CurseForge 上传](https://github.com/Ayoshiko/productive-bees-genesis/actions/runs/43595158229) 均成功。新 JAR 5,692,806 字节，SHA-256 `8d3147150b7ccd1670665a1f21e02adc42f949519a2b213c227226a5e444f468`，与 GitHub 附件摘要和镜像日志核对一致；本机两次重新下载分别在 120 秒与 60 秒超时，未计为下载核验通过。CurseForge 新文件已通过审核（Approved），维护者于 2026-11-14 提供文件管理页截图确认；旧同名文件显示 Deleted。此前同名旧附件已撤回／归档，旧摘要 `d25d8959ea8c8e38b3ce13eb58113f158ac47934f1434f01964eddd31142178d` 已失效 |
+| 内部/构建版本 | 以 `gradle.properties` 的 `mod_version` 为准；当前候选版本为 `1.2.9`，尚未正式发布 |
+| CurseForge 版本 | 以 `curseforge_release_version` 为准；当前候选版本为 `1.2.9`，尚未正式发布 |
+| 当前候选 | `1.2.9` 包含 JEI 名称代际快路径、AE2 精确输入未解析状态快照、法语翻译补齐、蜂箱批次快照、标准离心工厂编排归并与生产采样上界复用，并统一拒绝负周期资源采样。最终 JAR 为 5,971,166 字节，Manifest／NeoForge 元数据与 CurseForge 版本均为 `1.2.9`，SHA-256 `446F1AF68C360DECF7FE4DD7A0D88C77D3C51A335954C179F0BAC6D087A9E020`。2026-12-08 本地验证运行 5 个受影响 Minecraft 测试类，共 57 项，0 失败、0 错误、0 跳过。`build`、`verifyReleaseArtifact`、`verifyNoExampleBeesInJar` 与 `reportReleaseArtifact` 通过，耗时 2 分 46 秒。JAR 排除检查确认 32 个示例蜜蜂未打入包内。NeoForge 21.1.262 隔离资源工厂运行 40 次预热与 100 次采样，4,866,048 个输入的生产／费用／AE2 收货守恒通过，保存退出耗时 89.828 秒。另有一份早于负周期检查的 339 机 Observable profile，只含方块实体耗时且无方法调用树，未形成同场景前后对照，不据此宣称 MSPT 收益。完整测试套件、缺少可选依赖的专服启动和 1.2.8 初始化停滞根因仍未验证。此候选尚未正式发布，NOTICE 中未决分发来源继续如实保留 |
+| 发布状态 | GitHub Release API 确认 `1.2.8` 于 2026-11-28 正式发布并设为 Latest，非草稿／非预发布；附件 `productivebeesgenesis-1.2.8.jar` 为 5,965,265 字节，SHA-256 `4242011a0da50a02efdc649207bc57af06bb3c82296d4d0a57740401f4693334`。此行只记录已发布版本；1.2.9 仍是本地候选 |
 | CurseForge 渠道 | Release |
 | Minecraft | `1.21.1` |
 | 模组加载器 | NeoForge |
@@ -24,7 +24,7 @@
 
 ## 版本映射
 
-版本由目标标签提交的 `gradle.properties` 决定，标签 `v<mod_version>`、文件名 `productivebeesgenesis-<mod_version>.jar`、NeoForge 的本模组版本与 Manifest `Implementation-Version` 必须一致。`CurseForge-Release-Version` 必须等于同一提交的 `curseforge_release_version`。当前两个属性为 `1.2.6`；后续发布不能按本文旧示例倒改版本。
+版本由目标标签提交的 `gradle.properties` 决定，标签 `v<mod_version>`、文件名 `productivebeesgenesis-<mod_version>.jar`、NeoForge 的本模组版本与 Manifest `Implementation-Version` 必须一致。`CurseForge-Release-Version` 必须等于同一提交的 `curseforge_release_version`。当前两个属性为 `1.2.9`；候选构建尚未发布，后续发布不能按本文旧示例倒改版本。
 
 Build 工作流使用 [固定开发依赖清单](gradle/development-dependencies.json)，运行普通 `build` 编译打包，随后记录并上传 JAR、版本、大小与 SHA-256 等附件信息。测试、示例检查和产物检查按实际需要显式选择，不再由普通构建隐式执行。
 
