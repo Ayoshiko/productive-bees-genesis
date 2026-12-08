@@ -60,8 +60,14 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
           RELEASE_BODY: ${{ github.event.release.body }}
           RELEASE_IS_PRERELEASE: ${{ github.event.release.prerelease }}
-          RELEASE_METADATA_FILE: build/release-metadata.json
-        run: python3 .github/scripts/prepare_forge_curseforge_release.py
+          RELEASE_METADATA_FILE: ${{ github.event_name == 'workflow_dispatch' && 'build/release-metadata.json' || '' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .github/scripts/prepare_forge_curseforge_release.py ]; then
+            echo "The selected release tag predates the Forge release validator. Use a tag containing the Forge publishing workflow." >&2
+            exit 1
+          fi
+          python3 .github/scripts/prepare_forge_curseforge_release.py
 
       - name: Set up Java 17
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -102,7 +108,7 @@ jobs:
           fi
 
       - name: Upload verified Forge artifact to CurseForge
-        uses: Kira-NT/mc-publish@c23376546a97f5ba7984e94445da359459b14419 # v3.3
+        uses: Kira-NT/mc-publish@c23376546a97f5ba7984e94445da359459b14419 # v3.3.2
         with:
           curseforge-id: ${{ vars.CURSEFORGE_PROJECT_ID }}
           curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
