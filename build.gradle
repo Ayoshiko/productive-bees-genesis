@@ -117,6 +117,10 @@ if (project.hasProperty('portCompatSmoke')
 }
 
 if(project.hasProperty('portSmoke')) {
+    def portSmokeDirectory = providers.gradleProperty('portSmokeDir')
+            .map { project.file(it) }
+            .getOrElse(project.file('build/port-smoke'))
+    def portSmokeStartedAt = System.currentTimeMillis()
     sourceSets {
         portSmoke {
             java.setSrcDirs(['src/portSmoke/java'])
@@ -125,15 +129,33 @@ if(project.hasProperty('portSmoke')) {
         }
     }
     minecraft.runs.server {
+        workingDirectory portSmokeDirectory
         mods { genesis_port_smoke { source sourceSets.portSmoke } }
         args '--world', 'pbg-port-smoke'
     }
     tasks.named('processPortSmokeResources') { duplicatesStrategy = DuplicatesStrategy.EXCLUDE }
     tasks.register('preparePortSmoke', Copy) {
         from 'src/portSmoke/datapack'
-        into 'run/pbg-port-smoke/datapacks/pbg_smoke'
+        into new File(portSmokeDirectory, 'pbg-port-smoke/datapacks/pbg_smoke')
     }
-    tasks.matching { it.name == 'runServer' }.configureEach { dependsOn 'portSmokeClasses', 'preparePortSmoke' }
+    tasks.register('verifyPortSmokeResult') {
+        group = 'verification'
+        description = '检查 Forge 1.20.1 服务端 smoke 报告及其实际断言结果。'
+        doLast {
+            def resultFile = new File(portSmokeDirectory, 'port-smoke-result.json')
+            if (!resultFile.isFile() || resultFile.lastModified() < portSmokeStartedAt) {
+                throw new GradleException("Port smoke did not write a fresh result to ${resultFile}")
+            }
+            def result = new groovy.json.JsonSlurper().parse(resultFile)
+            if (result.passed != true) {
+                throw new GradleException("Port smoke failed: ${result.failure ?: 'report passed=false'}")
+            }
+        }
+    }
+    tasks.matching { it.name == 'runServer' }.configureEach {
+        dependsOn 'portSmokeClasses', 'preparePortSmoke'
+        finalizedBy 'verifyPortSmokeResult'
+    }
 }
 
 if(project.hasProperty('portClientSmoke')) {
