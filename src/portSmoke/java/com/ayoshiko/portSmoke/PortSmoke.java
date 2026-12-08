@@ -63,6 +63,7 @@ public final class PortSmoke {
    state.setNativeOutput(host,ResourceNativeType.ENERGY,ResourceSideConfig.ALL_SIDES,false);
    var energy=host.getCapability(ForgeCapabilities.ENERGY,Direction.NORTH).orElseThrow(()->new AssertionError("Native FE output missing"));
    check(energy.getEnergyStored()==64,"Native capability returned the work battery instead of resource FE");check(energy.extractEnergy(13,true)==13&&energy.getEnergyStored()==64,"Simulation debited FE");check(energy.extractEnergy(13,false)==13&&energy.getEnergyStored()==51,"Native FE extraction lost or duplicated credit");checks.add("resource reservation, account credit and Forge FE capability");
+   ApiaryUpgradePortSmoke.verifyRedstoneStateSurvivesUpgrade(server,level,pos);checks.add("apiary redstone state survives a live Mekanism tier upgrade");
    if(ModList.get().isLoaded("useless_mod")){
     var manager=com.sorrowmist.useless.content.recipe.AlloyFurnaceRecipeManager.getInstance();
     var adapter=manager.getRegisteredAdapters().stream().filter(a->manager.getAdapterSourceId(a).equals("productivebeesgenesis")).findFirst().orElseThrow(()->new AssertionError("Local Useless adapter was not registered"));

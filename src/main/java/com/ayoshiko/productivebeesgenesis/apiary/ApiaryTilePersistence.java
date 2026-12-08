@@ -66,7 +66,7 @@ final class ApiaryTilePersistence {
 		ApiaryUpgradeData data;
 		try {
 			data = tile.nbtSerializer().buildUpgradeData(
-					provider, true, tile.getSortingForUpgradeData());
+					provider, tile.getRedstonePowered(), tile.getSortingForUpgradeData());
 			data.resourceUpgrade = com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.prepareUpgrade(tile);
 		} catch (RuntimeException | LinkageError failure) {
 			ProductiveBeesGenesis.LOGGER.error("蜂箱升级预检或来源编码失败，原机未清空：{}", tile.getBlockPos(), failure);
