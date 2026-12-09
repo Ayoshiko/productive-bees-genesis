@@ -1,6 +1,6 @@
 # CurseForge / Modrinth 发布清单
 
-本文记录 Productive Bees Genesis 在 CurseForge、Modrinth 及类似模组平台发布时使用的统一资料。平台项目 ID、下载页 URL 与自动发布凭据在项目创建后再填写，不提交访问令牌。
+本文保留 Productive Bees Genesis 在 CurseForge、Modrinth 的既有项目资料和 NeoForge 发布记录，并补充 Forge 1.20.1 的发布信息。平台凭据由 GitHub Actions 仓库设置提供，不提交访问令牌。
 
 ## 统一项目资料
 
@@ -118,3 +118,39 @@ productivebeesgenesis-1.0.9.jar
 ```
 
 不要为平台上传手工重命名 JAR，以便校验哈希并确认各平台提供的是同一构建产物。
+
+## Forge 1.20.1 补充记录
+
+Forge 1.20.1 与 NeoForge 1.21.1 使用同一个 [Productive Bees Genesis CurseForge 项目](https://www.curseforge.com/minecraft/mc-mods/productive-bees-genesis)，上传文件分别标记对应的 Minecraft 版本和加载器。
+
+| 设置 | Forge 值 |
+| --- | --- |
+| CurseForge 项目 ID | `1655067` |
+| GitHub Actions Variable | `CURSEFORGE_PROJECT_ID`，值为 `1655067` |
+| GitHub Actions Secret | `CURSEFORGE_TOKEN`，上传所需的仓库 Secret |
+| Forge 上传工作流 | `.github/workflows/publish-curseforge-forge.yml` |
+| 版本标签格式 | `v<版本>-forge-1.20.1` |
+
+### 已发布的 GitHub Release
+
+| 字段 | 值 |
+| --- | --- |
+| Git 标签 | `v1.2.8-forge-1.20.1` |
+| 发布日期 | 2026-11-30 |
+| Minecraft / Forge | `1.20.1` / `47.4.0` |
+| Java | `17` |
+| GitHub Release 文件 | `productivebeesgenesis-1.2.8-forge-1.20.1.jar` |
+| 文件大小 | `7,530,668` bytes |
+| SHA-256 | `d3abe63bc2654de0f55b8df21c51b1603c8a1f28c8570722cbceeac84e9a1dcd` |
+
+该 1.2.8 标签早于 Forge 上传校验脚本和工作流，标签本身不含 `.github/scripts/prepare_forge_curseforge_release.py`，所以当前上传工作流会拒绝该历史标签。此记录只确认 GitHub Release 资产，不表示 CurseForge 已接受或公开了该文件。
+
+截至 2026-12-09，公开项目页列出的文件为 Minecraft 1.21.1 NeoForge，尚无 Forge 1.20.1 文件。项目简介也将模组描述为 NeoForge addon。首次公开 Forge 文件前，应更新项目简介和支持范围。上传前需要核实仓库 Actions 中的 `CURSEFORGE_PROJECT_ID` 和 `CURSEFORGE_TOKEN` 设置状态，工作流会检查两项配置是否非空。
+
+### Forge 上传工作流
+
+`.github/workflows/publish-curseforge-forge.yml` 在发布带有 `-forge-1.20.1` 的 GitHub Release 标签时运行，也支持手动输入已有标签。工作流检出准确标签，确认提交属于 `forge/1.20.1`，使用 Java 17 重新构建并验证 Forge 发行 JAR，再发送到 CurseForge。文件名、版本、版本类型、更新日志、依赖及 `forge` / `1.20.1` / Java `17` 元数据由仓库脚本和工作流提供。
+
+构建产物精简后保存在 `build/distributions/*-all.jar`。`build/libs/*-all.jar` 是重混淆任务原样生成的中间产物。发布工作流、CI artifact 和默认产物校验都使用 `build/distributions/` 下的发行 JAR。
+
+GitHub Release 已发布、上传工作流成功、CurseForge 审核通过以及公开文件可下载是不同状态，应分别核实和记录。

@@ -104,6 +104,8 @@ tasks.named('jar', Jar).configure {
 }
 tasks.matching { it.name in ['reobfJar','reobfJarJar'] }.configureEach { useArgsFile() }
 
+apply from: 'gradle/compact-release.gradle'
+
 
 // Local integration smoke run; these dependencies are never bundled.
 if (project.hasProperty('portCompatSmoke')
@@ -113,6 +115,20 @@ if (project.hasProperty('portCompatSmoke')
         runtimeOnly fg.deobf('curse.maven:applied-energistics-2-223794:7148487')
         runtimeOnly fg.deobf('local:useless-port:20.2.5.6')
         runtimeOnly fg.deobf('maven.modrinth:guideme:i7Tp1AHw')
+    }
+}
+
+// Opt-in local client profile for installed optional integrations. These
+// dependencies are never part of the published JAR or ordinary run configs.
+if (project.hasProperty('portClientAllIntegrations')) {
+    dependencies {
+        runtimeOnly fg.deobf('curse.maven:iglee-library-541199:6987117')
+        runtimeOnly fg.deobf('curse.maven:mekanism-extras-1026040:8247562')
+        runtimeOnly fg.deobf('curse.maven:evolved-mekanism-1230085:7117024')
+        runtimeOnly fg.deobf('curse.maven:evolved-mekanism-extras-1268159:8472135')
+        runtimeOnly fg.deobf('curse.maven:applied-flux-965012:7072853')
+        runtimeOnly fg.deobf('curse.maven:jei-238222:7037120')
+        runtimeOnly fg.deobf('maven.modrinth:jade:xJQHCmWJ')
     }
 }
 

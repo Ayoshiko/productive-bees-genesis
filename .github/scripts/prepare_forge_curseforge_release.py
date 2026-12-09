@@ -64,7 +64,7 @@ def validate_release() -> dict[str, str]:
         "version": version,
         "name": f"Productive Bees Genesis {version} (Forge 1.20.1)",
         "version_type": version_type,
-        "artifact": f"build/libs/{mod_id}-{version}-all.jar",
+        "artifact": f"build/distributions/{mod_id}-{version}-all.jar",
         "changelog": body,
     }
 

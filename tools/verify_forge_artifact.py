@@ -87,9 +87,9 @@ def main():
     args = parser.parse_args()
     path = args.artifact
     if path is None:
-        candidates = list((ROOT / "build" / "libs").glob("*-all.jar"))
+        candidates = list((ROOT / "build" / "distributions").glob("*-all.jar"))
         if len(candidates) != 1:
-            raise ValueError("Expected exactly one *-all.jar in build/libs")
+            raise ValueError("Expected exactly one *-all.jar in build/distributions")
         path = candidates[0]
     verify(path)
 

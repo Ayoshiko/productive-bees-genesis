@@ -1,0 +1,43 @@
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
+
+abstract class CompactReleaseExecution {
+    @Inject
+    abstract ExecOperations getExecOperations()
+}
+
+def compactLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(17)
+}
+def compactExecution = objects.newInstance(CompactReleaseExecution)
+def compactSource = file('gradle/CompactReleaseJar.java')
+def compactReport = layout.buildDirectory.file('reports/release-compaction.txt')
+def reobfuscatedArchive = layout.buildDirectory.file("libs/${base.archivesName.get()}-${version}-all.jar")
+def releaseArchive = layout.buildDirectory.file("distributions/${base.archivesName.get()}-${version}-all.jar")
+
+def compactTask = tasks.register('compactReleaseJar') {
+    group = 'build'
+    description = 'Losslessly compacts the final Forge release JAR.'
+    inputs.file(compactSource)
+    inputs.file('gradle/compact-release.gradle')
+    inputs.file(reobfuscatedArchive)
+    outputs.file(releaseArchive)
+    outputs.file(compactReport)
+
+    doLast {
+        File inputArtifact = reobfuscatedArchive.get().asFile
+        File outputArtifact = releaseArchive.get().asFile
+        if (!inputArtifact.isFile()) {
+            throw new GradleException("Reobfuscated artifact was not created: ${inputArtifact}")
+        }
+        compactExecution.execOperations.exec {
+            executable compactLauncher.get().executablePath.asFile
+            args compactSource.absolutePath, inputArtifact.absolutePath,
+                    outputArtifact.absolutePath, compactReport.get().asFile.absolutePath
+        }
+    }
+}
+
+tasks.matching { it.name == 'reobfJarJar' }.configureEach {
+    finalizedBy compactTask
+}
