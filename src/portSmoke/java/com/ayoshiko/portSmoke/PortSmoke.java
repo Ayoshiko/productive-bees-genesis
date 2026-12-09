@@ -2,27 +2,39 @@ package com.ayoshiko.portSmoke;
 import com.ayoshiko.productivebeesgenesis.apiary.BeeNbtHelper;
 import com.ayoshiko.productivebeesgenesis.apiary.BeeProductivityGene;
 import com.ayoshiko.productivebeesgenesis.api.resource.*;
+import com.ayoshiko.productivebeesgenesis.apiary.BeeSpawnEggHelper;
+import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
 import com.ayoshiko.productivebeesgenesis.init.ModBlocks;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
+import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
+import com.ayoshiko.productivebeesgenesis.util.CentrifugeRecipeIndex;
 import com.ayoshiko.productivebeesgenesis.port.*;
 import com.ayoshiko.productivebeesgenesis.resource.*;
 import com.google.gson.*;
+import cy.jdkdigital.productivebees.init.ModItems;
 import io.netty.buffer.Unpooled;
 import mekanism.api.DataHandlerUtils;
 import mekanism.api.NBTConstants;
 import mekanism.common.tile.base.TileEntityMekanism;
 import net.minecraft.core.*;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.inventory.TransientCraftingContainer;
 import net.minecraft.world.item.*;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeManager;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
@@ -32,10 +44,35 @@ import java.util.*;
 /** Separate development mod: none of these classes or fixtures enter the release JAR. */
 @Mod("genesis_port_smoke")
 public final class PortSmoke {
- public PortSmoke(){MinecraftForge.EVENT_BUS.addListener(this::started);}
+ private static final int MAX_FUNCTIONAL_TICKS = 2_400;
+ private static final int MAX_RECIPE_INDEX_WAIT_TICKS = 200;
+ private static final int MAX_CHUNK_UNLOAD_TICKS = 400;
+ private static final int FORCED_TICKET_DISTANCE = 2;
+ private static final ResourceLocation IRON_BEE = new ResourceLocation("productivebees", "iron");
+ private static final ResourceLocation IRON_CENTRIFUGE_RECIPE =
+         new ResourceLocation("productivebees", "centrifuge/raw_materials/honeycomb_iron");
+
+ private final JsonObject report = new JsonObject();
+ private final JsonArray checks = new JsonArray();
+ private MinecraftServer smokeServer;
+ private ServerLevel smokeLevel;
+ private BlockPos smokeOrigin;
+ private TileEntityMekApiary smokeApiary;
+ private TileEntityMekCentrifuge smokeCentrifuge;
+ private int functionalTicks;
+ private int recipeIndexWaitTicks;
+ private int unloadTicks;
+ private boolean awaitingRecipeIndex;
+ private boolean awaitingRuntimeChecks;
+ private boolean awaitingChunkUnload;
+
+ public PortSmoke(){
+  report.add("checks", checks);
+  MinecraftForge.EVENT_BUS.addListener(this::started);
+  MinecraftForge.EVENT_BUS.addListener(this::onServerTick);
+ }
  private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
  private void started(ServerStartedEvent event){
-  var report=new JsonObject();var checks=new JsonArray();report.add("checks",checks);
   var server=event.getServer();var level=server.overworld();BlockPos pos=new BlockPos(0,110,0);
   try {
    check(!ResourceRuntime.recipes(server).forBee(new ResourceLocation("productivebees:iron")).isEmpty(),"Resource recipe was not loaded from the 1.20 datapack directory");checks.add("native resource recipe registration and datapack loading");
@@ -74,9 +111,205 @@ public final class PortSmoke {
     var converted=bridge.convertAll(new com.sorrowmist.useless.compat.forge1201.recipe.RecipeHolder<>(new ResourceLocation("genesis_port_smoke:useless"),conversion),level);
     check(converted.size()==2&&converted.stream().allMatch(result->result.keyOutputs().stream().anyMatch(output->output.what().equals(nativeKey)&&output.amount()>0)),"Useless native ME outputs could not be built");checks.add("Useless comb/block recipe construction with native ME outputs");
    }
-   report.addProperty("passed",true);System.out.println("PBG_PORT_SMOKE_PASSED "+checks);
-  }catch(Throwable error){report.addProperty("passed",false);report.addProperty("failure",error.toString());error.printStackTrace();System.out.println("PBG_PORT_SMOKE_FAILED "+error);}
-  finally{try{level.removeBlock(pos,false);Files.writeString(Path.of("port-smoke-result.json"),new GsonBuilder().setPrettyPrinting().create().toJson(report));}catch(Exception e){e.printStackTrace();}server.halt(false);}
+   smokeServer = server;
+   smokeLevel = level;
+   awaitingRecipeIndex = true;
+  }catch(Throwable error){
+   fail(server, error);
+  }
+ }
+
+ private void prepareRuntimeChecks(MinecraftServer server, ServerLevel level) {
+  smokeServer = server;
+  smokeLevel = level;
+  smokeOrigin = new BlockPos(320, 110, 320);
+  ChunkPos testChunk = new ChunkPos(smokeOrigin);
+  level.getChunkSource().addRegionTicket(TicketType.FORCED, testChunk,
+          FORCED_TICKET_DISTANCE, testChunk);
+  level.getChunkAt(smokeOrigin);
+
+  BlockPos apiaryPosition = smokeOrigin;
+  check(level.setBlockAndUpdate(apiaryPosition, ModBlocks.MEK_APIARY.get().defaultBlockState()),
+          "Registered apiary block could not be placed in the runtime test chunk");
+  check(level.getBlockEntity(apiaryPosition) instanceof TileEntityMekApiary,
+          "Registered apiary block did not create its real block entity");
+  smokeApiary = (TileEntityMekApiary) level.getBlockEntity(apiaryPosition);
+
+  TagKey<net.minecraft.world.level.block.Block> ironFlowers = TagKey.create(Registries.BLOCK,
+          new ResourceLocation("productivebees", "flowers/ferric_flowers"));
+  check(Blocks.IRON_BLOCK.defaultBlockState().is(ironFlowers),
+          "The current Productive Bees data no longer lists an iron block as an iron-bee flower");
+  smokeApiary.getFeederSlots().get(0).setStack(new ItemStack(Items.IRON_BLOCK));
+
+  ItemStack spawnEgg = new ItemStack(ModItems.CONFIGURABLE_SPAWN_EGG.get());
+  CompoundTag beeType = new CompoundTag();
+  beeType.putString("type", IRON_BEE.toString());
+  spawnEgg.addTagElement("EntityTag", beeType);
+  check(IRON_BEE.equals(BeeSpawnEggHelper.getBeeType(spawnEgg)),
+          "The registered Productive Bees configurable spawn egg did not resolve the iron bee");
+  smokeApiary.getCageInSlot().setStack(spawnEgg);
+  check(receiveEnergy(smokeApiary) > 0,
+          "The registered apiary refused energy through every real Forge energy side");
+
+  BlockPos centrifugePosition = smokeOrigin.offset(2, 0, 0);
+  check(level.setBlockAndUpdate(centrifugePosition, ModBlocks.MEK_CENTRIFUGE.get().defaultBlockState()),
+          "Registered centrifuge block could not be placed in the runtime test chunk");
+  check(level.getBlockEntity(centrifugePosition) instanceof TileEntityMekCentrifuge,
+          "Registered centrifuge block did not create its real block entity");
+  smokeCentrifuge = (TileEntityMekCentrifuge) level.getBlockEntity(centrifugePosition);
+  var ironRecipe = level.getRecipeManager().byKey(IRON_CENTRIFUGE_RECIPE)
+          .orElseThrow(() -> new AssertionError("The pinned Productive Bees iron-comb centrifuge recipe did not load"));
+  check(!ironRecipe.getIngredients().isEmpty(), "The iron-comb centrifuge recipe has no item ingredient");
+  var ironCombIngredient = ironRecipe.getIngredients().get(0);
+  ItemStack[] recipeInputs = ironCombIngredient.getItems();
+  check(recipeInputs.length > 0, "The iron-comb centrifuge ingredient has no example item");
+  ItemStack comb = recipeInputs[0].copy();
+  report.addProperty("centrifugeRecipeInput", comb.toString());
+  report.addProperty("centrifugeRecipeInputMatches", ironCombIngredient.test(comb));
+  report.addProperty("centrifugeRecipeIndexContainsIronBee", CentrifugeRecipeIndex.get(IRON_BEE) != null);
+  report.addProperty("centrifugeAcceptsRecipeInput", smokeCentrifuge.containsRecipe(comb));
+  check(smokeCentrifuge.containsRecipe(comb),
+          "The registered centrifuge rejected the loaded iron recipe's own input example");
+  smokeCentrifuge.inputSlot(0).setStack(comb);
+  check(smokeCentrifuge.inputSlot(0).getStack().getCount() == 1,
+          "The registered centrifuge rejected the loaded iron configurable honeycomb input");
+  check(receiveEnergy(smokeCentrifuge) > 0,
+          "The registered centrifuge refused energy through every real Forge energy side");
+
+  report.addProperty("runtimeProfile", "Forge registered blocks, Productive Bees iron recipe, server tickers");
+  report.addProperty("runtimeChunk", smokeOrigin.toShortString());
+  awaitingRuntimeChecks = true;
+ }
+
+ private void onServerTick(TickEvent.ServerTickEvent event) {
+  if (event.phase != TickEvent.Phase.END || smokeServer == null || event.getServer() != smokeServer) return;
+  try {
+   if (awaitingRecipeIndex) {
+    if (!CentrifugeRecipeIndex.isCurrent(smokeServer.getRecipeManager())) {
+     recipeIndexWaitTicks++;
+     if (recipeIndexWaitTicks >= MAX_RECIPE_INDEX_WAIT_TICKS) {
+      throw new AssertionError("Centrifuge recipe index was not published after "
+              + MAX_RECIPE_INDEX_WAIT_TICKS + " server ticks");
+     }
+     return;
+    }
+    awaitingRecipeIndex = false;
+    report.addProperty("recipeIndexReadyAfterTicks", recipeIndexWaitTicks);
+    checks.add("centrifuge recipe index published for the server RecipeManager before runtime machine checks");
+    prepareRuntimeChecks(smokeServer, smokeLevel);
+    return;
+   }
+
+   if (awaitingRuntimeChecks) {
+    functionalTicks++;
+    if (!report.has("apiaryRuntimePassed") && hasIronCombOutput(smokeApiary)) {
+     check(smokeApiary.getBeeSlot(0).getBeeData() != null,
+             "Apiary produced an iron comb without retaining its actual bee slot data");
+     report.addProperty("apiaryRuntimePassed", true);
+     report.addProperty("apiaryRuntimeTicks", functionalTicks);
+     checks.add("registered iron-bee insertion, ferric flower feeding, server-ticked apiary comb production");
+    }
+    if (!report.has("centrifugeRuntimePassed") && smokeCentrifuge.fluidOutputTank().getFluidAmount() >= 50) {
+     check(smokeCentrifuge.fluidOutputTank().getFluid().getAmount() >= 50,
+             "Iron-comb centrifuge fluid output did not retain the recipe amount");
+     check(smokeCentrifuge.inputSlot(0).getStack().isEmpty(),
+             "Centrifuge produced fluid without consuming the recipe input");
+     report.addProperty("centrifugeRuntimePassed", true);
+     report.addProperty("centrifugeRuntimeTicks", functionalTicks);
+     checks.add("registered iron-comb recipe processed by the real centrifuge server ticker");
+    }
+    if (report.has("apiaryRuntimePassed") && report.has("centrifugeRuntimePassed")) {
+     smokeServer.saveEverything(true, true, true);
+     ChunkPos testChunk = new ChunkPos(smokeOrigin);
+     smokeLevel.getChunkSource().removeRegionTicket(TicketType.FORCED, testChunk,
+             FORCED_TICKET_DISTANCE, testChunk);
+     awaitingRuntimeChecks = false;
+     awaitingChunkUnload = true;
+     return;
+    }
+    if (functionalTicks >= MAX_FUNCTIONAL_TICKS) {
+     throw new AssertionError("Timed out waiting for real apiary and centrifuge output after "
+             + MAX_FUNCTIONAL_TICKS + " server ticks. Current apiary bee state="
+             + smokeApiary.getBeeSlot(0).getState() + ", centrifuge fluid="
+             + smokeCentrifuge.fluidOutputTank().getFluidAmount());
+    }
+    return;
+   }
+
+   if (awaitingChunkUnload) {
+    unloadTicks++;
+    if (!smokeLevel.hasChunkAt(smokeOrigin)) {
+     smokeLevel.getChunkAt(smokeOrigin);
+     check(smokeLevel.getBlockEntity(smokeOrigin) instanceof TileEntityMekApiary,
+             "Saved apiary block entity did not reload from its world chunk");
+     check(smokeLevel.getBlockEntity(smokeOrigin.offset(2, 0, 0)) instanceof TileEntityMekCentrifuge,
+             "Saved centrifuge block entity did not reload from its world chunk");
+     smokeApiary = (TileEntityMekApiary) smokeLevel.getBlockEntity(smokeOrigin);
+     smokeCentrifuge = (TileEntityMekCentrifuge) smokeLevel.getBlockEntity(smokeOrigin.offset(2, 0, 0));
+     check(smokeApiary.getBeeSlot(0).getBeeData() != null && hasIronCombOutput(smokeApiary),
+             "Apiary bee identity or produced comb was lost through world chunk save/reload");
+     check(smokeCentrifuge.fluidOutputTank().getFluidAmount() >= 50,
+             "Centrifuge recipe fluid output was lost through world chunk save/reload");
+     checks.add("apiary bee/output and centrifuge fluid survive world chunk save, unload and reload");
+     awaitingChunkUnload = false;
+     finish(smokeServer);
+     return;
+    }
+    if (unloadTicks >= MAX_CHUNK_UNLOAD_TICKS) {
+     throw new AssertionError("Runtime test chunk remained loaded after save for "
+             + MAX_CHUNK_UNLOAD_TICKS + " server ticks, so disk-backed reload could not be verified");
+    }
+   }
+  } catch (Throwable error) {
+   fail(smokeServer, error);
+  }
+ }
+
+ private static int receiveEnergy(TileEntityMekanism machine) {
+  for (Direction side : Direction.values()) {
+   var capability = machine.getCapability(ForgeCapabilities.ENERGY, side);
+   if (capability.isPresent()) {
+    int accepted = capability.orElseThrow(() -> new AssertionError("Forge energy capability disappeared"))
+            .receiveEnergy(1_000_000, false);
+    if (accepted > 0) return accepted;
+   }
+  }
+  return 0;
+ }
+
+ private static boolean hasIronCombOutput(TileEntityMekApiary apiary) {
+  for (var slot : apiary.getOutputSlots()) {
+   ItemStack output = slot.getStack();
+   CompoundTag entityTag = output.getTagElement("EntityTag");
+   if (output.is(ModItems.CONFIGURABLE_HONEYCOMB.get()) && entityTag != null
+           && IRON_BEE.toString().equals(entityTag.getString("type"))) return true;
+  }
+  return false;
+ }
+
+ private void finish(MinecraftServer server) {
+  report.addProperty("passed", true);
+  report.addProperty("failure", (String) null);
+  System.out.println("PBG_PORT_SMOKE_PASSED " + checks);
+  writeReportAndHalt(server);
+ }
+
+ private void fail(MinecraftServer server, Throwable error) {
+  report.addProperty("passed", false);
+  report.addProperty("failure", error.toString());
+  error.printStackTrace();
+  System.out.println("PBG_PORT_SMOKE_FAILED " + error);
+  writeReportAndHalt(server);
+ }
+
+ private void writeReportAndHalt(MinecraftServer server) {
+  try {
+   Files.writeString(Path.of("port-smoke-result.json"),
+           new GsonBuilder().setPrettyPrinting().create().toJson(report));
+  } catch (Exception error) {
+   error.printStackTrace();
+  }
+  server.halt(false);
  }
 
  private static void reviewRegressions(MinecraftServer server, JsonObject document, JsonArray checks) {
