@@ -16,11 +16,11 @@ item_ids:
 ## Productive Bees upgrades
 
 <ItemGrid>
-  <ItemIcon id="productivelib:upgrade_productivity" />
-  <ItemIcon id="productivelib:upgrade_time" />
-  <ItemIcon id="productivelib:upgrade_gene_sampler" />
-  <ItemIcon id="productivelib:upgrade_block" />
-  <ItemIcon id="productivelib:upgrade_stability" />
+  <ItemIcon id="productivebees:upgrade_productivity" />
+  <ItemIcon id="productivebees:upgrade_time" />
+  <ItemIcon id="productivebees:upgrade_bee_sampler" />
+  <ItemIcon id="productivebees:upgrade_comb_block" />
+  <ItemIcon id="productivebeesgenesis:stability_upgrade" />
 </ItemGrid>
 
 Productivity increases output, Time shortens operations, Gene Sampler and Comb Block are apiary features, and Stability improves non-guaranteed centrifuge products. Balance profiles may restrict mixing different Productivity or Time tiers.

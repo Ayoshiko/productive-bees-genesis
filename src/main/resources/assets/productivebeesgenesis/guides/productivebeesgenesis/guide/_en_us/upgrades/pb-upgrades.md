@@ -5,11 +5,11 @@ navigation:
   icon: "productivebeesgenesis:essence_conversion_upgrade"
   position: 2
 item_ids:
-  - productivelib:upgrade_productivity
-  - productivelib:upgrade_time
-  - productivelib:upgrade_gene_sampler
-  - productivelib:upgrade_block
-  - productivelib:upgrade_stability
+  - productivebees:upgrade_productivity
+  - productivebees:upgrade_time
+  - productivebees:upgrade_bee_sampler
+  - productivebees:upgrade_comb_block
+  - productivebeesgenesis:stability_upgrade
 ---
 # PB Upgrade Window
 

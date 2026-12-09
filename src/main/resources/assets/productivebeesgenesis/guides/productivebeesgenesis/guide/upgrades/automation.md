@@ -18,11 +18,11 @@ item_ids:
 ![资源蜜蜂升级窗口](../assets/images/gui_pb_upgrades.png)
 
 <ItemGrid>
-  <ItemIcon id="productivelib:upgrade_productivity" />
-  <ItemIcon id="productivelib:upgrade_time" />
-  <ItemIcon id="productivelib:upgrade_gene_sampler" />
-  <ItemIcon id="productivelib:upgrade_block" />
-  <ItemIcon id="productivelib:upgrade_stability" />
+  <ItemIcon id="productivebees:upgrade_productivity" />
+  <ItemIcon id="productivebees:upgrade_time" />
+  <ItemIcon id="productivebees:upgrade_bee_sampler" />
+  <ItemIcon id="productivebees:upgrade_comb_block" />
+  <ItemIcon id="productivebeesgenesis:stability_upgrade" />
 </ItemGrid>
 
 - **生产力**：提高每轮产量。先确认输出槽、箱子和流体罐装得下。
