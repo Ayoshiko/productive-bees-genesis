@@ -11,6 +11,7 @@ import javax.annotation.ParametersAreNonnullByDefault;
 import java.util.List;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
 	 * 万象创世蜜蜂类型选择缓存（Task 23 + Task 4 锁优化）
@@ -27,7 +28,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 	 * volatile 字段保证跨区块可见性，最坏情况下多线程可能重复计算（不导致数据损坏）。
 	 * <p>
 	 * <b>线程安全</b>：{@code BEE_TYPES_VERSION} 使用 {@link AtomicInteger}，
-	 * {@link SelectionCache} 字段为 volatile，多工厂实例共享静态数组时交叉访问安全。
+	 * 每个 count 槽位通过 {@link AtomicReferenceArray} 原子发布不可变 {@link SelectionSnapshot}，
+	 * 避免多字段分步写入导致的撕裂读或失效窗口返回空列表。
 	 */
 @ParametersAreNonnullByDefault
 @FieldsAreNonnullByDefault
@@ -39,29 +41,26 @@ public final class MyriadSelectionCache {
 
 	/** 每 count 每 tick 的类型选择缓存（工厂中 count 通常为 1–3，预留到 9 覆盖蜂箱聚合路径） */
 	static final int MAX_SELECTION_CACHE = 9;
-	private static final SelectionCache[] SELECTION_CACHES;
-
-	static {
-		SELECTION_CACHES = new SelectionCache[MAX_SELECTION_CACHE + 1];
-		for (int i = 0; i < SELECTION_CACHES.length; i++) {
-			SELECTION_CACHES[i] = new SelectionCache();
-		}
-	}
+	private static final AtomicReferenceArray<SelectionSnapshot> SELECTION_CACHES =
+			new AtomicReferenceArray<>(MAX_SELECTION_CACHE + 1);
 
 	private MyriadSelectionCache() {
 		// 工具类禁止实例化
 	}
 
-	/** 类型选择缓存条目 */
-	private static final class SelectionCache {
-		// volatile 保证多工厂共享静态数组时的字段可见性
-		// （SELECTION_CACHES 为所有工厂实例共享，不同 chunk/tick 调度下可能交叉访问同一索引位）
-		// List.copyOf 返回的不可变列表本身线程安全，volatile 保证引用可见性
-		volatile long cachedTick = -1L;
-		volatile int cachedVersion = -1;
-		volatile List<ResourceLocation> selected = List.of();
-		WeakReference<Level> level = new WeakReference<>(null);
-		List<ResourceLocation> pool = List.of();
+	/** 类型选择缓存的不可变快照，单次 volatile 读写原子发布 */
+	private record SelectionSnapshot(
+			long tick,
+			int version,
+			WeakReference<Level> level,
+			List<ResourceLocation> pool,
+			List<ResourceLocation> selected) {
+		boolean matches(long currentTick, int currentVersion, Level currentLevel, List<ResourceLocation> currentPool) {
+			return tick == currentTick
+					&& version == currentVersion
+					&& level.get() == currentLevel
+					&& pool == currentPool;
+		}
 	}
 
 	/**
@@ -84,13 +83,9 @@ public final class MyriadSelectionCache {
 	 */
 	static void invalidate() {
 		BEE_TYPES_VERSION.incrementAndGet();
-		// 重置类型选择缓存条目，强制下次 selectDistinctBeeTypesCached 重新随机采样
-		for (SelectionCache entry : SELECTION_CACHES) {
-			entry.cachedTick = -1L;
-			entry.cachedVersion = -1;
-			entry.selected = List.of();
-			entry.level.clear();
-			entry.pool = List.of();
+		// 原子清空各槽位快照，强制下次 selectDistinctBeeTypesCached 重新随机采样，不修改已发布快照
+		for (int i = 0; i < SELECTION_CACHES.length(); i++) {
+			SELECTION_CACHES.set(i, null);
 		}
 	}
 
@@ -133,22 +128,16 @@ public final class MyriadSelectionCache {
 
 		long currentTick = level.getGameTime();
 		int currentVersion = BEE_TYPES_VERSION.get();
-		SelectionCache entry = SELECTION_CACHES[count];
-		// 双重检查：先尝试读（volatile 读保证可见性）
-		if (entry.cachedTick == currentTick && entry.cachedVersion == currentVersion
-				&& entry.level.get() == level && entry.pool == cachedBeeTypes) {
-			return entry.selected;
+		SelectionSnapshot snapshot = SELECTION_CACHES.get(count);
+		if (snapshot != null && snapshot.matches(currentTick, currentVersion, level, cachedBeeTypes)) {
+			return snapshot.selected();
 		}
 
-		// 缓存失效时一次性预生成 1..MAX_SELECTION_CACHE 的候选列表，
-		// 避免同一 tick 内多个 count 各自触发随机采样（高倍加速下仍可能每 tick 多次完成万象配方）
-		// Task 4: 移除 synchronized，服务端单线程无竞争
-		// 仅计算实际请求的 count；候选池是缓存快照发布的不可变列表。
-		entry.selected = List.copyOf(RandomHoneycombSelector.selectDistinctBeeTypes(count, level.getRandom(), cachedBeeTypes));
-		entry.level = new WeakReference<>(level);
-		entry.pool = cachedBeeTypes;
-		entry.cachedVersion = currentVersion;
-		entry.cachedTick = currentTick;
-		return entry.selected;
+		// 仅计算实际请求的 count；候选池与结果均以不可变快照单次原子发布。
+		List<ResourceLocation> selected = List.copyOf(
+				RandomHoneycombSelector.selectDistinctBeeTypes(count, level.getRandom(), cachedBeeTypes));
+		SELECTION_CACHES.set(count, new SelectionSnapshot(
+				currentTick, currentVersion, new WeakReference<>(level), cachedBeeTypes, selected));
+		return selected;
 	}
 }

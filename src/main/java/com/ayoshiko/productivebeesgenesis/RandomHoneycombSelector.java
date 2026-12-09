@@ -229,18 +229,27 @@ public final class RandomHoneycombSelector {
 		}
 
 		Map<ResourceLocation, ItemStack> templateByType = snapshot.selectTemplates(selectedTypes, blocks, random);
-		List<ItemStack> result = new ArrayList<>(selectedTypes.size() * 2);
-		int typeCount = selectedTypes.size();
+		List<ItemStack> validTemplates = new ArrayList<>(selectedTypes.size());
+		for (ResourceLocation type : selectedTypes) {
+			ItemStack template = templateByType.get(type);
+			if (template != null && !template.isEmpty()) {
+				validTemplates.add(template);
+			}
+		}
+		if (validTemplates.isEmpty()) {
+			return List.of();
+		}
+
+		List<ItemStack> result = new ArrayList<>(validTemplates.size() * 2);
+		int typeCount = validTemplates.size();
 		int baseAllocation = totalCount / typeCount;
 		int allocationRemainder = totalCount % typeCount;
 		for (int typeIndex = 0; typeIndex < typeCount; typeIndex++) {
-			ResourceLocation type = selectedTypes.get(typeIndex);
-			int count = baseAllocation + (typeIndex < allocationRemainder ? 1 : 0);
-			int remaining = count;
-			ItemStack template = templateByType.get(type);
-			if (template == null || template.isEmpty()) return List.of();
+			ItemStack template = validTemplates.get(typeIndex);
+			int remaining = baseAllocation + (typeIndex < allocationRemainder ? 1 : 0);
+			int maxStackSize = Math.max(1, template.getMaxStackSize());
 			while (remaining > 0) {
-				int stackSize = Math.min(Math.max(1, template.getMaxStackSize()), remaining);
+				int stackSize = Math.min(maxStackSize, remaining);
 				result.add(template.copyWithCount(stackSize));
 				remaining -= stackSize;
 			}
