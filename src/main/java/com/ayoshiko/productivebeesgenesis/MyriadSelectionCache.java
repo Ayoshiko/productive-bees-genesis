@@ -8,8 +8,8 @@ import net.minecraft.world.level.Level;
 
 import javax.annotation.ParametersAreNonnullByDefault;
 
-import java.util.List;
 import java.lang.ref.WeakReference;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -22,10 +22,6 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 	 *   <li>同 tick 同 count 的多次选择合并为一次随机采样，显著降低 CPU 占用</li>
 	 *   <li>缓存版本号在蜜蜂类型缓存更新或配置重载时递增，自动失效旧结果</li>
 	 * </ul>
-	 * <p>
-	 * <b>Task 4 锁优化</b>：移除 {@code synchronized(MyriadSelectionCache.class)} 类级锁，
-	 * 改为 volatile 字段双检查模式。服务端单线程执行实际无竞争，锁纯属性能损耗。
-	 * volatile 字段保证跨区块可见性，最坏情况下多线程可能重复计算（不导致数据损坏）。
 	 * <p>
 	 * <b>线程安全</b>：{@code BEE_TYPES_VERSION} 使用 {@link AtomicInteger}，
 	 * 每个 count 槽位通过 {@link AtomicReferenceArray} 原子发布不可变 {@link SelectionSnapshot}，
@@ -75,11 +71,7 @@ public final class MyriadSelectionCache {
 	/**
 	 * 失效所有类型选择缓存条目（配置重载时调用）。
 	 * <p>
-	 * 递增版本号并重置所有缓存条目的 tick/version/selected，强制下次随机采样重新执行。
-	 * <p>
-	 * <b>Task 4</b>：移除类级锁。服务端单线程执行下无并发问题。
-	 * 同时清空 selected 列表：避免在版本号递增后，selectDistinctBeeTypesCached 的双重检查
-	 * 命中旧 tick 但新 version 之前的过渡窗口读到已过期的 selected。
+	 * 递增版本号并原子清空已发布快照，使后续调用重新随机采样。
 	 */
 	static void invalidate() {
 		BEE_TYPES_VERSION.incrementAndGet();
@@ -101,8 +93,7 @@ public final class MyriadSelectionCache {
 	 * 随机性影响：同一游戏刻内相同 {@code count} 的多次完成使用同一类型集合；
 	 * 下一游戏刻会重新随机，长期分布基本不变，且更有利于同类型堆叠。
 	 * <p>
-	 * <b>Task 4</b>：移除类级锁，依赖 volatile 字段可见性。服务端单线程执行无竞争。
-	 * 多线程最坏情况下可能重复执行预生成循环（不导致数据损坏）。
+	 * 每个 count 槽位通过一次原子快照读写发布结果；并发未命中可能重复执行随机选择。
 	 *
 	 * @param count          需要选取的类型数
 	 * @param level          世界（用于获取当前游戏刻与随机源）

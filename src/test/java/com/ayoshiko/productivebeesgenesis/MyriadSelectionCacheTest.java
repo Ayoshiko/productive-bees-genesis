@@ -97,6 +97,7 @@ class MyriadSelectionCacheTest {
 			stop.set(true);
 			futures.get(3).get();
 		} finally {
+			stop.set(true);
 			executor.shutdownNow();
 		}
 	}
