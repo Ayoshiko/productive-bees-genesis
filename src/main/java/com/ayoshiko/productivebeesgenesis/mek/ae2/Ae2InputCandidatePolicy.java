@@ -129,7 +129,7 @@ final class Ae2InputCandidatePolicy {
 				: Ae2InputCandidatePolicy.SmeltingTagGate.ALLOW_ALL;
 		// 蜜脾可处理性门：本机无对应离心配方的蜜脾（只有蜂、需其它模组机器处理）
 		// 在分类阶段就被拒，避免占用候选类型窗口并每轮空转探测槽位。
-		// 判定按 (Item, bee_type) 记忆化，只在 10 tick 候选刷新与条目极少的直探路径调用；
+		// 判定按物品与完整组件补丁记忆化，只在 10 tick 候选刷新与条目极少的直探路径调用；
 		// 每轮限速首次判定次数，防止配方重载后的首轮刷新把全量遍历堆在同一 tick。
 		buffers.combProcessableCache.beginProbeWindow();
 		buffers.resourceInputGate.prepare(host, holder, buffers, meStorage, currentTick);
