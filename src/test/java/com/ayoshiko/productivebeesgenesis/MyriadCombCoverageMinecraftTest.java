@@ -29,6 +29,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemStack;
@@ -229,6 +230,40 @@ class MyriadCombCoverageMinecraftTest {
 		assertEquals(60, inventory.getStackInSlot(3).getCount());
 	}
 
+	@Test
+	void aggregatedStacksSkipMissingOrEmptyTemplatesWithoutDiscardingOtherOutputs() {
+		var validA = id("ghostly");
+		var missing = id("missing_template");
+		var empty = id("empty_template");
+		var validB = id("milky");
+		var templateA = comb("honeycomb_ghostly");
+		var templateB = comb("honeycomb_milky");
+		var partialSnapshot = new MyriadBeeTypeCache.BeeTypeCacheSnapshot(
+				List.of(validA, missing, empty, validB),
+				new ItemStack[]{templateA, templateB},
+				new ItemStack[0],
+				Map.of(validA, templateA, empty, ItemStack.EMPTY, validB, templateB),
+				Map.of(),
+				Map.of(validA, List.of(templateA), empty, List.of(ItemStack.EMPTY), validB, List.of(templateB)),
+				Map.of(),
+				List.of());
+		var output = RandomHoneycombSelector.generateAggregatedStacks(41, partialSnapshot, false, RandomSource.create(7));
+		assertFalse(output.isEmpty());
+		assertEquals(41, output.stream().mapToInt(ItemStack::getCount).sum());
+		assertTrue(output.stream().allMatch(stack -> !stack.isEmpty()));
+
+		var emptyOnlySnapshot = new MyriadBeeTypeCache.BeeTypeCacheSnapshot(
+				List.of(missing, empty),
+				new ItemStack[0],
+				new ItemStack[0],
+				Map.of(empty, ItemStack.EMPTY),
+				Map.of(),
+				Map.of(empty, List.of(ItemStack.EMPTY)),
+				Map.of(),
+				List.of());
+		assertTrue(RandomHoneycombSelector.generateAggregatedStacks(10, emptyOnlySnapshot, false, RandomSource.create(3)).isEmpty());
+	}
+
 	private static void publish(ServerLevel level) {
 		try (var base = mockStatic(AbstractCombEventHandler.class, CALLS_REAL_METHODS)) {
 			base.when(AbstractCombEventHandler::isBeeReloadListenerReady).thenReturn(true);
@@ -238,7 +273,11 @@ class MyriadCombCoverageMinecraftTest {
 
 	private static ServerLevel level(List<RecipeHolder<AdvancedBeehiveRecipe>> recipes) {
 		var level = mock(ServerLevel.class);
+		var server = mock(MinecraftServer.class);
+		when(server.isSameThread()).thenReturn(true);
 		var manager = mock(RecipeManager.class);
+		when(server.getRecipeManager()).thenReturn(manager);
+		when(level.getServer()).thenReturn(server);
 		when(level.getRecipeManager()).thenReturn(manager);
 		when(level.getRandom()).thenReturn(RandomSource.create(5));
 		when(manager.getAllRecipesFor(ModRecipeTypes.ADVANCED_BEEHIVE_TYPE.get())).thenReturn(recipes);
