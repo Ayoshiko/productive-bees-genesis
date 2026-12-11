@@ -29,6 +29,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemStack;
@@ -272,7 +273,11 @@ class MyriadCombCoverageMinecraftTest {
 
 	private static ServerLevel level(List<RecipeHolder<AdvancedBeehiveRecipe>> recipes) {
 		var level = mock(ServerLevel.class);
+		var server = mock(MinecraftServer.class);
+		when(server.isSameThread()).thenReturn(true);
 		var manager = mock(RecipeManager.class);
+		when(server.getRecipeManager()).thenReturn(manager);
+		when(level.getServer()).thenReturn(server);
 		when(level.getRecipeManager()).thenReturn(manager);
 		when(level.getRandom()).thenReturn(RandomSource.create(5));
 		when(manager.getAllRecipesFor(ModRecipeTypes.ADVANCED_BEEHIVE_TYPE.get())).thenReturn(recipes);
