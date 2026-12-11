@@ -228,6 +228,25 @@ class Ae2CandidateScanMinecraftTest {
     }
 
     @Test
+    void componentVariantsKeepIndependentCombProcessabilityResults() {
+        var fixture = new Fixture();
+        var rejected = typedComb("same_type", false, "rejected");
+        var accepted = typedComb("same_type", false, "processable");
+        fixture.inventory.add(rejected, 8);
+        fixture.inventory.add(accepted, 9);
+        when(fixture.service.getCachedInventory()).thenReturn(fixture.inventory);
+        when(fixture.host.productivebeesgenesis$canProcessInput(any())).thenAnswer(call -> {
+            ItemStack input = call.getArgument(0);
+            return input.get(DataComponents.CUSTOM_NAME).getString().equals("processable");
+        });
+
+        var selected = fixture.collectWithoutFilter(100);
+
+        assertEquals(List.of(accepted), selected.stream().map(entry -> entry.key).toList());
+        verify(fixture.host, times(2)).productivebeesgenesis$canProcessInput(any());
+    }
+
+    @Test
     void candidateReserveIsRecheckedAgainstExternalChangesBeforeExactCommit() {
         var fixture = new Fixture();
         fixture.holder.setAeInputNbtIgnore(false);
