@@ -258,6 +258,14 @@ dependencies {
                 'run/mods/Patchouli-1.21.1-93-NEOFORGE.jar',
                 'run/mods/guideme-21.1.16.jar',
                 'libs/appliedenergistics2-1.21.1-19.2.17.jar')
+        if (providers.gradleProperty('projectExpansionCompatJar').isPresent()) {
+            def emcMods = files('libs/ProjectE-1.21.1-PE1.1.0.jar',
+                    providers.gradleProperty('projectExpansionCompatJar').get())
+            emcMods.each { jar ->
+                if (!jar.isFile()) throw new GradleException("Missing Project Expansion compatibility test mod: ${jar}")
+            }
+            testRuntimeOnly emcMods
+        }
         if (providers.gradleProperty('ecoCompatTests').isPresent()) {
             def ecoTestMods = files(providers.gradleProperty('ecoCompatJar')
                     .getOrElse('run/mods/neoecoae-21.2.0.jar'),
@@ -319,6 +327,7 @@ tasks.named('test', Test) {
     exclude '**/ActualPatternProviderFixture.class'
     if (providers.gradleProperty('minecraftTests').isPresent()) {
         include '**/*MinecraftTest.class'
+        systemProperty 'productivebeesgenesis.test.projectExpansion', providers.gradleProperty('projectExpansionCompatJar').isPresent()
         systemProperty 'productivebeesgenesis.test.ecoCompat', providers.gradleProperty('ecoCompatTests').isPresent()
         systemProperty 'productivebeesgenesis.test.ae2ltCompat', providers.gradleProperty('ae2ltCompatTests').isPresent()
         systemProperty 'productivebeesgenesis.test.infiniteStorage', providers.gradleProperty('infiniteStorageModsDir').isPresent()
