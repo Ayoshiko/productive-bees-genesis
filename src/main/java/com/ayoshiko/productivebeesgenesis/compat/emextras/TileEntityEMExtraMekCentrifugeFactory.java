@@ -459,14 +459,12 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityEMExtraItem
 		boolean result;
 		if (!skipPb) {
 			// 执行 PB：设置批量倍率（虚拟 tick 银行取款）
+			multiFluidDelegate.beginServerProcessingPass();
 			pbProcessor.setTickMultiplier(batchMultiplier);
 			result = MekCentrifugeFactoryHelper.processPbRecipesAndUpdate(
 					sendUpdatePacket, energyBeforeSuper, energyContainer, tier.processes,
 					inputSlots, pbProcessor, this, getActive(), this::setActive,
 					v -> accessor.productivebeesgenesis$setLastUsage(v));
-			// 同步流体槽位数到客户端 — 仅执行 PB 时同步,跳过 255 次冗余赋值
-			multiFluidDelegate.setFluidOutputTankCount(multiFluidDelegate.getFluidOutputHolder()
-					instanceof MultiFluidTankHolder h ? h.getTankCount() : 1);
 			// AE I/O 与 PB 批处理共用真实游戏刻门控，避免 256x 子 tick 重复进入短路链。
 			CentrifugeFactoryCommonLogic.pushAe2OutputsAndPullInputs(this, batchMultiplier);
 		} else {
