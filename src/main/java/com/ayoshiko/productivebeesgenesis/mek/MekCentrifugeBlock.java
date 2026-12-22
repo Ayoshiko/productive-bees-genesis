@@ -2,6 +2,7 @@ package com.ayoshiko.productivebeesgenesis.mek;
 
 import com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost;
 import com.ayoshiko.productivebeesgenesis.util.MachineDismantle;
+import com.ayoshiko.productivebeesgenesis.util.MachineTierInstallers;
 import com.ayoshiko.productivebeesgenesis.util.WrenchCapabilityHelper;
 import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.attribute.AttributeState;
@@ -172,6 +173,10 @@ public class MekCentrifugeBlock<TILE extends TileEntityMekanism, TYPE extends Bl
 			BlockHitResult hitResult) {
 		if (stack.isEmpty()) {
 			return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+		}
+		if (MachineTierInstallers.isSingleTierInstaller(stack)) {
+			// 不让默认开屏吞掉右键。等级、权限、资产和消耗仍由安装器本身检查。
+			return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
 		}
 		TileEntityMekanism tile = WorldUtils.getTileEntity(TileEntityMekanism.class, level, pos);
 		if (tile == null) {
