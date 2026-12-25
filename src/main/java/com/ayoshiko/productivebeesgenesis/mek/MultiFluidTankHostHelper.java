@@ -202,10 +202,8 @@ public final class MultiFluidTankHostHelper {
 	public static boolean areAllFluidTanksFull(IFluidTankHolder holder, IExtendedFluidTank primary) {
 		if (holder instanceof MultiFluidTankHolder multiHolder) {
 			List<IExtendedFluidTank> tanks = multiHolder.getTanks();
-			if (tanks.isEmpty()) {
-				return false;
-			}
-			for (IExtendedFluidTank tank : tanks) {
+			for (int i = 0; i < tanks.size(); i++) {
+				IExtendedFluidTank tank = tanks.get(i);
 				if (tank.getFluidAmount() < tank.getCapacity()) {
 					return false;
 				}

@@ -2315,7 +2315,8 @@
   "command.productivebeesgenesis.output.apiary": "Production de la ruche : cycles payés %s, types d’objets figés %s, fluide figé %s mB, miel en attente %s mB ; tampon %s/%s groupes, tampon invalide %s, abeilles invalides %s, fluide invalide %s ; sorties occupées %s/%s, réservoir %s/%s mB",
   "command.productivebeesgenesis.output.bee": "Emplacement %s : %s, %s ; cycles payés %s, abeille payée %s",
   "command.productivebeesgenesis.output.resources": "Ressources étendues : %s ; état de liaison %s, état ME %s, référence %s",
-  "gui.productivebeesgenesis.bee_state.waiting_fluid": "En attente de sortie du miel : le réservoir ou le réseau n’a pas accepté tout le miel",
+  "gui.productivebeesgenesis.bee_state.waiting_fluid": "Miel en attente. Vérifiez la sortie de fluide et le stockage.",
+  "gui.productivebeesgenesis.bee_state.fluid_data_invalid": "Stock de miel non vérifié. Données conservées pour un nouvel examen au rechargement.",
   "gui.productivebeesgenesis.bee_state.waiting_frozen_output": "En attente d’évacuation des sorties générées",
   "gui.productivebeesgenesis.bee_state.waiting_previous_bee": "Le stockage des cycles conservés est plein ; en attente du règlement de l’abeille précédente",
   "command.productivebeesgenesis.output.retained": "Cycles payés des abeilles retirées : %s/128 groupes conservés, aucun abandonné. Les produits fixes sont réglés automatiquement ; restaurez les fleurs d’origine dans le nourrisseur pour les produits dynamiques de bois, pierre, colorant ou ambre.",
@@ -3021,6 +3022,7 @@
   "jei.productivebeesgenesis.myriad.empty": "Aucun rayon candidat ne peut être affiché. Vérifiez l’activation de Myriad Creations sur le serveur, les filtres, les recettes et les dépendances requises.",
   "jei.productivebeesgenesis.myriad.random": "Sorties aléatoires des rayons",
   "message.productivebeesgenesis.dismantle_failed": "Impossible de démonter la machine. Vérifiez la machine et votre inventaire avant de réessayer.",
+  "message.productivebeesgenesis.max_installer_blocked": "Cette machine ne peut pas être améliorée jusqu’au palier configuré. La machine et l’installateur sont intacts.",
   "message.productivebeesgenesis.inventory_full": "Votre inventaire ne peut pas contenir tous les objets récupérés. La machine n’a pas été modifiée.",
   "resource.productivebeesgenesis.production.state.preparation_failed": "Échec de la préparation (nouvelle tentative en cours)",
   "resource.productivebeesgenesis.production.state.waiting_resource": "En attente d’un compte de ressources ou d’une capacité disponible."

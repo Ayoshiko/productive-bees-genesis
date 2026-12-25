@@ -714,12 +714,10 @@ public class PbRecipeProcessor {
 			pbProcessing[processIndex] = false;
 			return false;
 		}
-		boolean outputBlocked = !context.productivebeesgenesis$isDirectAeOutputEnabled()
-				&& PbRecipeOutputChecker.isOutputBlocked(context, processIndex, recipeValue,
-						PbRecipeOutputChecker.hasItemOutput(context, recipeValue),
-						PbRecipeOutputChecker.hasFluidOutput(context, recipeValue), cachedFluidTankFull);
-		if (outputBlocked || resumePaidCycle[processIndex]) {
-			virtualTicks = Math.min(virtualTicks, Math.max(1, processingTime - pbOperatingTicks[processIndex]));
+		int ticksToCompletion = Math.max(1, processingTime - pbOperatingTicks[processIndex]);
+		if (virtualTicks > ticksToCompletion && (resumePaidCycle[processIndex]
+				|| PbRecipeOutputChecker.isOutputBlocked(context, processIndex, recipeValue, cachedFluidTankFull))) {
+			virtualTicks = ticksToCompletion;
 		}
 		PbVirtualTickPlan plan = PbVirtualTickPlan.create(pbOperatingTicks[processIndex], virtualTicks,
 				processingTime, effectiveOps, remainingInput, cachedEnergyPerTick, availableEnergy);

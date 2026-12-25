@@ -78,6 +78,7 @@ class FrozenOutputBackpressureMinecraftTest {
                 List.of(new ItemStack(Items.DIAMOND, 4)), FluidStack.EMPTY, 0));
         clearInvocations(fixture.tile());
         assertFalse(processor.flushFrozen(LOCAL));
+        assertEquals(BeeState.WAITING_FROZEN_OUTPUT, processor.outputWaitState());
         verify(fixture.tile(), never()).setChanged();
         fixture.output().setStack(ItemStack.EMPTY);
         assertTrue(processor.flushFrozen(LOCAL));
@@ -158,7 +159,8 @@ class FrozenOutputBackpressureMinecraftTest {
         fixture.processor().production.freeze(new BeeProduceProcessor.Generated(
                 List.of(), new FluidStack(ModFluids.HONEY.get(), 1), 250));
         clearInvocations(fixture.tile());
-        assertFalse(fixture.processor().flushFrozen(LOCAL));
+        assertEquals(250, fixture.processor().production.fluidAmount());
+        assertEquals(BeeState.WAITING_FLUID, fixture.processor().outputWaitState());
         assertEquals(250, fixture.processor().production.fluidAmount());
         verify(fixture.tile(), never()).setChanged();
         tank.setStack(FluidStack.EMPTY);

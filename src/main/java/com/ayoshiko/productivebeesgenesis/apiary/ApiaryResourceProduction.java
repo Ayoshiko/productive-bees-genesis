@@ -126,8 +126,9 @@ final class ApiaryResourceProduction {
 		try {
 			account = host.account(tile);
 			if (!account.canExtract(host.reference()) || account.laneSuspended(index)) return BeeState.WAITING_RESOURCE;
-			if (tile.getProduceProcessor().production.hasInvalidData()) return BeeState.PRODUCTION_SUSPENDED;
-			if (tile.getProduceProcessor().production.hasFrozen()) return BeeState.WAITING_FROZEN_OUTPUT;
+			var processor = tile.getProduceProcessor();
+			if (processor.production.hasInvalidData()) return BeeState.PRODUCTION_SUSPENDED;
+			if (processor.production.hasFrozen()) return processor.outputWaitState();
 			int stack = upgrades.getStackProductionCount();
 			if (stack < 1) throw new IllegalArgumentException("Invalid STACK multiplier");
 			if (prepared == null || !prepared.valid(snapshot, tile.getFeederSlotManager().getFlowerCacheVersion(), slot))

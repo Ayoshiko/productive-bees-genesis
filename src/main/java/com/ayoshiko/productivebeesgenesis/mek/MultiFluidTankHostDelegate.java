@@ -39,7 +39,6 @@ public final class MultiFluidTankHostDelegate {
 	private IFluidTankHolder fluidOutputHolder;
 	/** Task 8: 客户端同步的流体槽位数;Task 1: 初始值由 tankCountSetter 构造时设置 */
 	private int fluidOutputTankCount;
-	private long lastEmptyMappingCheck = Long.MIN_VALUE;
 	/** Task 8: 客户端同步的多流体槽模式状态(由 SyncableBoolean 同步,确保 Tab 显示与服务端一致) */
 	private boolean isMultiFluidModeSynced = false;
 	/** Task 6: 孤儿多流体槽 NBT — MULTI→SINGLE 降级时保留的多流体槽数据,saveAdditional 显式写出确保持久化 */
@@ -66,22 +65,14 @@ public final class MultiFluidTankHostDelegate {
 	public IFluidTankHolder getFluidOutputHolder() { return fluidOutputHolder; }
 	public int getFluidOutputTankCount() { return fluidOutputTankCount; }
 
-	/** Release abandoned empty routes before this pass reserves space for its active combs. */
+	/** 在活跃配方预留前统一释放已抽空的旧映射。 */
 	public void beginServerProcessingPass() {
 		if (!(fluidOutputHolder instanceof MultiFluidTankHolder holder)) {
 			fluidOutputTankCount = 1;
 			return;
 		}
 		fluidOutputTankCount = holder.getTankCount();
-		Level level = levelSupplier.get();
-		if (level == null) return;
-		long now = level.getGameTime();
-		// The base factory services empty mappings every 100 ticks. Do not depend on an
-		// AE2 push (or hitting an exact world tick) on the optional factory tiers.
-		if (lastEmptyMappingCheck != Long.MIN_VALUE && now >= lastEmptyMappingCheck
-				&& now - lastEmptyMappingCheck < 100) return;
-		lastEmptyMappingCheck = now;
-		if (holder.getEmptyTankCount() == 0) holder.reclaimEmptyTanks();
+		holder.beginServerProcessingPass();
 	}
 
 	/** @return 是否为客户端(level 为 null 时按服务端处理) */

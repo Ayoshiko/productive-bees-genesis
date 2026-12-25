@@ -1,7 +1,9 @@
 package com.ayoshiko.productivebeesgenesis.logistics;
 
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
+import com.ayoshiko.productivebeesgenesis.inventory.OutputFluidTank;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
+import mekanism.api.SerializationConstants;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
 import com.ayoshiko.productivebeesgenesis.mek.IMekApiaryTile;
@@ -12,6 +14,9 @@ import mekanism.common.tile.base.TileEntityMekanism;
 import mekanism.common.tile.component.TileComponentConfig;
 import mekanism.common.tile.component.TileComponentEjector;
 import mekanism.common.tile.component.config.ConfigInfo;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
@@ -26,6 +31,8 @@ import java.util.function.LongSupplier;
  * 因此 Mekanism 原版机器和任意附属机器仍使用其原始 {@link TileComponentEjector} 实现。
  */
 public final class GenesisTileComponentEjector extends TileComponentEjector implements IFastEjectHost {
+
+	public static final String OUTPUT_CUSTODY = "output_custody";
 
 	private final TileEntityMekanism tile;
 	private final FastItemEjector itemEjector;
@@ -145,18 +152,24 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
             if (slot != null) record.recoverLocalItem(slot::getStack, stack -> ItemPushHelper.accepted(stack,
                     slot.insertItem(stack.copy(), mekanism.api.Action.EXECUTE, mekanism.api.AutomationType.INTERNAL)));
         } else {
-            IExtendedFluidTank tank;
-            if (tile instanceof TileEntityMekApiary apiary) {
-                if (key != -1) throw new IllegalStateException("Apiary has no recorded local tank");
-                tank = apiary.getFluidTank();
-            } else if (tile instanceof PbRecipeContext context) {
-                tank = context.fluidOutputTank(-key - 1);
-            } else {
-                return;
-            }
+            var tank = recoveryTank(-key - 1);
             if (tank != null) record.recoverLocalFluid(tank::getFluid, stack -> stack.getAmount()
                     - tank.insert(stack.copy(), mekanism.api.Action.EXECUTE, mekanism.api.AutomationType.INTERNAL).getAmount());
         }
+    }
+
+    @Nullable
+    private OutputFluidTank recoveryTank(int index) {
+        IExtendedFluidTank tank;
+        if (tile instanceof TileEntityMekApiary apiary && index == 0) {
+            tank = apiary.getFluidTank();
+        } else if (tile instanceof PbRecipeContext context && index < context.fluidOutputTankCount()) {
+            // 配方查询越界时会回退主罐，原位置的回执不能用主罐的增量结清。
+            tank = context.fluidOutputTank(index);
+        } else {
+            return null;
+        }
+        return tank instanceof OutputFluidTank output && output.canRecoverLocally() ? output : null;
     }
 
     private void recoverKnownExternalRemainder() {
@@ -165,7 +178,9 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
             for (int slot = 0; slot < apiary.getOutputSlots().size() && !custody.recoveredItem().isEmpty(); slot++) {
                 if (!custody.localItemBlocked(slot)) recoverKnownAtPosition(slot);
             }
-            if (!custody.localFluidBlocked(0) && !custody.recoveredFluid().isEmpty()) recoverKnownAtPosition(-1);
+            if (!custody.localFluidBlocked(0) && !custody.recoveredFluid().isEmpty()) {
+                recoverKnownAtPosition(-1);
+            }
         } else if (tile instanceof PbRecipeContext context) {
             for (int lane = 0; lane < context.processes() && !custody.recoveredItem().isEmpty(); lane++) {
                 for (int index = 0; index < 3 && !custody.recoveredItem().isEmpty(); index++) {
@@ -205,10 +220,7 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
                     }
                 });
             } else {
-                IExtendedFluidTank tank;
-                if (tile instanceof TileEntityMekApiary apiary) tank = apiary.getFluidTank();
-                else if (tile instanceof PbRecipeContext context) tank = context.fluidOutputTank(-key - 1);
-                else return;
+                var tank = recoveryTank(-key - 1);
                 if (tank == null) return;
                 var before = tank.getFluid();
                 custody.recoverFluid(stack -> {
@@ -227,17 +239,25 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
         }
     }
 
+	/** 空记录可以随原生设置剥离，无法识别的记录仍由原机器持有。 */
+	@Nullable
+	public static Tag savedCustody(CompoundTag data) {
+		if (!(data.get(SerializationConstants.COMPONENT_EJECTOR) instanceof CompoundTag ejector)) return null;
+		Tag saved = ejector.get(OUTPUT_CUSTODY);
+		return saved instanceof CompoundTag record && record.isEmpty() ? null : saved;
+	}
+
 	@Override
-	public net.minecraft.nbt.CompoundTag serialize(net.minecraft.core.HolderLookup.Provider provider) {
+	public CompoundTag serialize(HolderLookup.Provider provider) {
 		var tag = super.serialize(provider);
-		tag.put("output_custody", custody.save(provider));
+		tag.put(OUTPUT_CUSTODY, custody.save(provider));
 		return tag;
 	}
 
 	@Override
-	public void deserialize(net.minecraft.nbt.CompoundTag tag, net.minecraft.core.HolderLookup.Provider provider) {
+	public void deserialize(CompoundTag tag, HolderLookup.Provider provider) {
 		super.deserialize(tag, provider);
-		custody.loadRaw(provider, tag.get("output_custody"));
+		custody.loadRaw(provider, tag.get(OUTPUT_CUSTODY));
 	}
 
 	@Override

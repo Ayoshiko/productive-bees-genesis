@@ -9,6 +9,7 @@ import com.ayoshiko.productivebeesgenesis.apiary.ItemBlockMekApiary;
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.init.ModItems;
+import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
 import com.ayoshiko.productivebeesgenesis.mek.ItemBlockMekCentrifuge;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
@@ -18,6 +19,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import mekanism.api.Action;
+import mekanism.api.AutomationType;
 import mekanism.common.attachments.containers.ContainerType;
 import mekanism.common.attachments.containers.fluid.AttachedFluids;
 import mekanism.common.registries.MekanismDataComponents;
@@ -30,6 +33,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -223,6 +227,9 @@ class MachinePatternEncodingMinecraftTest extends MachinePatternTestSupport {
 				var result = recipe.assemble(input, registries);
 				if (machines.size() > 1) {
 					assertTrue(result.isEmpty(), path + " cannot discard auxiliary machine state");
+					if (targetItem instanceof ItemBlockMekCentrifuge) {
+						assertCentrifugeMerge(recipe, targetItem, fresh, path);
+					}
 				} else {
 					assertFalse(result.isEmpty(), path.toString());
 					var source = machines.getFirst();
@@ -273,6 +280,57 @@ class MachinePatternEncodingMinecraftTest extends MachinePatternTestSupport {
 			}
 		}
 		assertEquals(34, checked, "Every released centrifuge and apiary factory upgrade recipe");
+	}
+
+	private static void assertCentrifugeMerge(ApiaryShapedRecipe recipe, Item target, List<ItemStack> fresh, Path path) {
+		List<Integer> slots = new ArrayList<>();
+		for (int i = 0; i < fresh.size(); i++) {
+			if (fresh.get(i).getItem() instanceof ItemBlockMekCentrifuge) slots.add(i);
+		}
+		assertEquals(2, slots.size(), path.toString());
+		var grid = new ArrayList<>(fresh);
+		Item firstItem = grid.get(slots.getFirst()).getItem();
+		Item secondItem = grid.get(slots.getLast()).getItem();
+		var first = tile(firstItem);
+		var second = tile(secondItem);
+		tanks(first).getFirst().setStack(honey(1000, 7));
+		tanks(second).getFirst().setStack(honey(2000, 7));
+		grid.set(slots.getFirst(), dismantled(first, firstItem));
+		grid.set(slots.getLast(), dismantled(second, secondItem));
+		var before = grid.stream().map(ItemStack::copy).toList();
+		var input = CraftingInput.of(recipe.getWidth(), recipe.getHeight(), grid);
+		var result = recipe.assemble(input, registries);
+		assertFalse(result.isEmpty(), path.toString());
+		assertEquals(3000, fluidAmount(result), path.toString());
+		for (int i : slots) assertStack(before.get(i), grid.get(i));
+		tanks(second).getLast().setStack(new FluidStack(Fluids.WATER, 500));
+		var mixed = dismantled(second, secondItem);
+		var mode = ModConfig.SERVER.mekCentrifugeMultiFluidTank;
+		boolean previous = mode.get();
+		mode.set(false);
+		try {
+			var placed = tile(target);
+			var crafted = roundTrip(result);
+			assertTrue(crafted.get(DataComponents.BLOCK_ENTITY_DATA).loadInto(placed, registries));
+			placed.applyComponentsFromItemStack(crafted);
+			var extracted = tanks(placed).getFirst().extract(3000, Action.EXECUTE, AutomationType.EXTERNAL);
+			assertTrue(FluidStack.matches(honey(3000, 7), extracted), path.toString());
+			assertTrue(tanks(placed).getFirst().isEmpty());
+
+			var held = tile(secondItem);
+			assertTrue(mixed.get(DataComponents.BLOCK_ENTITY_DATA).loadInto(held, registries));
+			held.applyComponentsFromItemStack(mixed);
+			assertNotNull(((IMultiFluidTankHost) held).getOrphanedMultiFluidTanksNbt());
+			grid.set(slots.getLast(), dismantled(held, secondItem));
+			var heldBefore = grid.get(slots.getLast()).copy();
+			var rejected = CraftingInput.of(recipe.getWidth(), recipe.getHeight(), grid);
+			assertFalse(recipe.matches(rejected, level(recipe)), path.toString());
+			assertTrue(recipe.assemble(rejected, registries).isEmpty(), path.toString());
+			assertStack(before.get(slots.getFirst()), grid.get(slots.getFirst()));
+			assertStack(heldBefore, grid.get(slots.getLast()));
+		} finally {
+			mode.set(previous);
+		}
 	}
 
 	@Test

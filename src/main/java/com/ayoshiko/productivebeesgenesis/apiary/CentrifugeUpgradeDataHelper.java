@@ -8,13 +8,11 @@ import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputStateHolder;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankNbtCodec;
-import com.ayoshiko.productivebeesgenesis.util.DevLog;
-import mekanism.api.Action;
-import mekanism.api.AutomationType;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
+import mekanism.common.inventory.slot.BasicInventorySlot;
 import mekanism.common.inventory.slot.EnergyInventorySlot;
 import mekanism.common.tile.component.ITileComponent;
 import mekanism.common.tile.interfaces.IRedstoneControl.RedstoneControl;
@@ -185,10 +183,7 @@ public final class CentrifugeUpgradeDataHelper {
 			}
 		}
 
-		// 模块 3 Bug 2: 深拷贝输出槽/输入槽/能量槽物品，独立于父类引用列表
-		// 原理：getUpgradeData 调用 buildUpgradeData 后会清空旧方块槽位（saveAllItemsForDrop），
-		// 父类 outputSlots/inputSlots/energySlot 引用指向空栈，applyUpgradeData 必须从深拷贝恢复。
-		// O(N) 复杂度可接受（N=输出槽+输入槽数量，基础机 4 个，工厂 2×processes+1 个）
+		// 基础离心机会在交出升级数据前清空原槽，快照必须独立于父类持有的槽引用。
 		List<ItemStack> outputItems = new ArrayList<>(outputSlots.size());
 		for (IInventorySlot slot : outputSlots) {
 			outputItems.add(slot.getStack().copy());
@@ -258,22 +253,8 @@ public final class CentrifugeUpgradeDataHelper {
 	}
 
 	/**
-	 * 应用离心机工厂升级数据 — 恢复 PB 升级和 AE2 per-tile 设置
-	 * <br/>
-	 * 调用方需先通过父类 {@code super.parseUpgradeData} 恢复标准字段
-	 * （能量/进度/槽位/组件/排序），本方法仅恢复扩展字段。
-	 * <p>
-	 * null 守卫：
-	 * <ul>
-	 *   <li>AE2 未加载时跳过 AE2 相关恢复，新方块使用默认值</li>
-	 *   <li>PB 升级映射为空或 null 时跳过 PB 恢复</li>
-	 * </ul>
-	 * <p>
-	 * 模块 3 Bug 2：追加从深拷贝字段恢复输出槽/输入槽/能量槽物品。
-	 * 由于 super.parseUpgradeData 通过父类引用列表读取槽位内容，
-	 * 而 getUpgradeData 调用 saveAllItemsForDrop 已清空旧方块槽位，
-	 * 引用指向空栈，必须从深拷贝恢复。
-	 * 向后兼容：深拷贝字段为 null 时跳过（旧升级数据，由 super.parseUpgradeData 引用路径处理）。
+	 * 父类已先处理标准字段。这里恢复 PB 升级、AE2 设置和流体，并补齐源槽清空前的物品快照。
+	 * 旧升级数据没有物品快照时沿用父类恢复结果。
 	 *
 	 * @param provider           注册表访问器
 	 * @param data               离心机工厂升级数据
@@ -368,11 +349,6 @@ public final class CentrifugeUpgradeDataHelper {
 			}
 		}
 
-		// 模块 3 Bug 2: 从深拷贝字段恢复输出槽/输入槽/能量槽物品
-		// 原理：super.parseUpgradeData 通过父类引用列表读取槽位内容，
-		// 但 getUpgradeData 调用 saveAllItemsForDrop 已清空旧方块槽位，
-		// 引用指向空栈，必须从深拷贝字段恢复（覆盖 super.parseUpgradeData 写入的空栈）。
-		// 向后兼容：深拷贝字段为 null 时跳过（旧升级数据，super.parseUpgradeData 引用路径已处理）
 		restoreItemStackDeepCopies(data, targetInputSlots, targetOutputSlots, targetEnergySlot);
 	}
 
@@ -410,64 +386,45 @@ public final class CentrifugeUpgradeDataHelper {
 		}
 	}
 
-	/**
-	 * 从深拷贝字段恢复输出槽/输入槽/能量槽物品到新方块
-	 * <br/>
-	 * 模块 3 Bug 2：applyUpgradeData 末尾调用，覆盖 super.parseUpgradeData 写入的空栈。
-	 * <p>
-	 * 设计原则：
-	 * <ul>
-	 *   <li>SRP：仅负责从深拷贝字段恢复槽位，不涉及 PB 升级/AE2/流体恢复</li>
-	 *   <li>OCP：通过参数传入目标槽位列表，不依赖具体 TileEntity 类型</li>
-	 *   <li>向后兼容：深拷贝字段或目标槽位为 null 时跳过（旧数据/未传入目标槽位）</li>
-	 * </ul>
-	 *
-	 * @param data              离心机工厂升级数据
-	 * @param targetInputSlots  新方块输入槽列表（null 时跳过输入槽恢复）
-	 * @param targetOutputSlots 新方块输出槽列表（null 时跳过输出槽恢复）
-	 * @param targetEnergySlot  新方块能量槽（null 时跳过能量槽恢复）
-	 */
+	/** 父类能从仍有效的工厂槽引用恢复物品，基础机被清空的槽则依赖升级快照。 */
 	private static void restoreItemStackDeepCopies(
 			CentrifugeUpgradeData data,
 			@Nullable List<IInventorySlot> targetInputSlots,
 			@Nullable List<IInventorySlot> targetOutputSlots,
 			@Nullable IInventorySlot targetEnergySlot) {
-		// 输出槽深拷贝恢复（顺序与 data.outputItems 一致）
 		if (data.outputItems != null && targetOutputSlots != null) {
-			for (int i = 0; i < data.outputItems.size() && i < targetOutputSlots.size(); i++) {
-				targetOutputSlots.get(i).setStack(data.outputItems.get(i));
+			int sourceLanes = data.inputSlots.size();
+			int targetLanes = targetInputSlots == null ? sourceLanes : targetInputSlots.size();
+			// Mekanism 先按车道排列主、副输出，再由本模组把所有第三槽追加到末尾。
+			int firstTertiary = 2 * sourceLanes;
+			int shift = 0;
+			if (targetLanes > sourceLanes && data.outputItems.size() == 3 * sourceLanes
+					&& targetOutputSlots.size() == 3 * targetLanes) {
+				shift = 2 * (targetLanes - sourceLanes);
+			}
+			int count = Math.min(data.outputItems.size(), targetOutputSlots.size());
+			for (int i = 0; i < count; i++) {
+				int destination = i < firstTertiary ? i : i + shift;
+				restoreSnapshot(targetOutputSlots.get(destination), data.outputItems.get(i));
 			}
 		}
-		// 输入槽深拷贝恢复
 		if (data.inputItems != null && targetInputSlots != null) {
 			for (int i = 0; i < data.inputItems.size() && i < targetInputSlots.size(); i++) {
-				targetInputSlots.get(i).setStack(data.inputItems.get(i));
+				restoreSnapshot(targetInputSlots.get(i), data.inputItems.get(i));
 			}
 		}
-		// 能量槽深拷贝恢复
 		if (data.energyItem != null && targetEnergySlot != null) {
-			targetEnergySlot.setStack(data.energyItem);
+			restoreSnapshot(targetEnergySlot, data.energyItem);
 		}
 	}
 
-	/**
-	 * 合并多流体槽 NBT 内容到单流体槽（MULTI→SINGLE 降级数据保护）
-	 * <br/>
-	 * 修复 MEDIUM-3: 等级升级后配置变更导致 holder 类型不匹配（MULTI→SINGLE）时,
-	 * 不直接丢弃多流体槽数据,而是解析 NBT 并按顺序插入到单流体槽中。
-	 * 同种流体会合并（受单槽容量限制）,不同种流体按 NBT 顺序填入,容量不足时丢弃超出部分。
-	 * <p>
-	 * 设计原则：
-	 * <ul>
-	 *   <li>SRP: 仅处理 MULTI→SINGLE 降级合并,不涉及 MULTI→MULTI 恢复（由 readFromNBT 处理）</li>
-	 *   <li>OCP: 通过 IFluidTankHolder 抽象访问槽位,不依赖具体 holder 实现</li>
-	 *   <li>异常处理: 单个 FluidStack 解析失败不影响其他流体恢复</li>
-	 * </ul>
-	 *
-	 * @param multiFluidTanksNbt 多流体槽 NBT（包含 NBT_KEY_MULTI_FLUID_TANKS 键）
-	 * @param provider           注册表访问器（FluidStack.parseOptional 需要）
-	 * @param fluidOutputHolder  单流体槽持有者（SINGLE 模式,可为 null）
-	 */
+	private static void restoreSnapshot(IInventorySlot target, ItemStack saved) {
+		if (ItemStack.matches(target.getStack(), saved)) return;
+		// 与 Mekanism 的存档恢复一致。旧物品即使失去配方或充能能力，仍归原槽所有。
+		((BasicInventorySlot) target).setStackUnchecked(saved);
+	}
+
+	/** 先完整解析并规划容量，再一次写入。无法恢复时由调用方保留原始 NBT。 */
 	private static void mergeMultiFluidIntoSingleTank(@NotNull CompoundTag multiFluidTanksNbt,
 			@NotNull HolderLookup.Provider provider, @Nullable IFluidTankHolder fluidOutputHolder) {
 		Tag raw = multiFluidTanksNbt.get(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS);

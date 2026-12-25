@@ -11,6 +11,7 @@ import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceProductionRecipe;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceTypes;
+import com.ayoshiko.productivebeesgenesis.util.BeeFluidOutputResolver;
 import com.ayoshiko.productivebeesgenesis.util.PbCombItemRefs;
 import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
@@ -1477,6 +1478,62 @@ class ApiaryCustodyMinecraftTest {
             assertTrue(restored.productionState().frozenOutputBlocked());
             assertEquals(held, restored.productionState().save(registries()));
             assertEquals(11, restored.getBeeSlots()[0].getTicksInHive());
+        }
+    }
+
+    @Test void unreadableHoneyHoldsOnlyThePaidGroupThatProducesFluid() {
+        var source = tile();
+        var damaged = new CompoundTag();
+        damaged.putString(ApiaryNbtSerializer.NBT_KEY_APIARY_FLUID, "unknown");
+        source.nbtSerializer().loadApiaryState(damaged, registries());
+        var level = mock(Level.class);
+        when(level.registryAccess()).thenReturn(registries());
+        when(level.getRecipeManager()).thenReturn(mock(RecipeManager.class));
+        source.setLevel(level);
+        var tile = spy(source);
+        doReturn(true).when(tile).canFunction();
+        var manager = tile.getSlotManager();
+        var feeder = tile.getFeederSlotManager();
+        var processor = spy(tile.getProduceProcessor());
+        var state = tile.productionState();
+        var types = List.of(ResourceLocation.parse("productivebees:iron"), ResourceLocation.parse("productivebees:gold"));
+        for (int i = 0; i < types.size(); i++) {
+            var data = new CompoundTag();
+            data.putString("entity", "productivebees:configurable_bee");
+            data.putString("type", types.get(i).toString());
+            var bee = manager.getBeeSlots()[i];
+            bee.setBeeData(data);
+            state.counts[i] = 4;
+            state.capture(i, bee);
+            var item = new ItemStack(i == 0 ? Items.IRON_INGOT : Items.GOLD_INGOT);
+            var output = new ChancedOutput(Ingredient.of(item), 1, 1, 1);
+            doReturn(Map.of(item, output)).when(processor).getCachedProduce(types.get(i), level, feeder);
+        }
+        var ticker = new BeeSlotTickProcessor(tile, manager, processor, tile.upgradeHandler, feeder,
+                new ApiaryBeeActivationCounter(manager.getBeeSlotCount()), new ApiaryConversionProcessor(tile, manager, feeder));
+        var energy = tile.accessor().productivebeesgenesis$getEnergyContainer();
+        long before = energy.getEnergy();
+        try (var config = mockStatic(BalanceConfig.class);
+                var flowers = mockStatic(ApiaryFlowerValidation.class);
+                var fluids = mockStatic(BeeFluidOutputResolver.class)) {
+            flowers.when(() -> ApiaryFlowerValidation.check(any(), any(), anyInt(), any())).thenReturn(true);
+            fluids.when(() -> BeeFluidOutputResolver.resolveFluidOutput(types.get(0), level))
+                    .thenReturn(new FluidStack(ModFluids.HONEY.get(), 250));
+            fluids.when(() -> BeeFluidOutputResolver.resolveFluidOutput(types.get(1), level)).thenReturn(FluidStack.EMPTY);
+            for (int tick = 0; tick < 10; tick++) {
+                ticker.tick();
+            }
+            assertEquals(BeeState.FLUID_DATA_INVALID, manager.getBeeSlots()[0].getState());
+            assertEquals(4, state.counts[0]);
+            assertEquals(0, state.counts[1]);
+            assertEquals(0, state.fluidAmount());
+            assertEquals(before, energy.getEnergy());
+            assertEquals(4, tile.getOutputSlots().stream().map(slot -> slot.getStack())
+                    .filter(stack -> stack.is(Items.GOLD_INGOT)).mapToInt(ItemStack::getCount).sum());
+            assertTrue(tile.getOutputSlots().stream().noneMatch(slot -> slot.getStack().is(Items.IRON_INGOT)));
+            var saved = new CompoundTag();
+            tile.nbtSerializer().saveApiaryState(saved, registries());
+            assertEquals("unknown", saved.getString(ApiaryNbtSerializer.NBT_KEY_APIARY_FLUID));
         }
     }
 

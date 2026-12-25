@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
 import mekanism.api.Action;
@@ -18,6 +19,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
 	 * 蜂箱 NBT 序列化器
@@ -203,10 +205,8 @@ class ApiaryNbtSerializer {
 			tile.setFeederConversionEnabled(nbt.getBoolean(NBT_KEY_FEEDER_CONVERSION));
 		}
 		loadFluidData(nbt.get(NBT_KEY_APIARY_FLUID), provider);
-		// F4: 反序列化产物溢出缓冲区（向后兼容：旧存档无此字段时跳过）
-		if (nbt.contains(ApiaryOutputBuffer.nbtKey())) {
-			tile.getOutputBuffer().loadRaw(provider, nbt.get(ApiaryOutputBuffer.nbtKey()));
-		}
+		// 完整快照没有积压产物时也要重置恢复进度，避免新读入的蜂蜜沿用上次失败的状态。
+		tile.getOutputBuffer().loadRaw(provider, nbt.get(ApiaryOutputBuffer.nbtKey()));
 		// 模块 3 Bug 1：反序列化镐子破坏/扳手拆卸冗余保存的槽位（向后兼容：旧存档无此键时跳过）
 		// 这些键仅由 saveCustomData 写入，存档加载时通常不存在，由 MEK ITEM_CONTAINER 接管恢复
 		loadDropSlotsFromNbt(nbt, provider);
@@ -217,50 +217,111 @@ class ApiaryNbtSerializer {
 		tile.setPendingHoneyFluid(0L, null);
 		if (raw == null) return;
 		try {
+			if (!restoreFluidData(raw, provider, false)) {
+				// 只有兼容快照的旧存档需保留原文，等首次服务器更新再恢复。
+				invalidFluidData = raw.copy();
+			}
+		} catch (RuntimeException | LinkageError failure) {
+			invalidFluidData = raw.copy();
+			DevLog.warn("nbt_serialize", "蜂箱 {} 流体原始数据已保管，停止覆盖: {}", tile.getBlockPos(), failure.getMessage());
+		}
+	}
+
+	private boolean restoreFluidData(Tag raw, HolderLookup.Provider provider, boolean afterLoad) {
+		var tank = tile.getFluidTank();
+		FluidStack stored = tank.getFluid();
+		long pending = 0;
+		FluidStack template = FluidStack.EMPTY;
+		if (raw == null) {
+			// 旧物品可能只有 Mekanism 附件，待排余额已经在加载自定义数据时恢复。
+			pending = tile.getPendingHoneyFluidAmount();
+			if (pending > 0) template = tile.getPendingHoneyFluidTemplate();
+		} else {
 			if (!(raw instanceof CompoundTag data)
-					|| !java.util.Set.of("Fluid", NBT_KEY_PENDING_FLUID_AMOUNT, NBT_KEY_PENDING_FLUID)
-							.containsAll(data.getAllKeys())) {
+					|| !Set.of("Fluid", NBT_KEY_PENDING_FLUID_AMOUNT, NBT_KEY_PENDING_FLUID).containsAll(data.getAllKeys())) {
 				throw new IllegalArgumentException("Invalid apiary fluid data");
 			}
-			FluidStack stored = FluidStack.EMPTY;
 			if (data.contains("Fluid")) {
-				if (!data.contains("Fluid", Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Invalid fluid stack");
-				stored = FluidStack.parseOptional(provider, data.getCompound("Fluid"));
-				if (stored.isEmpty() || stored.getAmount() > tile.getFluidTank().getCapacity()) {
-					throw new IllegalArgumentException("Unreadable or over-capacity fluid");
+				stored = readHoney(provider, data, "Fluid");
+				if (!tank.isEmpty() && !FluidStack.matches(tank.getFluid(), stored)) {
+					throw new IllegalStateException("Conflicting apiary tank snapshots");
 				}
 			}
-			long pending = 0;
-			FluidStack template = FluidStack.EMPTY;
 			if (data.contains(NBT_KEY_PENDING_FLUID_AMOUNT) || data.contains(NBT_KEY_PENDING_FLUID)) {
 				if (!data.contains(NBT_KEY_PENDING_FLUID_AMOUNT, Tag.TAG_LONG)
-						|| !data.contains(NBT_KEY_PENDING_FLUID, Tag.TAG_COMPOUND)
 						|| data.getLong(NBT_KEY_PENDING_FLUID_AMOUNT) <= 0) {
 					throw new IllegalArgumentException("Invalid pending fluid");
 				}
 				pending = data.getLong(NBT_KEY_PENDING_FLUID_AMOUNT);
-				template = FluidStack.parseOptional(provider, data.getCompound(NBT_KEY_PENDING_FLUID));
-				if (template.isEmpty()) throw new IllegalArgumentException("Unreadable pending fluid");
+				template = readHoney(provider, data, NBT_KEY_PENDING_FLUID);
 			}
-			// 本字段是已有库存的兼容快照；全部成功后才恢复，不追加第二份。
-			if (!stored.isEmpty()) tile.getFluidTank().setStack(stored);
-			tile.setPendingHoneyFluid(pending, template);
-		} catch (RuntimeException e) {
-			invalidFluidData = raw.copy();
-			DevLog.warn("nbt_serialize", "蜂箱流体原始数据已保管，停止覆盖: {}", e.getMessage());
+		}
+		int excess = stored.getAmount() - tank.getCapacity();
+		if (excess > 0) {
+			if (!tank.isFluidValid(stored) || pending > 0 && !FluidStack.isSameFluidSameComponents(stored, template)) {
+				throw new IllegalArgumentException("Conflicting pending honey components");
+			}
+			long combined = Math.addExact(pending, excess);
+			if (!afterLoad) {
+				if (tank.isEmpty()) return false;
+				// 原生库存已与快照核对。物品可能在放置前取过液，第一次服务器更新只拆分最终的罐内余量。
+				tile.setPendingHoneyFluid(pending, template);
+				return true;
+			}
+			pending = combined;
+			verifyTankReceipt(stored, provider);
+			template = stored;
+			stored = stored.copyWithAmount(tank.getCapacity());
+		}
+		// 本字段是已有库存的兼容快照；全部成功后才恢复，不追加第二份。
+		if (!FluidStack.matches(tank.getFluid(), stored)) tank.setStack(stored);
+		tile.setPendingHoneyFluid(pending, template);
+		return true;
+	}
+
+	private void verifyTankReceipt(FluidStack stored, HolderLookup.Provider provider) {
+		OutputCustody custody = OutputCustody.of(tile);
+		if (custody.localOutputBlocked() || custody.localFluidBlocked(0)) {
+			custody.retryDecode(provider);
+		}
+		if (!custody.localOutputBlocked() && custody.localFluidBlocked(0)) {
+			// 核对拆分前的完整数量。已知余量留在原记录，恢复生产后再由弹出组件回填。
+			custody.localFluid(0).verifyLocalFluidReceipt(() -> stored);
+		}
+		if (custody.localOutputBlocked() || custody.localFluidBlocked(0)) {
+			throw new IllegalStateException("Apiary fluid handoff is unresolved");
 		}
 	}
 
+	private FluidStack readHoney(HolderLookup.Provider provider, CompoundTag data, String key) {
+		if (!(data.get(key) instanceof CompoundTag encoded) || !encoded.contains("amount", Tag.TAG_INT)
+				|| !Set.of("id", "amount", "components").containsAll(encoded.getAllKeys())) {
+			throw new IllegalArgumentException("Invalid apiary fluid stack: " + key);
+		}
+		FluidStack stack = FluidStack.parse(provider, encoded).orElseThrow();
+		if (stack.isEmpty() || !tile.getFluidTank().isFluidValid(stack)) {
+			throw new IllegalArgumentException("Invalid apiary honey: " + key);
+		}
+		return stack;
+	}
+
 	boolean hasInvalidFluidData() {
-		return invalidFluidData != null;
+		// 原生罐可能在自定义数据之后由物品附件写入，第一次对外提取前也必须识别超量。
+		var tank = tile.getFluidTank();
+		return invalidFluidData != null || tank.getFluidAmount() > tank.getCapacity();
 	}
 
 	boolean retryInvalidFluidData(HolderLookup.Provider provider) {
-		if (invalidFluidData == null) return false;
-		Tag original = invalidFluidData.copy();
-		loadFluidData(original, provider);
-		if (invalidFluidData != null) return false;
+		if (!hasInvalidFluidData()) return false;
+		try {
+			restoreFluidData(invalidFluidData, provider, true);
+		} catch (RuntimeException | LinkageError failure) {
+			DevLog.warn("nbt_serialize", "蜂箱 {} 流体恢复未完成，保留原始数据: {}", tile.getBlockPos(), failure.getMessage());
+			return false;
+		}
+		invalidFluidData = null;
 		tile.setChanged();
+		DevLog.info("nbt_serialize", "蜂箱 {} 已自动恢复流体库存和待排余额", tile.getBlockPos());
 		return true;
 	}
 

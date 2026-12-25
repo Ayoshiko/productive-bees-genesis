@@ -6,7 +6,7 @@
 
 A **Productive Bees + Mekanism** addon for **Minecraft 1.21.1 / NeoForge**. Raise bees in powered apiaries, process their combs in factories, and design your own resource bees with an in-game editor.
 
-[![Version](https://img.shields.io/badge/version-1.2.9-blue?style=flat-square)](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.9)
+[![Version](https://img.shields.io/badge/version-1.2.10-blue?style=flat-square)](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.10)
 ![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-green?style=flat-square)
 ![NeoForge](https://img.shields.io/badge/NeoForge-21.1.214+-orange?style=flat-square)
 
@@ -28,6 +28,8 @@ Install matching Genesis versions on **both client and server**, and update them
 
 **Helpful additions:** JEI **19.36.0.360 or newer** for recipes and flowers, Jade for machine status, and Patchouli for the craftable **Productive Bees Genesis Guide**.
 
+When updating JEI, choose its **NeoForge build for Minecraft 1.21.1** and check its loader requirement. For example, JEI 19.76.1.484 requires NeoForge 21.1.238 or later.
+
 This page covers the NeoForge edition. For Forge 1.20.1, see the separate [Forge branch](https://github.com/Ayoshiko/productive-bees-genesis/tree/forge/1.20.1).
 
 ## First production line
@@ -40,6 +42,16 @@ This page covers the NeoForge edition. For Forge 1.20.1, see the separate [Forge
 4. Connect item and fluid outputs to storage. Once the line works, add factory tiers, upgrades or optional ME-network automation.
 
 Feeder items normally act as reusable flowers. Enabling item/block conversion consumes materials according to the selected recipe.
+
+**If combs stop coming out**, check a bee slot or the Jade tooltip. If honey is waiting to drain, check the apiary’s fluid output side, pipes and available tank space. Pending honey can hold up the next batch even when item storage has room. Production resumes automatically once the honey can drain.
+
+**To upgrade a machine**, right-click the apiary or centrifuge with the matching tier installer. Evolved Mekanism’s Max Tier Installer stops at the configured limit. If the machine is already at the limit or cannot be upgraded safely, you keep the machine and the tool.
+
+**After updating to 1.2.10**, load your world as usual. Apiaries queue honey that exceeds the current tank capacity and drain it through your existing outputs. Centrifuge factories ignore old empty tank records and count matching copies only once. When switching to one tank, verified stacks of the same fluid with identical components are combined if they fit. These fixes require no dismantling, inventory clearing or recovery commands.
+
+**If the inventory needs verification**, the machine keeps the original records. Restore missing mods or recipes and reload. If the contents or a pending delivery still need their original tanks, re-enable multi-tank mode and reload the machine. Conflicting inventories or an unknown receipt from external storage pause the affected delivery to prevent duplicates.
+
+Dismantling a machine or crafting an upgrade from a single machine preserves unsettled output records. Placing the machine accounts for fluid manually drained from the item. Combining two factories transfers both fluid inventories. If the contents do not fit, the inventories cannot be verified or a delivery is unsettled, crafting leaves the machines intact.
 
 With Patchouli installed, craft the player guide using a **book + honeycomb + empty Bee Cage or empty Sturdy Bee Cage**. You can also read the [getting-started guide](src/main/resources/assets/productivebeesgenesis/guides/productivebeesgenesis/guide/_en_us/getting_started/index.md) in this repository.
 

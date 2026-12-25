@@ -8,6 +8,7 @@ import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeInventorySlot;
 import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredOutputInventorySlot;
 import com.ayoshiko.productivebeesgenesis.logistics.GenesisTileComponentEjector;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.ICachedRecipeBatchAccel;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2InputHost;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
@@ -24,6 +25,7 @@ import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.cache.CachedRecipe;
 import mekanism.client.recipe_viewer.type.IRecipeViewerRecipeType;
 import mekanism.client.recipe_viewer.type.RecipeViewerRecipeType;
+import mekanism.common.attachments.containers.fluid.AttachedFluids;
 import mekanism.common.capabilities.energy.MachineEnergyContainer;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
 import mekanism.common.capabilities.holder.slot.IInventorySlotHolder;
@@ -510,6 +512,12 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	}
 
 	// ===== 客户端同步和持久化（委托 saveHandler） =====
+
+	@Override
+	public void applyFluidTanks(DataComponentInput input, List<IExtendedFluidTank> tanks, AttachedFluids attached) {
+		OutputCustody.of(this).verifyBeforeUnpackingFluid(tanks.getFirst().getFluid(), attached.containers());
+		super.applyFluidTanks(input, tanks, attached);
+	}
 
 	/** 同步PB进度、PB升级数量/安装进度和 AE2 开关 — 委托 {@link MekCentrifugeSaveHandler#addContainerTrackers} */
 	@Override

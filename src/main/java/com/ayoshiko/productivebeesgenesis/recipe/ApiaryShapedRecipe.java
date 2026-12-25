@@ -107,13 +107,16 @@ public final class ApiaryShapedRecipe extends MekanismShapedRecipe {
 		boolean inventoryTransferred = isApiary
 				? ApiaryCraftingInventoryTransfer.transfer(machineInputs, result)
 				: CentrifugeCraftingInventoryTransfer.transfer(machineInputs, result);
-		if (!inventoryTransferred || !MachineCraftingFluidTransfer.transfer(machineInputs, result)) {
+		if (!inventoryTransferred) {
 			return ItemStack.EMPTY;
 		}
 
 		// 蜜蜂、已付工作和自定义配置共用原有保存合同。
 		try {
 			ApiaryCraftingDataTransfer.transferAllBlockEntityData(machineInputs, result, outputBlock, isApiary);
+			if (!MachineCraftingFluidTransfer.transfer(machineInputs, result, provider)) {
+				return ItemStack.EMPTY;
+			}
 		} catch (RuntimeException e) {
 			DevLog.error("合成升级: 自定义数据无法完整转移，拒绝合成", e);
 			return ItemStack.EMPTY;

@@ -2,10 +2,14 @@ package com.ayoshiko.productivebeesgenesis.recipe;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.ayoshiko.productivebeesgenesis.init.ModItems;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.IMekCentrifugeTile;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import java.util.List;
+import mekanism.api.SerializationConstants;
 import mekanism.common.attachments.containers.ContainerType;
+import mekanism.common.registries.MekanismBlocks;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -14,11 +18,57 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.crafting.CraftingInput;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 @org.junit.jupiter.api.Tag("minecraft")
 class MachinePatternStateMinecraftTest extends MachinePatternTestSupport {
+
+	@Test
+	void outputCustodySurvivesDismantlingAndSingleMachineCraftingButCannotBeMerged() {
+		for (boolean apiary : List.of(true, false)) {
+			Item machine = apiary ? ModItems.MEK_APIARY.get() : ModItems.MEK_CENTRIFUGE.get();
+			Item factory = apiary ? ModItems.BASIC_MEK_APIARY_FACTORY.get() : ModItems.BASIC_MEK_CENTRIFUGE_FACTORY.get();
+			var source = tile(machine);
+			var owner = OutputCustody.of(source);
+			var request = content(Items.DIAMOND, 13, 501);
+			assertEquals(13, owner.quarantineItem(request, "neighbor", new IllegalStateException("receipt unavailable")));
+			owner.localFluid(0).retainFluid(honey(1, 502), 5_000_000_000L, "local remainder");
+			var expected = owner.save(registries);
+			var saved = dismantled(source, machine);
+			var before = saved.copy();
+			var upgraded = recipe(machine, factory, "A").assemble(CraftingInput.of(1, 1, List.of(saved)), registries);
+			assertFalse(upgraded.isEmpty());
+			for (var stack : List.of(saved, upgraded)) {
+				var restored = tile(stack.getItem());
+				restore(restored, roundTrip(stack));
+				var custody = OutputCustody.of(restored);
+				assertEquals(expected, custody.save(registries));
+				assertTrue(custody.recoveredItem().isEmpty());
+				assertEquals(0, custody.handoffItem(request, "neighbor", () -> fail("unknown receipt was replayed")));
+				assertEquals(5_000_000_000L, custody.localFluid(0).amount());
+			}
+			var merge = recipe(machine, factory, "AA");
+			var clean = new ItemStack(machine);
+			var input = CraftingInput.of(2, 1, List.of(clean, saved));
+			assertFalse(merge.matches(input, level(merge)));
+			assertTrue(merge.assemble(input, registries).isEmpty());
+			assertStack(before, saved);
+			assertStack(new ItemStack(machine), clean);
+		}
+	}
+
+	@Test
+	void ordinaryMekanismStillStripsItsEntireEjectorComponent() {
+		var machine = tile(MekanismBlocks.CRUSHER.asItem());
+		var data = new CompoundTag();
+		var ejector = new CompoundTag();
+		ejector.putString("output_custody", "foreign data");
+		data.put(SerializationConstants.COMPONENT_EJECTOR, ejector);
+		machine.removeComponentsFromTag(data);
+		assertFalse(data.contains(SerializationConstants.COMPONENT_EJECTOR));
+	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("centrifuges")

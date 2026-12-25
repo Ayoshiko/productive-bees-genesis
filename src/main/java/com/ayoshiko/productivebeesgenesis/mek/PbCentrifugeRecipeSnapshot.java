@@ -125,6 +125,10 @@ final class PbCentrifugeRecipeSnapshot {
             resolved = super.getRecipeOutputs();
         }
 
+        boolean isFluidOutputBlocked(PbRecipeContext context, boolean isFluidTankFull) {
+            return PbRecipeOutputChecker.isFluidOutputBlocked(context, fluid, isFluidTankFull);
+        }
+
         @Override public FluidStack getFluidOutputs() { return fluid.copy(); }
         @Override public java.util.Map<ItemStack, ChancedOutput> getRecipeOutputs() { return resolved; }
     }

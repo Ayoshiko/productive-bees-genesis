@@ -5,6 +5,7 @@ import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -63,6 +64,8 @@ public final class Ae2PendingBatchBuffer {
 	 * 若只以「液面比上次尝试更高」判新增，则判据永远为假，满槽会长时间不排空。
 	 */
 	private final Object2LongOpenHashMap<AEFluidKey> sampleCapacities = new Object2LongOpenHashMap<>();
+	/** 外部回执会锁定整机扣源，结算须沿用交接前通过提取检查的物理罐位。 */
+	private final BitSet sampledTanks = new BitSet();
 
 	/**
 	 * 上次推送尝试后仍留在槽内的量（按 key）。
@@ -125,6 +128,7 @@ public final class Ae2PendingBatchBuffer {
 	Object2LongOpenHashMap<AEFluidKey> beginTankSample() {
 		sampleAmounts.clear();
 		sampleCapacities.clear();
+		sampledTanks.clear();
 		return sampleAmounts;
 	}
 
@@ -137,6 +141,10 @@ public final class Ae2PendingBatchBuffer {
 	 */
 	Object2LongOpenHashMap<AEFluidKey> tankSampleCapacities() {
 		return sampleCapacities;
+	}
+
+	BitSet sampledTanks() {
+		return sampledTanks;
 	}
 
 	/**
@@ -271,6 +279,7 @@ public final class Ae2PendingBatchBuffer {
 		drainedAmounts.clear();
 		sampleAmounts.clear();
 		sampleCapacities.clear();
+		sampledTanks.clear();
 		lastAttemptRemaining.clear();
 		totalPendingAmount = 0L;
 		ripeTicksRemaining = RIPE_TICKS;

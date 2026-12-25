@@ -34,7 +34,7 @@ import net.minecraft.world.level.Level;
 	 * Task 17：super.onUpdateServer() 前调用 AE2 能量注入，让蜜蜂生产消耗也能使用注入的能量。
 	 * 守卫（AE2 加载 / 配置启用 / grid 非 null）由 injectAe2Energy() 内部处理。
 	 * <p>
-	 * 线程安全：方块实体在服务端单线程执行，AtomicInteger 提供防御性原子计数。
+	 * 激活状态只在服务端这一轮生产和结算之间共享。
 	 */
 class ApiaryTickHandler {
 
@@ -44,7 +44,7 @@ class ApiaryTickHandler {
 	/** Task 4：蜂箱工作声音处理器 — 播放 PB 蜜蜂嗡嗡声 */
 	private final ApiarySoundHandler soundHandler;
 
-	/** O(1) 激活状态计数器 — 封装每槽位 CAS 守卫与 workingCount 增量维护（与 {@link BeeSlotTickProcessor} 共享） */
+	/** 与 {@link BeeSlotTickProcessor} 共享服务端工作蜂计数。 */
 	private final ApiaryBeeActivationCounter activationCounter;
 
 	/** 转化处理器 — 物品转化与方块转化（均以饲养板 BlockItem 为转化目标） */
@@ -136,7 +136,7 @@ class ApiaryTickHandler {
 	 */
 	boolean onUpdateServer() {
 		handledLastInvocation = false;
-		if (tile.hasInvalidFluidData() || tile.upgradeRecovery().blocked()) return false;
+		if (recoveryBlocksTick()) return false;
 		// Task 6 批量收获模式：虚拟 tick 银行 + 每 tick 预算（对齐 JDTE 调度器哲学）
 		// decideAction 内部完成 onTick 计数、同 gameTick 门控与共享预算取款，消除 1024x 尖峰。
 		int batchMultiplier = 1;
@@ -180,7 +180,7 @@ class ApiaryTickHandler {
 	 */
 	void flushAcceleratedTicks() {
 		handledLastInvocation = false;
-		if (tile.hasInvalidFluidData() || tile.upgradeRecovery().blocked()) return;
+		if (recoveryBlocksTick()) return;
 		Level level = tile.getLevel();
 		if (level == null || level.isClientSide) {
 			return;
@@ -193,6 +193,17 @@ class ApiaryTickHandler {
 		int batchMultiplier = skipState.takeSharedBatchMultiplier(tickAccelTracker, gameTick);
 		handledLastInvocation = true;
 		runTick(batchMultiplier);
+	}
+
+	private boolean recoveryBlocksTick() {
+		if (tile.upgradeRecovery().blocked()) return true;
+		// 本代已经核验过的冲突只隔离蜂蜜，物品交付和不产蜜的蜂槽仍可推进。
+		if (!tile.hasInvalidFluidData() || !tile.getOutputBuffer().fluidRecoveryDue()) return false;
+		// 共用主刻和加速入口的门控。只恢复原文，不领取生产额度或触发新的交接。
+		if (tile.getLevel() instanceof ServerLevel level && skipState.tryBeginGameTick(level.getGameTime())) {
+			tile.getOutputBuffer().tickRecovery(level);
+		}
+		return true;
 	}
 
 	/**

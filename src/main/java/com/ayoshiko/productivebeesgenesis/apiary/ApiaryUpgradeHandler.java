@@ -80,7 +80,7 @@ public class ApiaryUpgradeHandler {
 	 * 调用方：{@link ApiaryPbUpgradeHandler#installPbUpgrade} /
 	 * {@link ApiaryPbUpgradeHandler#installPbUpgradeBulk} /
 	 * {@link ApiaryPbUpgradeHandler#removePbUpgrade}（PB 升级变更）。
-	 * MEK 升级（SPEED/ENERGY）变更通过 100-tick 自动刷新延迟反映（≤5 秒）。
+	 * MEK 升级变化由 {@link TileEntityMekApiary#recalculateUpgrades} 触发。
 	 */
 	public void invalidateUpgradeCache() {
 		upgradeCache.invalidate();
@@ -268,8 +268,7 @@ public class ApiaryUpgradeHandler {
 	/**
 	 * 判断是否安装了 MEKExtras CREATIVE 升级
 	 * <br/>
-	 * 委托到 {@link ApiaryUpgradeCache}，命中缓存时不调用 EnumMap 查询
-	 * （调用方 {@code ApiaryProgressAdvancer.advance} 每 tick 每蜜蜂执行一次，必须走缓存）。
+	 * 调用方在每轮生产前读取一次，所有蜂槽共享。
 	 * CREATIVE 安装/移除时由 {@code TileEntityMekApiary#recalculateUpgrades} 主动失效缓存，立即生效。
 	 *
 	 * @return true 如果安装了 CREATIVE 升级
@@ -427,22 +426,11 @@ public class ApiaryUpgradeHandler {
 	 * 是否安装了基因采样器升级
 	 * <br/>
 	 * 委托到 {@link ApiaryUpgradeCache}，命中缓存时不触发 EnumMap 查询。
-	 * 实际计算逻辑见 {@link #computeHasGeneSamplerUpgrade()}。
+	 * 与数量查询共用同一份采样器计数。
 	 *
 	 * @return true 如果已安装至少一个基因采样器
 	 */
 	public boolean hasGeneSamplerUpgrade() {
 		return upgradeCache.hasGeneSamplerUpgrade();
-	}
-
-	/**
-	 * 计算是否安装基因采样器升级（不走缓存）— 供 {@link ApiaryUpgradeCache#doRefresh} 调用
-	 * <br/>
-	 * 仅有基因采样器时才会触发基因产出逻辑，避免无效概率计算。
-	 *
-	 * @return true 如果已安装至少一个基因采样器
-	 */
-	boolean computeHasGeneSamplerUpgrade() {
-		return computeGeneSamplerCount() > 0;
 	}
 }

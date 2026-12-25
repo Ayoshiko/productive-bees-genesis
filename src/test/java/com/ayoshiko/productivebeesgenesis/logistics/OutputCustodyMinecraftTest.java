@@ -1,20 +1,27 @@
 package com.ayoshiko.productivebeesgenesis.logistics;
 
+import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.init.ModBlocks;
 import com.ayoshiko.productivebeesgenesis.inventory.OutputFluidTank;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredInputSlot;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredOutputInventorySlot;
+import com.ayoshiko.productivebeesgenesis.mek.AbstractMekCentrifugeFactory;
+import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeNbtKeys;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.common.inventory.slot.BasicInventorySlot;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
@@ -24,6 +31,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -504,6 +512,102 @@ class OutputCustodyMinecraftTest {
         legacy.recoverLocalItem(() -> ItemStack.EMPTY, stack -> fail("old unknown cannot be retried"));
         assertEquals(5, legacy.amount());
         assertTrue(legacy.recoveredItem().isEmpty());
+    }
+
+    @Test
+    void conflictingPackedInventoryCannotBecomeAValidReceiptAfterManualDrain() {
+        var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        var owner = custody();
+        var water = new FluidStack(Fluids.WATER, 11);
+        var request = owner.localFluid(0);
+        assertEquals(10, request.handoffLocalFluid(water, 10, FluidStack.EMPTY, "factory-tank:0", () -> {
+            throw new IllegalStateException("receipt unavailable");
+        }, () -> {
+            throw new IllegalStateException("interrupted delivery");
+        }));
+        var remaining = water.copyWithAmount(7);
+        owner.verifyBeforeUnpackingFluid(water, List.of(remaining));
+        var retained = owner.save(registries);
+        var reloaded = custody();
+        reloaded.load(registries, retained);
+        var unresolved = reloaded.localFluid(0);
+        unresolved.recoverLocalFluid(() -> remaining, stack -> fail("manual extraction is not a receipt"));
+        assertTrue(reloaded.localFluidBlocked(0));
+        assertEquals(retained, reloaded.save(registries));
+        unresolved.resolve(request.sequence(), 4);
+        var settled = custody();
+        settled.load(registries, reloaded.save(registries));
+        assertEquals(6, settled.localFluid(0).recoveredFluid().getAmount());
+    }
+
+    @Test
+    void centrifugeReceiptsRequireTheOriginalTankAndVerifiedInventoryAfterModeChange() {
+        var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        var level = mock(ServerLevel.class);
+        when(level.registryAccess()).thenReturn(registries);
+        when(level.getBlockState(any())).thenReturn(Blocks.AIR.defaultBlockState());
+        var mode = ModConfig.SERVER.mekCentrifugeMultiFluidTank;
+        boolean previous = mode.get();
+        try {
+            for (int index : new int[]{0, 1}) {
+                mode.set(true);
+                var source = receiptFactory(level);
+                var water = new FluidStack(Fluids.WATER, 4);
+                if (index == 1) source.getFluidTank(0).setStack(water.copy());
+                var owner = OutputCustody.of(source);
+                assertEquals(10, owner.localFluid(index).handoffLocalFluid(water, 10, FluidStack.EMPTY,
+                        "factory-tank:" + index, () -> {
+                            throw new IllegalStateException("cannot read receipt");
+                        }, () -> {
+                            if (index == 0) source.getFluidTank(0).setStack(water.copy());
+                            throw new IllegalStateException("interrupted fluid delivery");
+                        }));
+                var receipt = owner.save(registries);
+                var saved = source.saveCustomOnly(registries);
+                if (index == 0) {
+                    var conflict = saved.copy();
+                    conflict.getCompound(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS)
+                            .getList("tanks", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0)
+                            .put("fluidStack", water.copyWithAmount(5).save(registries));
+                    for (boolean multi : new boolean[]{true, false}) {
+                        mode.set(multi);
+                        var held = receiptFactory(level);
+                        held.loadCustomOnly(conflict, registries);
+                        held.getEjector().tickServer();
+                        assertEquals(receipt, OutputCustody.of(held).save(registries));
+                        assertEquals(4, held.getFluidTank(0).getFluidAmount());
+                    }
+                }
+                mode.set(false);
+                var single = receiptFactory(level);
+                single.loadCustomOnly(saved, registries);
+                assertEquals(1, single.fluidOutputTankCount());
+                single.getEjector().tickServer();
+                if (index == 1) {
+                    assertEquals(receipt, OutputCustody.of(single).save(registries));
+                    assertEquals(4, single.getFluidTank(0).getFluidAmount());
+                    mode.set(true);
+                    var restored = receiptFactory(level);
+                    restored.loadCustomOnly(single.saveCustomOnly(registries), registries);
+                    restored.getEjector().tickServer();
+                    assertEquals(4, restored.getFluidTank(0).getFluidAmount());
+                    assertEquals(10, restored.getFluidTank(1).getFluidAmount());
+                    assertTrue(OutputCustody.of(restored).save(registries).isEmpty());
+                } else {
+                    assertEquals(10, single.getFluidTank(0).getFluidAmount());
+                    assertTrue(OutputCustody.of(single).save(registries).isEmpty());
+                }
+            }
+        } finally {
+            mode.set(previous);
+        }
+    }
+
+    private static AbstractMekCentrifugeFactory receiptFactory(ServerLevel level) {
+        var block = ModBlocks.BASIC_MEK_CENTRIFUGE_FACTORY.get();
+        var tile = (AbstractMekCentrifugeFactory) block.newBlockEntity(BlockPos.ZERO, block.defaultBlockState());
+        tile.setLevel(level);
+        return tile;
     }
 
     @Test

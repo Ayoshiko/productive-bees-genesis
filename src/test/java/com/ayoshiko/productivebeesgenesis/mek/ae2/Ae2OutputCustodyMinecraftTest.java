@@ -4,14 +4,21 @@ import appeng.api.config.Actionable;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEFluidKey;
 import appeng.api.stacks.AEItemKey;
+import appeng.api.stacks.KeyCounter;
 import appeng.api.storage.MEStorage;
 import com.ayoshiko.productivebeesgenesis.init.ModBlocks;
 import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
+import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeNbtKeys;
 import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
+import mekanism.api.RelativeSide;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
+import mekanism.common.lib.transmitter.TransmissionType;
+import mekanism.common.tile.component.config.DataType;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -25,6 +32,7 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.util.BitSet;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -228,6 +236,37 @@ class Ae2OutputCustodyMinecraftTest {
         verify(network, times(1)).insert(any(), anyLong(), any(), any());
     }
 
+    @Test void externalFluidStorageHonorsTheSameHoldAsPipesWhileItemsRemainAvailable() {
+        var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        var block = ModBlocks.MEK_CENTRIFUGE.get();
+        var source = (TileEntityMekCentrifuge) block.newBlockEntity(BlockPos.ZERO, block.defaultBlockState());
+        var water = new FluidStack(Fluids.WATER, 117);
+        var fluidKey = AEFluidKey.of(water);
+        var itemKey = AEItemKey.of(Items.IRON_INGOT);
+        source.getFluidOutputTank().setStack(water.copy());
+        source.primaryOutputSlot(0).setStack(new ItemStack(Items.IRON_INGOT, 3));
+        var original = new CompoundTag();
+        source.saveAdditional(original, registries);
+        for (boolean held : new boolean[]{true, false}) {
+            var saved = original.copy();
+            if (held) saved.putString(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID, "unresolved");
+            var machine = (TileEntityMekCentrifuge) block.newBlockEntity(BlockPos.ZERO, block.defaultBlockState());
+            machine.loadAdditional(saved, registries);
+            machine.getConfig().getConfig(TransmissionType.FLUID).setDataType(DataType.OUTPUT, RelativeSide.TOP);
+            machine.getConfig().getConfig(TransmissionType.ITEM).setDataType(DataType.OUTPUT, RelativeSide.TOP);
+            var storage = CentrifugeExternalAeStorage.getOrCreate(machine, machine, machine, Direction.UP);
+            var available = new KeyCounter();
+            storage.getAvailableStacks(available);
+            assertEquals(held ? 0 : 117, available.get(fluidKey));
+            assertEquals(3, available.get(itemKey));
+            assertEquals(held ? 0 : 17, storage.extract(fluidKey, 17, Actionable.SIMULATE, IActionSource.empty()));
+            assertEquals(117, machine.getFluidOutputTank().getFluidAmount());
+            assertEquals(held ? 0 : 17, storage.extract(fluidKey, 17, Actionable.MODULATE, IActionSource.empty()));
+            assertEquals(held ? 117 : 100, machine.getFluidOutputTank().getFluidAmount());
+            assertEquals(3, storage.extract(itemKey, 3, Actionable.MODULATE, IActionSource.empty()));
+        }
+    }
+
     @Test void fluidDebitKeepsKnownDifferenceAndUnknownPrefixWithoutReoffering() {
         var template = collisionFluid(0);
         var key = AEFluidKey.of(template);
@@ -246,7 +285,7 @@ class Ae2OutputCustodyMinecraftTest {
             });
             assertEquals(7, custody.handoffFluidFromTank(template, 7, "ae2-tank", () -> 7));
             Ae2FluidPusher.settleFluidSource(mock(IAe2OutputHostBase.class), List.of(tank),
-                    key, 7, 1, custody);
+                    key, 7, BitSet.valueOf(new long[]{1}), custody);
             assertEquals(7, content.getAmount());
             assertTrue(custody.blocked());
             assertEquals(throwsAfterDebit ? 7 : 4, custody.sourceDebitPending());
@@ -320,7 +359,7 @@ class Ae2OutputCustodyMinecraftTest {
         var before = local.save(registries);
         assertEquals(7, custody.handoffFluidFromTank(template, 7, "ae2-tank", () -> 7));
         Ae2FluidPusher.settleFluidSource(mock(IAe2OutputHostBase.class), List.of(heldTank, healthyTank),
-                AEFluidKey.of(template), 7, 2, custody);
+                AEFluidKey.of(template), 7, BitSet.valueOf(new long[]{3}), custody);
         assertTrue(content.isEmpty());
         assertEquals(0, custody.sourceDebitPending());
         assertFalse(custody.externalOutputBlocked());

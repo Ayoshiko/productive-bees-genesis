@@ -7,6 +7,7 @@ import appeng.api.networking.storage.IStorageService;
 import appeng.api.stacks.AEFluidKey;
 import appeng.api.storage.MEStorage;
 import appeng.me.helpers.BaseActionSource;
+import com.ayoshiko.productivebeesgenesis.inventory.OutputFluidTank;
 import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
@@ -19,6 +20,7 @@ import mekanism.api.fluid.IExtendedFluidTank;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.fluids.FluidStack;
 
+import java.util.BitSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -301,11 +303,11 @@ public final class Ae2FluidPusher {
 
 		Object2LongOpenHashMap<AEFluidKey> tankTotals = batchBuffer.beginTankSample();
 		Object2LongOpenHashMap<AEFluidKey> tankCapacities = batchBuffer.tankSampleCapacities();
+		BitSet sampledTanks = batchBuffer.sampledTanks();
 		for (int i = 0; i < tankCount; i++) {
-			if (custody.localFluidBlocked(i)) continue;
 			try {
-				IExtendedFluidTank tank = outputTank(host, tankSnapshot, i);
-				if (tank == null || tank.isEmpty()) continue;
+				if (!(outputTank(host, tankSnapshot, i) instanceof OutputFluidTank tank)
+						|| tank.isEmpty() || !tank.canExtractExternally()) continue;
 				FluidStack stack = tank.getFluid();
 				if (stack.isEmpty()) continue;
 				long amount = stack.getAmount();
@@ -318,6 +320,7 @@ public final class Ae2FluidPusher {
 				// 只统计可交付罐的容量，避免未决库存污染满载与新增量判断。
 				tankCapacities.put(fluidKey, SaturatingMath.saturatingAdd(
 						tankCapacities.getLong(fluidKey), capacity));
+				sampledTanks.set(i);
 			} catch (RuntimeException | LinkageError failure) {
 				LogThrottle.error("ae2_output_tank_prepare",
 						"AE fluid output preparation failed; healthy tanks continue, tank={}", i, failure);
@@ -414,7 +417,7 @@ public final class Ae2FluidPusher {
 				}
 
 				long inserted = batchPush(host, holder, meStorage, fluidKey, pushed, gameTick,
-						costTracker, tankSnapshot, tankCount, custody);
+						costTracker, tankSnapshot, sampledTanks, custody);
 				if (inserted <= 0) {
 					// 完全失败：不触碰 tank，触发按 key 退避，并登记余量等窗口重试
 					if (firstFailedKey == null) firstFailedKey = fluidKey;
@@ -551,7 +554,7 @@ public final class Ae2FluidPusher {
 	private static long batchPush(IAe2OutputHostBase host, Ae2OutputStateHolder holder,
 			MEStorage meStorage, AEFluidKey fluidKey, long amount, long gameTick,
 			Ae2InsertCostTracker costTracker, List<IExtendedFluidTank> tankSnapshot,
-			int tankCount, OutputCustody custody) {
+			BitSet sampledTanks, OutputCustody custody) {
 		long remaining = Math.max(0L, amount);
 		long insertedTotal = 0L;
 		for (int call = 0; call < MAX_FLUID_BATCH_CALLS_PER_KEY && remaining > 0L; call++) {
@@ -564,7 +567,7 @@ public final class Ae2FluidPusher {
 			if (inserted <= 0L) break;
 			insertedTotal = SaturatingMath.saturatingAdd(insertedTotal, inserted);
 			remaining -= inserted;
-			settleFluidSource(host, tankSnapshot, fluidKey, inserted, tankCount, custody);
+			settleFluidSource(host, tankSnapshot, fluidKey, inserted, sampledTanks, custody);
 			if (custody.externalOutputBlocked() || inserted < request) break;
 		}
 		return SaturatingMath.clampToRequest(insertedTotal, amount);
@@ -572,10 +575,10 @@ public final class Ae2FluidPusher {
 
 	/** 每一笔明确的罐扣减立即确认，后续罐异常不能抹去已经确认的前缀。 */
 	static void settleFluidSource(IAe2OutputHostBase host, List<IExtendedFluidTank> tankSnapshot,
-			AEFluidKey fluidKey, long amount, int tankCount, OutputCustody custody) {
+			AEFluidKey fluidKey, long amount, BitSet sampledTanks, OutputCustody custody) {
 		long remaining = amount;
 		try {
-			for (int i = 0; i < tankCount && remaining > 0; i++) {
+			for (int i = sampledTanks.nextSetBit(0); i >= 0 && remaining > 0; i = sampledTanks.nextSetBit(i + 1)) {
 				if (custody.localFluidBlocked(i)) continue;
 				IExtendedFluidTank tank = outputTank(host, tankSnapshot, i);
 				if (tank == null || tank.isEmpty() || !fluidKey.matches(tank.getFluid())) continue;

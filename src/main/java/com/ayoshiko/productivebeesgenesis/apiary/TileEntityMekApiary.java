@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.IMekApiaryTile;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
 import com.ayoshiko.productivebeesgenesis.mek.MekCreativeEnergyHelper;
@@ -23,6 +24,7 @@ import mekanism.api.inventory.IInventorySlot;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.cache.CachedRecipe.OperationTracker.RecipeError;
 import mekanism.client.recipe_viewer.type.IRecipeViewerRecipeType;
+import mekanism.common.attachments.containers.fluid.AttachedFluids;
 import mekanism.common.capabilities.energy.MachineEnergyContainer;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
 import mekanism.common.capabilities.holder.slot.IInventorySlotHolder;
@@ -396,7 +398,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	/** Runs apiary post-production routing once for the selected real game tick. */
 	private void productivebeesgenesis$runPostProductionAe2() {
-		if (hasInvalidFluidData() || upgradeRecovery().blocked()) return;
+		if (upgradeRecovery().blocked()) return;
 		try {
 			if (directEjectHandler.tryDirectEject()) {
 				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[2]);
@@ -642,6 +644,12 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	}
 
 	// ===== NBT 持久化 — 委托给 nbtSerializer + pbUpgradeHandler =====
+
+	@Override
+	public void applyFluidTanks(DataComponentInput input, List<IExtendedFluidTank> tanks, AttachedFluids attached) {
+		OutputCustody.of(this).verifyBeforeUnpackingFluid(tanks.getFirst().getFluid(), attached.containers());
+		super.applyFluidTanks(input, tanks, attached);
+	}
 
 	@Override
 	public void saveAdditional(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {

@@ -21,6 +21,7 @@ import mekanism.api.inventory.IInventorySlot;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.cache.CachedRecipe;
 import mekanism.client.recipe_viewer.type.IRecipeViewerRecipeType;
+import mekanism.common.attachments.containers.fluid.AttachedFluids;
 import mekanism.common.capabilities.energy.MachineEnergyContainer;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
 import mekanism.common.capabilities.holder.slot.IInventorySlotHolder;
@@ -36,6 +37,7 @@ import mekanism.common.upgrade.IUpgradeData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.component.DataComponentMap;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
@@ -254,8 +256,17 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 	@Override
 	protected void collectImplicitComponents(@NotNull DataComponentMap.Builder builder) {
 		super.collectImplicitComponents(builder);
+		CentrifugeFactoryCommonLogic.collectHeldFluids(this, builder);
 		builder.set(MekanismDataComponents.SORTING,
 				((TileEntityFactoryAccessor) this).productivebeesgenesis$getSorting());
+	}
+
+	@Override
+	public void applyFluidTanks(DataComponentInput input, List<IExtendedFluidTank> tanks, AttachedFluids attached) {
+		if (!CentrifugeFactoryCommonLogic.applyPackedFluids(this, fluidOutputHolder,
+				tanks, attached, input.get(DataComponents.BLOCK_ENTITY_DATA))) {
+			super.applyFluidTanks(input, tanks, attached);
+		}
 	}
 
 	@Override
@@ -327,7 +338,7 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 
 	@Override
 	protected boolean onUpdateServer() {
-		boolean sendUpdatePacket = AbstractMekCentrifugeFactoryJdteSupport.onUpdateServer(this, inputSlots,
+		boolean sendUpdatePacket = FactoryUpgradeStateHelper.onUpdateServer(this, inputSlots,
 				() -> super.onUpdateServer());
 		// 机器激活时按概率播放降噪后的离心机工作声（替代 Mekanism withSound 客户端循环）
 		soundHandler.maybePlayWorkSound(getActive());

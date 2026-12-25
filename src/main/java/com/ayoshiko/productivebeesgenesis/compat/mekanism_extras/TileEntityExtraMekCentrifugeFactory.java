@@ -48,6 +48,7 @@ import mekanism.api.recipes.inputs.IInputHandler;
 import mekanism.api.recipes.inputs.InputHelper;
 import mekanism.api.recipes.outputs.IOutputHandler;
 import mekanism.client.recipe_viewer.type.IRecipeViewerRecipeType;
+import mekanism.common.attachments.containers.fluid.AttachedFluids;
 import mekanism.common.capabilities.energy.MachineEnergyContainer;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
 import mekanism.common.capabilities.holder.slot.InventorySlotHelper;
@@ -62,6 +63,7 @@ import mekanism.common.upgrade.IUpgradeData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.ItemStack;
@@ -341,6 +343,15 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 		TileEntityExtraFactoryDelegates.collectImplicitComponents(builder,
 			((TileEntityExtraFactoryAccessor) this).productivebeesgenesis$getSorting(),
 			() -> super.collectImplicitComponents(builder));
+		CentrifugeFactoryCommonLogic.collectHeldFluids(this, builder);
+	}
+
+	@Override
+	public void applyFluidTanks(DataComponentInput input, List<IExtendedFluidTank> tanks, AttachedFluids attached) {
+		if (!CentrifugeFactoryCommonLogic.applyPackedFluids(this, getOrCreateDelegate().getFluidOutputHolder(),
+				tanks, attached, input.get(DataComponents.BLOCK_ENTITY_DATA))) {
+			super.applyFluidTanks(input, tanks, attached);
+		}
 	}
 
 	/** 流体组件覆盖 NBT 恢复后，生产路由必须与最终罐内容一致。 */

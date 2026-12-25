@@ -1,9 +1,15 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.logistics.GenesisTileComponentEjector;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost;
+import cy.jdkdigital.productivebees.init.ModFluids;
+import mekanism.api.Action;
+import mekanism.api.AutomationType;
 import mekanism.api.Upgrade;
+import mekanism.common.attachments.containers.ContainerType;
 import mekanism.common.tile.component.ITileComponent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -19,6 +25,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import net.neoforged.fml.config.ConfigTracker;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -266,6 +273,251 @@ class ApiaryRecoveryMinecraftTest {
             } finally {
                 ProductiveBeesGenesis.RECIPE_VERSION.set(oldVersion);
             }
+        }
+    }
+
+    @Test
+    void oversizedHoneyRecoversOnceAfterWorldOrItemLoadAndDrainsThroughTheOriginalTank() {
+        try (var fixture = fixture()) {
+            var source = tile(null);
+            int capacity = source.getFluidTank().getCapacity();
+            var honey = new FluidStack(ModFluids.HONEY.get(), capacity + 913);
+            honey.set(DataComponents.CUSTOM_NAME, Component.literal("上个版本的蜂蜜"));
+            source.getFluidTank().setStack(honey);
+            source.setDirectAeOutputEnabled(false);
+            source.setPendingHoneyFluid(5_000_000_000L, honey);
+            var provider = registries();
+            for (boolean asItem : List.of(false, true)) {
+                var restored = tile(fixture.level());
+                if (asItem) {
+                    var item = new ItemStack(source.getBlockState().getBlock());
+                    source.saveToItem(item, provider);
+                    var dropped = ItemStack.parse(provider, item.save(provider)).orElseThrow();
+                    restored.loadCustomOnly(dropped.get(DataComponents.BLOCK_ENTITY_DATA).copyTag(), provider);
+                    restored.applyComponentsFromItemStack(dropped);
+                } else {
+                    restored.loadWithComponents(source.saveWithFullMetadata(provider), provider);
+                }
+                restored.onUpdateServer();
+                restored.productivebeesgenesis$flushAcceleratedTicks();
+                assertFalse(restored.tickHandler.handledLastInvocation());
+                assertFalse(restored.hasInvalidFluidData());
+                assertFalse(restored.isDirectAeOutputEnabled());
+                assertTrue(FluidStack.matches(honey.copyWithAmount(capacity), restored.getFluidTank().getFluid()));
+                assertTrue(FluidStack.isSameFluidSameComponents(honey, restored.getPendingHoneyFluidTemplate()));
+                assertEquals(5_000_000_913L, restored.getPendingHoneyFluidAmount());
+                var reloaded = tile(null);
+                reloaded.loadWithComponents(restored.saveWithFullMetadata(provider), provider);
+                assertFalse(reloaded.hasInvalidFluidData());
+                assertEquals(5_000_000_913L, reloaded.getPendingHoneyFluidAmount());
+                assertEquals(capacity, reloaded.getFluidTank().getFluidAmount());
+                reloaded.getFluidTank().setEmpty();
+                assertFalse(reloaded.getProduceProcessor().flushPendingFluid());
+                assertEquals(5_000_000_913L - capacity, reloaded.getPendingHoneyFluidAmount());
+                assertTrue(FluidStack.matches(honey.copyWithAmount(capacity), reloaded.getFluidTank().getFluid()));
+            }
+        }
+    }
+
+    @Test
+    void oversizedPackedHoneyUsesTheRemainingAttachmentWithoutRefillingExtractedHoney() {
+        try (var fixture = fixture()) {
+            var source = tile(null);
+            int capacity = source.getFluidTank().getCapacity();
+            var honey = new FluidStack(ModFluids.HONEY.get(), capacity + 913);
+            honey.set(DataComponents.CUSTOM_NAME, Component.literal("已取用的蜂蜜"));
+            source.getFluidTank().setStack(honey);
+            source.setPendingHoneyFluid(5_000_000_000L, honey);
+            var provider = registries();
+            for (int removed : List.of(413, honey.getAmount())) {
+                var packed = new ItemStack(source.getBlockState().getBlock());
+                source.saveToItem(packed, provider);
+                var tank = ContainerType.FLUID.createHandler(packed).getContainers().getFirst();
+                var taken = tank.extract(removed, Action.EXECUTE, AutomationType.MANUAL);
+                assertTrue(FluidStack.matches(honey.copyWithAmount(removed), taken));
+                var dropped = ItemStack.parse(provider, packed.save(provider)).orElseThrow();
+                var placed = tile(fixture.level());
+                assertTrue(dropped.get(DataComponents.BLOCK_ENTITY_DATA).loadInto(placed, provider));
+                placed.applyComponentsFromItemStack(dropped);
+                if (placed.hasInvalidFluidData()) placed.onUpdateServer();
+                assertFalse(placed.hasInvalidFluidData());
+                var restored = tile(null);
+                restored.loadWithComponents(placed.saveWithFullMetadata(provider), provider);
+                int remaining = honey.getAmount() - removed;
+                assertEquals(Math.min(remaining, capacity), restored.getFluidTank().getFluidAmount());
+                assertEquals(5_000_000_000L + Math.max(0, remaining - capacity), restored.getPendingHoneyFluidAmount());
+                assertTrue(FluidStack.isSameFluidSameComponents(honey, restored.getPendingHoneyFluidTemplate()));
+            }
+        }
+    }
+
+    @Test
+    void packedApiarySettlesTheOriginalReceiptBeforeApplyingManuallyDrainedHoney() {
+        try (var fixture = fixture()) {
+            when(fixture.level().getBlockState(any())).thenReturn(Blocks.AIR.defaultBlockState());
+            var provider = registries();
+            var source = tile(null);
+            var honey = new FluidStack(ModFluids.HONEY.get(), 117);
+            honey.set(DataComponents.CUSTOM_NAME, Component.literal("拆机前部分交付的蜂蜜"));
+            var local = OutputCustody.of(source).localFluid(0);
+            assertEquals(150, local.handoffLocalFluid(honey, 150, FluidStack.EMPTY, "apiary-tank", () -> {
+                throw new IllegalStateException("receipt temporarily unreadable");
+            }, () -> {
+                source.getFluidTank().setStack(honey.copy());
+                throw new IllegalStateException("partial local delivery");
+            }));
+            var original = new ItemStack(source.getBlockState().getBlock());
+            source.saveToItem(original, provider);
+            for (int removed : List.of(31, 117)) {
+                var packed = original.copy();
+                var tank = ContainerType.FLUID.createHandler(packed).getContainers().getFirst();
+                var taken = tank.extract(removed, Action.EXECUTE, AutomationType.MANUAL);
+                assertTrue(FluidStack.matches(honey.copyWithAmount(removed), taken));
+                var dropped = ItemStack.parse(provider, packed.save(provider)).orElseThrow();
+                var placed = tile(fixture.level());
+                assertTrue(dropped.get(DataComponents.BLOCK_ENTITY_DATA).loadInto(placed, provider));
+                placed.applyComponentsFromItemStack(dropped);
+                assertFalse(placed.hasInvalidFluidData());
+                assertEquals(117 - removed, placed.getFluidTank().getFluidAmount());
+                var owner = OutputCustody.of(placed);
+                assertEquals(local.sequence(), owner.localFluid(0).sequence());
+                assertTrue(FluidStack.matches(honey.copyWithAmount(33), owner.localFluid(0).recoveredFluid()));
+                var ejector = placed.getComponents().stream().filter(GenesisTileComponentEjector.class::isInstance)
+                        .map(GenesisTileComponentEjector.class::cast).findFirst().orElseThrow();
+                ejector.tickServer();
+                assertTrue(owner.save(provider).isEmpty());
+                var expected = honey.copyWithAmount(150 - removed);
+                assertTrue(FluidStack.matches(expected, placed.getFluidTank().getFluid()));
+                var reloaded = tile(null);
+                reloaded.loadWithComponents(placed.saveWithFullMetadata(provider), provider);
+                assertTrue(FluidStack.matches(expected, reloaded.getFluidTank().getFluid()));
+                assertEquals(0, reloaded.getPendingHoneyFluidAmount());
+                assertTrue(OutputCustody.of(reloaded).save(provider).isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void nativeHoneyWithoutASecondTankSnapshotRetainsItsExactBalance() {
+        try (var fixture = fixture()) {
+            var source = tile(null);
+            int capacity = source.getFluidTank().getCapacity();
+            var honey = new FluidStack(ModFluids.HONEY.get(), capacity + 16);
+            source.getFluidTank().setStack(honey);
+            source.setPendingHoneyFluid(75, honey);
+            for (boolean pendingOnly : List.of(false, true)) {
+                var saved = source.saveWithFullMetadata(registries());
+                if (pendingOnly) {
+                    saved.getCompound(ApiaryNbtSerializer.NBT_KEY_APIARY_FLUID).remove("Fluid");
+                } else {
+                    saved.remove(ApiaryNbtSerializer.NBT_KEY_APIARY_FLUID);
+                }
+                var restored = tile(fixture.level());
+                restored.loadWithComponents(saved, registries());
+                var tank = restored.getFluidTank();
+                assertTrue(tank.extract(1, Action.EXECUTE, AutomationType.EXTERNAL).isEmpty());
+                assertEquals(capacity + 16, tank.getFluidAmount());
+                restored.onUpdateServer();
+                assertFalse(restored.hasInvalidFluidData());
+                assertEquals(capacity, tank.getFluidAmount());
+                assertEquals(pendingOnly ? 91 : 16, restored.getPendingHoneyFluidAmount());
+                assertEquals(1, tank.extract(1, Action.EXECUTE, AutomationType.EXTERNAL).getAmount());
+                assertEquals(capacity - 1, tank.getFluidAmount());
+            }
+        }
+    }
+
+    @Test
+    void oversizeMigrationSettlesOnlyTheObservedReceiptBeforeItSplitsTheTank() {
+        try (var fixture = fixture()) {
+            var source = tile(null);
+            var tank = source.getFluidTank();
+            int capacity = tank.getCapacity();
+            var before = new FluidStack(ModFluids.HONEY.get(), capacity + 20);
+            tank.setStack(before);
+            var local = OutputCustody.of(source).localFluid(0);
+            assertEquals(10, local.handoffLocalFluid(before.copyWithAmount(1), 10, before, "apiary-tank", () -> {
+                throw new IllegalStateException("Tank temporarily unavailable");
+            }, () -> {
+                tank.setStack(before.copyWithAmount(capacity + 24));
+                throw new IllegalStateException("Interrupted after partial deposit");
+            }));
+            var restored = tile(fixture.level());
+            restored.loadWithComponents(source.saveWithFullMetadata(registries()), registries());
+            var owner = OutputCustody.of(restored);
+            assertTrue(owner.localFluidBlocked(0));
+            restored.onUpdateServer();
+            assertFalse(restored.hasInvalidFluidData());
+            assertFalse(owner.localFluidBlocked(0));
+            assertEquals(capacity, restored.getFluidTank().getFluidAmount());
+            assertEquals(24, restored.getPendingHoneyFluidAmount());
+            assertEquals(local.sequence(), owner.localFluid(0).sequence());
+            assertEquals(6, owner.localFluid(0).recoveredFluid().getAmount());
+        }
+    }
+
+    @Test
+    void conflictingOrOverflowingHoneyRemainsIntactAcrossAutomaticRecovery() {
+        try (var fixture = fixture()) {
+            for (boolean overflow : List.of(false, true)) {
+                var source = tile(null);
+                var honey = new FluidStack(ModFluids.HONEY.get(), source.getFluidTank().getCapacity() + 5);
+                var template = honey.copyWithAmount(1);
+                if (!overflow) template.set(DataComponents.CUSTOM_NAME, Component.literal("另一种蜂蜜"));
+                source.getFluidTank().setStack(honey);
+                source.setPendingHoneyFluid(overflow ? Long.MAX_VALUE : 1L, template);
+                var original = source.saveWithFullMetadata(registries());
+                var restored = tile(null);
+                restored.loadWithComponents(original, registries());
+                restored.setLevel(fixture.level());
+                restored.productivebeesgenesis$flushAcceleratedTicks();
+                assertTrue(restored.hasInvalidFluidData());
+                assertEquals(0, restored.getPendingHoneyFluidAmount());
+                assertTrue(FluidStack.matches(honey, restored.getFluidTank().getFluid()));
+                var saved = restored.saveWithFullMetadata(registries());
+                assertEquals(original.get(ApiaryNbtSerializer.NBT_KEY_APIARY_FLUID),
+                        saved.get(ApiaryNbtSerializer.NBT_KEY_APIARY_FLUID));
+            }
+        }
+    }
+
+    @Test
+    void missingHoneyRegistryRetriesOnReloadWithoutManualRecoveryOrPerTickRetries() {
+        long version = ProductiveBeesGenesis.RECIPE_VERSION.get();
+        try (var fixture = fixture()) {
+            var tile = tile(fixture.level());
+            var honey = new FluidStack(ModFluids.HONEY.get(), 789);
+            var fluid = new CompoundTag();
+            fluid.put("Fluid", honey.save(registries()));
+            var source = new CompoundTag();
+            source.put(ApiaryNbtSerializer.NBT_KEY_APIARY_FLUID, fluid);
+            tile.nbtSerializer().loadApiaryState(source, unavailableProvider());
+            assertTrue(tile.hasInvalidFluidData());
+            var missing = mock(RegistryAccess.class);
+            doThrow(new IllegalStateException("Registry temporarily unavailable")).when(missing).createSerializationContext(any());
+            when(fixture.level().registryAccess()).thenReturn(missing);
+            when(fixture.level().getGameTime()).thenAnswer(call -> (long) fixture.tick()[0]);
+            tile.onUpdateServer();
+            assertTrue(tile.hasInvalidFluidData());
+            when(fixture.level().registryAccess()).thenReturn(registries());
+            fixture.tick()[0]++;
+            tile.onUpdateServer();
+            assertTrue(tile.hasInvalidFluidData());
+            ProductiveBeesGenesis.RECIPE_VERSION.incrementAndGet();
+            fixture.tick()[0]++;
+            tile.productivebeesgenesis$flushAcceleratedTicks();
+            assertFalse(tile.hasInvalidFluidData());
+            assertTrue(FluidStack.matches(honey, tile.getFluidTank().getFluid()));
+            assertEquals(0, tile.getPendingHoneyFluidAmount());
+            // 同一实例再读无积压字段的完整快照，即使配方代际没有改变也要重新核验。
+            tile.nbtSerializer().loadApiaryState(source, unavailableProvider());
+            assertTrue(tile.hasInvalidFluidData());
+            fixture.tick()[0]++;
+            tile.onUpdateServer();
+            assertFalse(tile.hasInvalidFluidData());
+            assertTrue(FluidStack.matches(honey, tile.getFluidTank().getFluid()));
+        } finally {
+            ProductiveBeesGenesis.RECIPE_VERSION.set(version);
         }
     }
 

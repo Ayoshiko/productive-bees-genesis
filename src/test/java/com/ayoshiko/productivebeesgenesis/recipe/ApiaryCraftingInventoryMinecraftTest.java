@@ -269,6 +269,7 @@ class ApiaryCraftingInventoryMinecraftTest {
 			CompoundTag root = new CompoundTag();
 			root.put("productivebeesgenesis_pb_paid_work", work);
 			root.putIntArray("productivebeesgenesis_pb_progress", new int[] {0});
+			root.putLongArray("productivebeesgenesis_myriad_pending_fluid", new long[] {0, 0});
 			root.put("productivebeesgenesis_pb_committed_pending", new ListTag());
 			second.set(DataComponents.BLOCK_ENTITY_DATA, CustomData.of(root));
 			ItemStack before = second.copy();
@@ -298,11 +299,23 @@ class ApiaryCraftingInventoryMinecraftTest {
 		paused.put("work", paidEntry);
 		paused.putInt("progress", 7);
 		paused.putInt("processing_time", 20);
-		for (String asset : List.of("active", "paused", "committed", "legacy")) {
+		for (String asset : List.of("active", "paused", "committed", "legacy", "myriad", "invalid_fluid", "smelting")) {
 			ItemStack first = new ItemStack(ModItems.MEK_CENTRIFUGE.get());
 			ItemStack second = first.copy();
 			CompoundTag root = new CompoundTag();
-			if (asset.equals("legacy")) {
+			if (asset.equals("myriad")) {
+				root.putLongArray("productivebeesgenesis_myriad_pending_fluid", new long[] {0, 5_000_000_000L});
+			} else if (asset.equals("invalid_fluid")) {
+				root.putIntArray("productivebeesgenesis_myriad_pending_fluid", new int[] {0});
+			} else if (asset.equals("smelting")) {
+				CompoundTag work = new CompoundTag();
+				work.putInt("version", 1);
+				work.put("lanes", new ListTag());
+				CompoundTag energy = new CompoundTag();
+				energy.putLong("pending", 100);
+				work.put("energy", energy);
+				root.put("productivebeesgenesis_smelting_work", work);
+			} else if (asset.equals("legacy")) {
 				root.putIntArray("productivebeesgenesis_pb_progress", new int[] {7});
 			} else if (asset.equals("committed")) {
 				CompoundTag pending = new CompoundTag();

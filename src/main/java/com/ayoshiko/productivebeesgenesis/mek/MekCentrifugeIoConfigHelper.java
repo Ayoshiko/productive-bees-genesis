@@ -117,8 +117,10 @@ final class MekCentrifugeIoConfigHelper {
 		int capacity = SaturatingMath.saturatingToInt(
 				SaturatingMath.saturatingMultiply(baseCapacity, processes, multiplier));
 		IExtendedFluidTank tank = new OutputFluidTank(capacity,
-				(stack, automation) -> !OutputCustody.of(factory).localOutputBlocked() && !OutputCustody.of(factory).localFluidBlocked(0),
-				(stack, automation) -> automation == AutomationType.INTERNAL,
+				(stack, automation) -> !(factory instanceof IMultiFluidTankHost host && host.getOrphanedMultiFluidTanksNbt() != null)
+						&& !OutputCustody.of(factory).localOutputBlocked() && !OutputCustody.of(factory).localFluidBlocked(0),
+				(stack, automation) -> automation == AutomationType.INTERNAL
+						&& !(factory instanceof IMultiFluidTankHost host && host.getOrphanedMultiFluidTanksNbt() != null),
 				stack -> true, listener);
 		tankSetter.accept(tank);
 		helper.addTank(tank);

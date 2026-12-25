@@ -48,6 +48,7 @@ public final class OutputCustody {
     private long localRequested;
     private ItemStack localItemBefore = ItemStack.EMPTY;
     private FluidStack localFluidBefore = FluidStack.EMPTY;
+    private FluidStack packedFluidObservation;
     private final Map<Integer, OutputCustody> local = new LinkedHashMap<>();
 
     public OutputCustody(Runnable changed) { this.changed = changed; }
@@ -262,19 +263,34 @@ public final class OutputCustody {
         recoverLocal(offered.getCount(), () -> observedItemAcceptance(current.get()), () -> insert.applyAsInt(offered));
     }
 
-    public void recoverLocalFluid(Supplier<FluidStack> current, ToIntFunction<FluidStack> insert) {
-        if (executing || invalid != null || sourceDebitPending > 0 || sourceDebitUnknown || fluid.isEmpty()) return;
-        if (!resolved) {
-            if (!localEvidence) return;
-            long accepted;
-            try {
-                accepted = observedFluidAcceptance(current.get());
-            } catch (RuntimeException | LinkageError unreadable) {
-                // 首次异常和库存前值已经保管；目标仍不可读时不执行或改动原请求。
-                return;
-            }
-            settleObservedLocal(accepted);
+    /** 物品可在机器拆下后手动取液。只用附件覆盖前的物理罐核实交接，不把玩家取走的量补回。 */
+    public void verifyBeforeUnpackingFluid(FluidStack packed, List<FluidStack> attached) {
+        OutputCustody record = local.get(-1);
+        if (record == null || !record.localEvidence || record.fluid.isEmpty() || packed.isEmpty() || attached.size() != 1
+                || FluidStack.matches(packed, attached.getFirst()) || record.packedFluidObservation != null) return;
+        record.verifyLocalFluidReceipt(() -> packed);
+        if (record.localEvidence) {
+            // 即使原库存与请求不符，也要保留当时的读数，后续重载不能改拿取液后的余量核验。
+            record.packedFluidObservation = packed.copy();
         }
+    }
+
+    /** 只核对本机流体交接的库存增量，余量由原记录继续持有，迁移前不得再次写罐。 */
+    public void verifyLocalFluidReceipt(Supplier<FluidStack> current) {
+        if (!localEvidence || packedFluidObservation != null || resolved || executing || invalid != null || sourceDebitPending > 0
+                || sourceDebitUnknown || fluid.isEmpty()) return;
+        long accepted;
+        try {
+            accepted = observedFluidAcceptance(current.get());
+        } catch (RuntimeException | LinkageError unreadable) {
+            // 首次异常和库存前值已经保管；目标仍不可读时不执行或改动原请求。
+            return;
+        }
+        settleObservedLocal(accepted);
+    }
+
+    public void recoverLocalFluid(Supplier<FluidStack> current, ToIntFunction<FluidStack> insert) {
+        verifyLocalFluidReceipt(current);
         FluidStack offered = recoveredFluid();
         if (offered.isEmpty()) return;
         FluidStack before;
@@ -361,6 +377,7 @@ public final class OutputCustody {
         localRequested = 0;
         localItemBefore = ItemStack.EMPTY;
         localFluidBefore = FluidStack.EMPTY;
+        packedFluidObservation = null;
     }
 
     /** 合并交付先登记每台机器的贡献；外部调用前所有来源都必须处于可保存的执行状态。 */
@@ -587,6 +604,7 @@ public final class OutputCustody {
         amount -= accepted;
         resolved = true;
         failure = "";
+        clearLocalEvidence();
         if (amount == 0) clear();
         notifyState(false);
     }
@@ -597,7 +615,8 @@ public final class OutputCustody {
     }
 
     public FluidStack recoveredFluid() {
-        return invalid == null && sourceDebitPending == 0 && !sourceDebitUnknown && resolved && !fluid.isEmpty() ? fluid.copyWithAmount((int) Math.min(Integer.MAX_VALUE, amount)) : FluidStack.EMPTY;
+        return !localOutputBlocked() && resolved && !fluid.isEmpty()
+                ? fluid.copyWithAmount((int) Math.min(Integer.MAX_VALUE, amount)) : FluidStack.EMPTY;
     }
 
     /** 已知余量尝试回到本机；回填执行抛错后同样转为未知，不反复补偿。 */
@@ -763,6 +782,7 @@ public final class OutputCustody {
             }
             if (!fluid.isEmpty() && !localFluidBefore.isEmpty()) before = (CompoundTag) localFluidBefore.save(provider);
             tag.put("local_before", before);
+            if (packedFluidObservation != null) tag.put("packed_fluid", packedFluidObservation.saveOptional(provider));
         }
         return tag;
     }
@@ -831,7 +851,7 @@ public final class OutputCustody {
         if (tag.isEmpty()) return;
         try {
             if (!Set.of("version", "sequence", "amount", "destination", "failure", "resolved", "item", "fluid",
-                    "source_debit_pending", "source_debit_unknown", "receipt_known", "local_requested", "local_before", "local_before_count")
+                    "source_debit_pending", "source_debit_unknown", "receipt_known", "local_requested", "local_before", "local_before_count", "packed_fluid")
                     .containsAll(tag.getAllKeys()) || !tag.contains("version", Tag.TAG_INT)
                     || !Set.of(1, 2, 4).contains(tag.getInt("version"))
                     || !tag.hasUUID("sequence") || !tag.contains("amount", Tag.TAG_LONG) || tag.getLong("amount") <= 0
@@ -870,6 +890,12 @@ public final class OutputCustody {
             } else if (tag.contains("source_debit_pending") || tag.contains("source_debit_unknown")
                     || tag.contains("receipt_known")) {
                 throw new IllegalArgumentException("Unexpected source debit fields");
+            }
+            if (tag.contains("packed_fluid")) {
+                if (tag.getInt("version") != 4 || fluid.isEmpty() || !(tag.get("packed_fluid") instanceof CompoundTag observation)) {
+                    throw new IllegalArgumentException("Invalid packed fluid observation");
+                }
+                packedFluidObservation = observation.isEmpty() ? FluidStack.EMPTY : FluidStack.parse(provider, observation).orElseThrow();
             }
             if (tag.getInt("version") == 4) {
                 if (!tag.contains("local_requested", Tag.TAG_LONG) || tag.getLong("local_requested") <= 0

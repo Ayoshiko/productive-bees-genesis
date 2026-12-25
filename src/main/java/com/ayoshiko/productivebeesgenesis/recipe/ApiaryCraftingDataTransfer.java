@@ -8,6 +8,7 @@ import com.ayoshiko.productivebeesgenesis.apiary.GeneTreatRestockState;
 import com.ayoshiko.productivebeesgenesis.apiary.MekApiaryBlock;
 import com.ayoshiko.productivebeesgenesis.compat.emextras.EMEContainerSlotHelper;
 import com.ayoshiko.productivebeesgenesis.compat.mekanism_extras.MEContainerSlotHelper;
+import com.ayoshiko.productivebeesgenesis.logistics.GenesisTileComponentEjector;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeBlock;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugePbUpgradeHandler;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
@@ -347,9 +348,24 @@ final class ApiaryCraftingDataTransfer {
 
 	/** 多台机器不能共享同一笔未结算资产；未完成的工作留在原机器。 */
 	private static void validateMergeableAssets(CompoundTag nbt) {
+		if (GenesisTileComponentEjector.savedCustody(nbt) != null) {
+			throw new IllegalArgumentException("Unsettled output custody cannot be merged");
+		}
 		if (nbt.contains("productivebeesgenesis_ae_input_transfer")
 				|| nbt.contains("productivebeesgenesis_ae_energy_transfer")) {
 			throw new IllegalArgumentException("Unsettled AE transfer cannot be merged");
+		}
+		if (nbt.contains("productivebeesgenesis_smelting_work")) {
+			throw new IllegalArgumentException("Unsettled smelting work cannot be merged");
+		}
+		String pendingFluid = "productivebeesgenesis_myriad_pending_fluid";
+		if (nbt.contains(pendingFluid)) {
+			if (!nbt.contains(pendingFluid, Tag.TAG_LONG_ARRAY)) {
+				throw new IllegalArgumentException("Invalid pending Myriad Creations fluid");
+			}
+			for (long amount : nbt.getLongArray(pendingFluid)) {
+				if (amount != 0) throw new IllegalArgumentException("Unsettled Myriad Creations fluid");
+			}
 		}
 		requireEmptyList(nbt, "productivebeesgenesis_pb_committed_pending");
 		if (nbt.contains("productivebeesgenesis_pb_progress")) {

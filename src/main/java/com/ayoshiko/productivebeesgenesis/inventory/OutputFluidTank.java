@@ -31,6 +31,16 @@ public final class OutputFluidTank extends BasicFluidTank {
         }
     }
 
+    /** ME 汇总和模拟提取也须遵守当前罐的保管条件。 */
+    public boolean canExtractExternally() {
+        return canExtract.test(stored, AutomationType.EXTERNAL);
+    }
+
+    /** 内部写入仅在库存已解析时开放。外部提取还受待核验的回执本身限制。 */
+    public boolean canRecoverLocally() {
+        return canInsert.test(stored, AutomationType.INTERNAL);
+    }
+
     /** ME 存储桥已核对身份与可提取位置；保留原来的无分配精确扣量。 */
     public int extractAmount(int amount) {
         externalExtraction = true;

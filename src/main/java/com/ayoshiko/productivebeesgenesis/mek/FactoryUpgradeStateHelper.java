@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
+import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.TileEntityFactoryAccessor;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import mekanism.api.Upgrade;
@@ -239,6 +240,9 @@ public final class FactoryUpgradeStateHelper {
 		// 升级输入、排序重置、PB 配方处理（批量倍率由调用方传入）
 		factory.pbUpgradeDelegate.processPbUpgradeInput();
 		factory.delegate.resetSortingMark();
+		if (factory.fluidOutputHolder instanceof MultiFluidTankHolder holder) {
+			holder.beginServerProcessingPass();
+		}
 		factory.pbProcessor.setTickMultiplier(batchMultiplier);
 		boolean result = MekCentrifugeFactoryHelper.processPbRecipesAndUpdate(
 				sendUpdatePacket, energyBeforeSuper, factory.energyContainer(), factory.processes(),

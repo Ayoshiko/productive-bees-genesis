@@ -54,6 +54,7 @@ public final class ApiaryOutputBuffer {
 	private long recoveryVersion = Long.MIN_VALUE;
 	private int recoveryRemaining;
 	private boolean productionRecoveryPending;
+	private boolean fluidRecoveryPending;
 	private boolean recoveryQueued;
 	private static final int RECOVERY_ENTRIES_PER_CALL = 8;
 	public int freeGroups() { return Math.max(0, MAX_BUFFER_GROUPS - getBufferedGroupCount()); }
@@ -347,6 +348,7 @@ public final class ApiaryOutputBuffer {
 		recoveryVersion = Long.MIN_VALUE;
 		recoveryRemaining = 0;
 		productionRecoveryPending = false;
+		fluidRecoveryPending = false;
 		bufferedStacks.clear(); clearIndex(); quarantined.clear(); invalidRoot = null;
 		tile.productionState().load(provider, new CompoundTag());
 		if (tag == null) return;
@@ -378,9 +380,14 @@ public final class ApiaryOutputBuffer {
 		return stack.copyWithCount(count);
 	}
 
-	/** 读档或重载后按原文校验一次；每调用最多八个条目，失败条目不删、不逐刻重试。 */
+	boolean fluidRecoveryDue() {
+		return fluidRecoveryPending || recoveryVersion != ProductiveBeesGenesis.RECIPE_VERSION.get();
+	}
+
+	/** 读档或重载后核验一次流体和已付工作，每次另查至多八组积压物品。损坏的外层原文单独保留。 */
 	public synchronized void tickRecovery(ServerLevel level) {
-		if (invalidRoot != null || quarantined.isEmpty() && !tile.productionState().hasInvalidData()) {
+		boolean invalidFluid = tile.hasInvalidFluidData();
+		if (!invalidFluid && quarantined.isEmpty() && !tile.productionState().hasInvalidData()) {
 			if (recoveryQueued) stopRecovery();
 			return;
 		}
@@ -390,11 +397,16 @@ public final class ApiaryOutputBuffer {
 			recoveryVersion = version;
 			recoveryRemaining = quarantined.size();
 			productionRecoveryPending = tile.productionState().hasInvalidData();
+			fluidRecoveryPending = invalidFluid;
 		}
-		if (recoveryRemaining == 0 && !productionRecoveryPending) return;
+		if (recoveryRemaining == 0 && !productionRecoveryPending && !fluidRecoveryPending) return;
 		recoveryQueued = true;
 		if (!ResourceRuntime.claimRecovery(level.getServer(), tile)) return;
 		recoveryQueued = false;
+		if (fluidRecoveryPending) {
+			fluidRecoveryPending = false;
+			tile.nbtSerializer().retryInvalidFluidData(level.registryAccess());
+		}
 		boolean recovered = false;
 		if (productionRecoveryPending) {
 			productionRecoveryPending = false;

@@ -91,7 +91,10 @@ public enum BeeState {
 	PREPARATION_FAILED(0xEF5350),
 
     /** 输出路线准备失败；已付产物保留并自动重试本地回退。 */
-    OUTPUT_PREPARATION_FAILED(0xEF5350);
+    OUTPUT_PREPARATION_FAILED(0xEF5350),
+
+	/** 蜂蜜库存原文已保管，等待下一次重载核验。 */
+	FLUID_DATA_INVALID(0xEF5350);
 
 	/** 状态颜色 RGB int 值（供 GUI 状态灯渲染） */
 	private final int color;

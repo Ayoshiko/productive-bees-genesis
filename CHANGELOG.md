@@ -29,6 +29,48 @@
 > 已统一迁移为 `dev-v...` 标签、`dev-...` 标题和 GitHub Pre-release。本文件中的对应章节
 > 也使用 `dev-...` 前缀。历史 JAR 保持原文件名与校验和，避免破坏既有下载和验证记录。
 
+## [1.2.10] - 2026-12-25
+
+### 变更
+
+- 蜂箱按需读取升级信息，减少逐蜂计数和重复查询。离心机减少逐车道的配方复制和输出检查，多流体工厂会在处理配方前回收已抽空的罐位，跳过同一刻内重复的定期检查。
+- 当一批产物只剩蜂蜜未排出时，蜂槽和 Jade 会提示检查流体出口与储存空间。蜂蜜库存无法核实时会单独提示，并保留原数据等待重载复查。
+
+### 修复
+
+- 修复等级安装器右键蜂箱或离心机时被机器界面拦截的问题。Evolved Mekanism 最高等级安装器会按配置上限升级，潜行时也不会越级。已达上限或无法安全升级时，机器和工具都会保留。
+- 修复调低储罐容量后旧蜂箱停产的问题。超出的蜂蜜会自动并入同种、同组件的待排余额，沿原有出口排出。旧蜂蜜记录暂时无法读取时，不依赖蜂蜜的已付生产组仍可结算。
+- 修复离心工厂切换单罐和多罐时因旧空记录停产、或因旧副本再次出现已取走流体的问题。重复库存只计一次。同种、同组件且总量能放下的流体会在核对后自动并入单罐。仍需多罐的库存和对应罐位的交接记录会保留至重新启用多罐。
+- 修复拆装蜂箱或离心机、用单台机器合成升级时可能丢失未结清出货记录的问题。重新放置时会核对拆机时的库存，避免补回玩家已从机器物品中取走的流体。若原有记录互相冲突，机器会一并保留取液后的余量记录，防止再次拆机时重复取液。
+- 合并两台离心工厂时会转移双方的流体。若目标容量不足、库存无法核实、减少罐位时仍有未决交接，或双机合并时仍有未结清的出货、万象创世蜂蜜或熔炼工作，合成会保留原机器。
+- 修复离心机扩容时第三输出槽的物品错放到新增车道的问题。升级时也会保留因配方或充能条件变化而无法再放入的旧物品，正常入料仍按当前规则检查。
+- 修复高阶离心工厂自动换料后，已抽空的流体槽仍被旧配方占用的问题。没有合适的流体槽时不再误用主槽，组件不同的流体也能分别存放。
+- 修复 AE2 离心机把同蜂种、不同组件的蜜脾当成同一种输入的问题。一个变体无法加工时，不再跳过其他可加工的变体。
+- 修复 ME 外部存储仍能显示或抽取待核实流体的问题。自动推送也会跳过受影响的罐位，其他正常物品仍可提取。
+- 修复万象创世并发更新时可能读到不完整候选列表的问题。本次抽中的候选里只要还有有效模板，蜜脾和蜜脾块就会分配完整产量，不再因部分模板失效而减产。
+- 修复 Project Expansion 2.x 更换包名后大额 EMC 读写和显示的兼容问题。保留旧版大整数接口，未安装扩展时仍可使用 ProjectE 的常规 EMC 功能。
+
+### English
+
+#### Changed
+
+- Apiaries now read upgrade settings only when needed and do less bookkeeping per bee. Centrifuges make fewer recipe copies and output checks per lane. Multi-tank factories reclaim drained tanks before processing recipes and skip redundant periodic checks within the same tick.
+- When only honey remains, bee slots and Jade point you to the fluid output and storage. A separate warning identifies honey data that could not be verified. The original data is kept for rechecking on reload.
+
+#### Fixed
+
+- Right-clicking an apiary or centrifuge with a tier installer now uses the tool instead of opening the menu. Evolved Mekanism’s Max Tier Installer stops at the configured limit, including while sneaking. If the limit has been reached or an upgrade cannot proceed safely, the machine and tool stay intact.
+- Lowering an apiary’s tank capacity no longer stalls an existing machine. Excess honey joins pending honey with matching components and drains through the existing outputs. If old honey data is unreadable, paid batches that produce no honey can still finish.
+- Switching a centrifuge factory between single and multiple tanks no longer lets an old empty record stall production or a duplicate snapshot refill a drained tank. Matching copies count only once. Verified stacks of the same fluid with identical components combine automatically if they fit in one tank. Contents and pending transfers that need their original tanks are kept until multi-tank mode returns.
+- Dismantling an apiary or centrifuge and crafting an upgrade from a single machine now preserve unsettled output records. Placing the machine checks the original inventory so fluid you drained from the item is not added back. If the original records conflict, the factory also keeps the remaining amount on record to prevent repeated withdrawals.
+- Combining two centrifuge factories transfers both fluid inventories. Crafting leaves the original machines intact if the contents do not fit, the records cannot be verified, or a transfer still depends on a tank that would be removed. Combining two machines also waits for outstanding deliveries, Myriad Creations honey and smelting jobs to settle.
+- Upgrading a centrifuge now keeps each third output in its original lane. Stored items are preserved even if a recipe or charging requirement has changed. New inputs still follow the current rules.
+- Drained tanks in higher-tier centrifuge factories can accept new fluids after automation switches recipes. If no tank is suitable, the factory no longer falls back to the main tank. Fluids with different components stay separate.
+- AE2 centrifuges now distinguish combs from the same bee by their item components. An unusable variant no longer causes valid variants to be skipped.
+- ME external storage no longer lists or extracts fluid awaiting verification. Automatic export skips the affected tanks, and other available items can still be extracted.
+- Fixed incomplete Myriad Creations selections during concurrent updates. Honeycombs and comb blocks now keep their full combined yield if at least one template in the current selection is valid.
+- Restored large EMC transfers and display with Project Expansion 2.x after its package rename. Older versions retain their big-integer support, and regular ProjectE EMC still works without the expansion.
+
 ## [1.2.9] - 2026-12-09
 
 ### 修复

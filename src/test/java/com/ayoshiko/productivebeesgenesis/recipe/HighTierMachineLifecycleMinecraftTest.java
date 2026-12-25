@@ -1,5 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
+import com.ayoshiko.productivebeesgenesis.init.ModItems;
+import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
+import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifugeFactory;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import java.nio.file.Files;
@@ -12,6 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import mekanism.common.inventory.slot.BasicInventorySlot;
+import mekanism.common.inventory.slot.EnergyInventorySlot;
 import mekanism.common.tile.base.TileEntityMekanism;
 import mekanism.common.util.WorldUtils;
 import net.minecraft.core.BlockPos;
@@ -26,6 +31,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -38,18 +44,22 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.neoforge.common.CommonHooks;
+import net.neoforged.neoforge.common.util.TriState;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** 两种高阶分支共存时，用发布掉落表及真正安装器验证已装货机器的两条移动路径。 */
 @Tag("minecraft")
 class HighTierMachineLifecycleMinecraftTest extends MachinePatternTestSupport {
+    private static final String MAX_INSTALLER = "evolvedmekanism:max_tier_installer";
     private static Map<TagKey<Block>, List<Holder<Block>>> originalBlockTags;
 
     private static Path generated(String relative) {
@@ -119,8 +129,109 @@ class HighTierMachineLifecycleMinecraftTest extends MachinePatternTestSupport {
         }
     }
 
+    static Stream<Arguments> installerRoutes() {
+        return Stream.concat(routes(), Stream.of("mek_apiary_factory", "mek_centrifuge_factory")
+                .flatMap(family -> Stream.of("quantum_", "dense_")
+                        .map(from -> Arguments.of(from + family, "multiversal_" + family, MAX_INSTALLER))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"multiversal_mek_apiary_factory", "multiversal_mek_centrifuge_factory"})
+    void maximumInstallerKeepsMachineAtConfiguredTier(String sourceId) {
+        var source = tile(item("productivebeesgenesis:" + sourceId));
+        var level = (ServerLevel) source.getLevel();
+        var pos = BlockPos.ZERO;
+        var cargo = content(Items.GOLD_INGOT, 43, 71);
+        source.getInventorySlots(null).get(2).setStack(cargo.copy());
+        tanks(source).getFirst().setStack(honey(777, 2));
+        var stack = new ItemStack(item(MAX_INSTALLER));
+        var player = mock(Player.class);
+        when(level.getBlockState(pos)).thenReturn(source.getBlockState());
+        when(level.getBlockEntity(pos)).thenReturn(source);
+        when(player.level()).thenReturn(level);
+        when(player.getItemInHand(InteractionHand.MAIN_HAND)).thenReturn(stack);
+        var hit = new BlockHitResult(pos.getCenter(), Direction.UP, pos, false);
+        for (boolean sneaking : List.of(false, true)) {
+            when(player.isShiftKeyDown()).thenReturn(sneaking);
+            var event = CommonHooks.onRightClickBlock(player, InteractionHand.MAIN_HAND, pos, hit);
+            assertTrue(event.isCanceled());
+            assertEquals(InteractionResult.FAIL, event.getCancellationResult());
+            assertEquals(TriState.FALSE, event.getUseItem());
+        }
+        verify(level, never()).setBlockAndUpdate(eq(pos), any());
+        assertEquals(1, stack.getCount());
+        assertTrue(ItemStack.matches(cargo, source.getInventorySlots(null).get(2).getStack()));
+        assertEquals(777, tanks(source).getFirst().getFluidAmount());
+    }
+
+    @Test
+    void baseUpgradeRestoresUnavailableInputAndEnergyItemWithoutOpeningNormalInsertion() {
+        var source = (TileEntityMekCentrifuge) tile(ModItems.MEK_CENTRIFUGE.get());
+        var target = spy((TileEntityMekCentrifugeFactory) tile(ModItems.BASIC_MEK_CENTRIFUGE_FACTORY.get()));
+        doNothing().when(target).sendUpdatePacket();
+        target.setLevel(source.getLevel());
+        var input = content(Items.STICK, 13, 81);
+        var output = content(Items.GOLD_INGOT, 19, 82);
+        var tertiary = content(Items.DIAMOND, 7, 84);
+        var energyItem = content(Items.PAPER, 1, 83);
+        var sourceEnergy = assertInstanceOf(EnergyInventorySlot.class, source.getInventorySlots(null).getLast());
+        var targetEnergy = assertInstanceOf(EnergyInventorySlot.class, target.getInventorySlots(null).getLast());
+        assertFalse(target.inputSlot(0).isItemValid(input));
+        assertFalse(targetEnergy.isItemValid(energyItem));
+        ((BasicInventorySlot) source.inputSlot(0)).setStackUnchecked(input);
+        source.primaryOutputSlot(0).setStack(output);
+        source.tertiaryOutputSlot(0).setStack(tertiary);
+        sourceEnergy.setStackUnchecked(energyItem);
+
+        var data = source.getUpgradeData(registries);
+        assertNotNull(data);
+        assertTrue(source.getInventorySlots(null).stream().allMatch(slot -> slot.isEmpty()));
+        target.parseUpgradeData(registries, data);
+        assertTrue(ItemStack.matches(input, target.inputSlot(0).getStack()));
+        assertTrue(ItemStack.matches(output, target.primaryOutputSlot(0).getStack()));
+        assertTrue(ItemStack.matches(tertiary, target.tertiaryOutputSlot(0).getStack()));
+        assertTrue(target.primaryOutputSlot(1).isEmpty());
+        assertTrue(ItemStack.matches(energyItem, targetEnergy.getStack()));
+        assertEquals(4, target.getInventorySlots(null).stream().filter(slot -> !slot.isEmpty()).count());
+        assertFalse(target.inputSlot(0).isItemValid(input));
+        assertFalse(targetEnergy.isItemValid(energyItem));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void factoryUpgradeKeepsEachOutputInItsLaneWithoutOverwritingNewLanes(boolean expand) {
+        var source = (TileEntityMekCentrifugeFactory) tile(ModItems.ELITE_MEK_CENTRIFUGE_FACTORY.get());
+        var next = expand ? ModItems.ULTIMATE_MEK_CENTRIFUGE_FACTORY : ModItems.ELITE_MEK_CENTRIFUGE_FACTORY;
+        var target = spy((TileEntityMekCentrifugeFactory) tile(next.get()));
+        doNothing().when(target).sendUpdatePacket();
+        target.setLevel(source.getLevel());
+        int lanes = source.processes();
+        var untouched = content(Items.EMERALD, 5, 90);
+        if (expand) {
+            assertTrue(target.processes() > lanes && 2 * target.processes() < 3 * lanes,
+                    "Source and destination tertiary ranges must overlap");
+            target.primaryOutputSlot(lanes).setStack(untouched.copy());
+        }
+        for (int lane = 0; lane < lanes; lane++) {
+            source.primaryOutputSlot(lane).setStack(content(Items.GOLD_INGOT, lane + 1, lane));
+            source.secondaryOutputSlot(lane).setStack(content(Items.IRON_INGOT, lane + 2, lane));
+            source.tertiaryOutputSlot(lane).setStack(content(Items.DIAMOND, lane + 3, lane));
+        }
+        var data = source.getUpgradeData(registries);
+        assertNotNull(data);
+        target.parseUpgradeData(registries, data);
+        for (int lane = 0; lane < lanes; lane++) {
+            assertTrue(ItemStack.matches(content(Items.GOLD_INGOT, lane + 1, lane), target.primaryOutputSlot(lane).getStack()));
+            assertTrue(ItemStack.matches(content(Items.IRON_INGOT, lane + 2, lane), target.secondaryOutputSlot(lane).getStack()));
+            assertTrue(ItemStack.matches(content(Items.DIAMOND, lane + 3, lane), target.tertiaryOutputSlot(lane).getStack()));
+        }
+        if (expand) assertTrue(ItemStack.matches(untouched, target.primaryOutputSlot(lanes).getStack()));
+        assertEquals(3 * lanes + (expand ? 1 : 0),
+                target.getInventorySlots(null).stream().filter(slot -> !slot.isEmpty()).count());
+    }
+
     @ParameterizedTest(name = "installer {0} -> {1}")
-    @MethodSource("routes")
+    @MethodSource("installerRoutes")
     void matchingInstallerUpgradesInPlaceAndPreservesCargo(String sourceId, String targetId, String installerId) {
         var source = tile(item("productivebeesgenesis:" + sourceId));
         var target = spy(tile(item("productivebeesgenesis:" + targetId)));
@@ -130,6 +241,7 @@ class HighTierMachineLifecycleMinecraftTest extends MachinePatternTestSupport {
         var unrelated = new ItemStack(Items.STICK);
         var cargo = content(Items.GOLD_INGOT, 43, 71);
         source.getInventorySlots(null).get(2).setStack(cargo.copy());
+        if (installerId.equals(MAX_INSTALLER)) tanks(source).getFirst().setStack(honey(777, 2));
         var pos = BlockPos.ZERO;
         var level = (ServerLevel) source.getLevel();
         var player = mock(Player.class);
@@ -169,9 +281,17 @@ class HighTierMachineLifecycleMinecraftTest extends MachinePatternTestSupport {
             assertEquals(ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION,
                     source.getBlockState().useItemOn(unrelated, level, player, InteractionHand.MAIN_HAND, hit));
             when(player.getItemInHand(InteractionHand.MAIN_HAND)).thenReturn(stack);
-            assertEquals(ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION,
-                    source.getBlockState().useItemOn(stack, level, player, InteractionHand.MAIN_HAND, hit),
-                    "Normal right click must reach the installer, not the machine menu");
+            if (installerId.equals(MAX_INSTALLER)) {
+                when(player.isShiftKeyDown()).thenReturn(sourceId.startsWith("dense_"));
+                var event = CommonHooks.onRightClickBlock(player, InteractionHand.MAIN_HAND, pos, hit);
+                assertFalse(event.isCanceled());
+                assertEquals(TriState.FALSE, event.getUseBlock());
+                assertEquals(TriState.DEFAULT, event.getUseItem());
+            } else {
+                assertEquals(ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION,
+                        source.getBlockState().useItemOn(stack, level, player, InteractionHand.MAIN_HAND, hit),
+                        "Normal right click must reach the installer, not the machine menu");
+            }
             world.when(() -> WorldUtils.getTileEntity(TileEntityMekanism.class, level, pos)).thenReturn(target);
             assertTrue(installer.useOn(use).consumesAction());
         }
@@ -179,6 +299,9 @@ class HighTierMachineLifecycleMinecraftTest extends MachinePatternTestSupport {
         assertSame(target.getBlockState().getBlock(), worldState.get().getBlock());
         assertTrue(stack.isEmpty());
         assertTrue(ItemStack.matches(cargo, target.getInventorySlots(null).get(2).getStack()));
+        if (installerId.equals(MAX_INSTALLER)) {
+            assertEquals(777, tanks(target).stream().mapToInt(tank -> tank.getFluidAmount()).sum());
+        }
     }
 
     private static Item item(String id) {

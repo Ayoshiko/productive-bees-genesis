@@ -1,10 +1,26 @@
 package com.ayoshiko.productivebeesgenesis.util;
 
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.apiary.MekApiaryBlock;
+import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeBlock;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
+import mekanism.api.tier.BaseTier;
+import mekanism.common.block.attribute.Attribute;
+import mekanism.common.block.attribute.AttributeUpgradeable;
 import mekanism.common.item.ItemTierInstaller;
+import mekanism.common.tier.FactoryTier;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.util.TriState;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 
-/** 只把单次等级安装器的交互交回原物品，不把转换器、扳手或其它附属工具当成安装器。 */
+/** 单级安装器由方块放行；跨级安装器还须在潜行跳过方块交互前核对目标。 */
+@EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID)
 public final class MachineTierInstallers {
 	private MachineTierInstallers() {}
 
@@ -12,6 +28,58 @@ public final class MachineTierInstallers {
 		return stack.getItem() instanceof ItemTierInstaller
 				|| (MekCompatHooks.isMekanismExtrasLoaded() && Extras.matches(stack))
 				|| (MekCompatHooks.isEvolvedMekanismExtrasLoaded() && EvolvedExtras.matches(stack));
+	}
+
+	@SubscribeEvent(priority = EventPriority.LOWEST)
+	public static void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
+		if (!isMaxInstaller(event.getItemStack()) || event.getUseItem().isFalse() || event.getEntity().isSpectator()) return;
+		var level = event.getLevel();
+		var state = level.getBlockState(event.getPos());
+		if (!isMachine(state)) return;
+		// 不强制允许物品使用，权限、冷却和消耗仍走原生入口。
+		event.setUseBlock(TriState.FALSE);
+		if (level.isClientSide() || Evolved.canReachLimit(state)) return;
+		event.setCanceled(true);
+		event.setCancellationResult(InteractionResult.FAIL);
+		event.getEntity().displayClientMessage(Component.translatable(
+				"message.productivebeesgenesis.max_installer_blocked"), true);
+	}
+
+	public static boolean isMaxInstaller(ItemStack stack) {
+		return MekCompatHooks.isEvolvedMekanismLoaded() && Evolved.isMaxInstaller(stack);
+	}
+
+	public static boolean isConfiguredMaximum(BlockState state) {
+		return isMachine(state) && Attribute.getBaseTier(state.getBlockHolder()) == Evolved.limit();
+	}
+
+	private static boolean isMachine(BlockState state) {
+		return state.getBlock() instanceof MekApiaryBlock<?, ?> || state.getBlock() instanceof MekCentrifugeBlock<?, ?>;
+	}
+
+	private static final class Evolved {
+		static boolean isMaxInstaller(ItemStack stack) {
+			return stack.getItem() instanceof fr.iglee42.evolvedmekanism.items.ItemMaxTierInstaller;
+		}
+
+		static BaseTier limit() {
+			return fr.iglee42.evolvedmekanism.config.EMConfig.general.maxInstallerTier.getOrDefault();
+		}
+
+		static boolean canReachLimit(BlockState state) {
+			var limit = limit();
+			BaseTier tier = Attribute.getBaseTier(state.getBlockHolder());
+			if (tier == limit) return false;
+			int tiers = FactoryTier.values().length;
+			for (int step = 0; step < tiers; step++) {
+				var upgrade = Attribute.get(state, AttributeUpgradeable.class);
+				if (upgrade == null) return false;
+				state = upgrade.upgradeResult(state, tier == null ? BaseTier.BASIC : tier);
+				tier = Attribute.getBaseTier(state.getBlockHolder());
+				if (tier == limit) return true;
+			}
+			return false;
+		}
 	}
 
 	private static final class Extras {

@@ -6,7 +6,7 @@
 
 面向 **Minecraft 1.21.1 / NeoForge** 的 **Productive Bees（资源蜜蜂）+ Mekanism（通用机械）** 附属。用电力蜂箱养蜂、工厂离心处理蜜脾，也可以通过游戏内编辑器设计自己的资源蜜蜂。
 
-[![Version](https://img.shields.io/badge/version-1.2.9-blue?style=flat-square)](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.9)
+[![Version](https://img.shields.io/badge/version-1.2.10-blue?style=flat-square)](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.10)
 ![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-green?style=flat-square)
 ![NeoForge](https://img.shields.io/badge/NeoForge-21.1.214+-orange?style=flat-square)
 
@@ -28,6 +28,8 @@
 
 **推荐搭配：** JEI **19.36.0.360 或更高版本**可用于查看配方与花源，Jade 查看机器状态，Patchouli 提供可合成的 **《资源蜜蜂：创世指南》**。
 
+更新 JEI 时请选择 **Minecraft 1.21.1 的 NeoForge 文件**，并核对该文件要求的加载器版本。例如 JEI 19.76.1.484 要求 NeoForge 21.1.238 或更高版本。
+
 本页介绍 NeoForge 版。Forge 1.20.1 请查看独立的 [Forge 分支](https://github.com/Ayoshiko/productive-bees-genesis/tree/forge/1.20.1)。
 
 ## 第一条生产线
@@ -40,6 +42,16 @@
 4. 为物品和流体接好存储，再按需要升级工厂、安装升级卡或接入 ME 网络。
 
 喂食材料默认只作为可重复使用的花源；开启物品／方块转化后，会按所选配方消耗材料。
+
+**蜂箱停止出蜜脾时**，先查看蜂槽或 Jade 提示。看到“蜂蜜待排出”时，请检查蜂箱的流体输出面、管道和储罐余量。即使物品箱还有空间，蜂蜜未排完也会阻塞下一批。腾出流体空间后，蜂箱会自动继续生产。
+
+**升级机器时**，手持对应的等级安装器右键蜂箱或离心机。Evolved Mekanism 最高等级安装器会在配置上限停下。已达上限或无法安全升级时，原机器和工具都会保留。
+
+**更新到 1.2.10 后**，正常加载存档即可。旧蜂箱中超过当前罐容量的蜂蜜会转为待排余额，沿原有出口排出。离心工厂会忽略旧空罐记录，能核实的重复库存只计一次。切换到单罐时，同种、同组件且能放下的流体会在核实后自动合并。这些情况无需拆机、清空库存或运行恢复命令。
+
+**如果提示库存待核实**，机器会保留原记录。缺少模组或配方时，恢复相关内容后重新加载。库存或未结交接仍需原来的多个罐位时，重新启用多罐并让机器重新加载。库存记录相互冲突或无法确认外部存储实际收货量时，相关交付会暂停，避免重复出货。
+
+拆装机器或用单台机器合成升级会保留未结清的出货记录。重新放置时会核对手动取液后的剩余量。双机合成会合并双方流体，若目标装不下、原库存无法核实或还有未结清的交接，合成会保留原机器。
 
 安装 Patchouli 后，可用**书 + 原版蜜脾 + 空蜂笼或空坚固蜂笼**合成玩家指南。也可以直接阅读仓库中的[入门指南](src/main/resources/assets/productivebeesgenesis/guides/productivebeesgenesis/guide/getting_started/index.md)。
 

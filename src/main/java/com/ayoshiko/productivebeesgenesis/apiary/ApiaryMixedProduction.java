@@ -73,6 +73,10 @@ final class ApiaryMixedProduction {
 		}
 	}
 
+	boolean hasFluidOutput() {
+		return !fluid.isEmpty();
+	}
+
 	long maximumCycles(long requested) {
 		return maximumCycles(requested, null);
 	}
