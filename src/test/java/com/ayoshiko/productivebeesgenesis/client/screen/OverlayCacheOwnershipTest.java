@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStream;
@@ -17,7 +18,7 @@ class OverlayCacheOwnershipTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {
-			"AeInputOverlay", "AeOutputOverlay", "ApiaryDirectEjectOverlay",
+			"ApiaryDirectEjectOverlay",
 			"CentrifugeDirectAeOutputOverlay", "DirectContainerOutputOverlay", "SmeltingCompatOverlay"
 	})
 	void staticWindowCachesDoNotOwnButtons(String overlay) throws Exception {
@@ -40,5 +41,23 @@ class OverlayCacheOwnershipTest {
 			}, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
 		}
 		assertTrue(checked.get() > 0, "No window cache checked in " + overlay);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"AeInputOverlay", "AeInputButton", "AeOutputButton"})
+	void nativeAeControlsHaveNoSharedWindowState(String name) throws Exception {
+		String resource = "/com/ayoshiko/productivebeesgenesis/client/screen/" + name + ".class";
+		try (InputStream stream = getClass().getResourceAsStream(resource)) {
+			assertNotNull(stream, resource);
+			new ClassReader(stream).accept(new ClassVisitor(Opcodes.ASM9) {
+				@Override
+				public FieldVisitor visitField(int access, String field, String descriptor,
+						String signature, Object value) {
+					assertFalse((access & Opcodes.ACC_STATIC) != 0 && value == null,
+							name + "." + field + " must not retain a window or menu across screen changes");
+					return null;
+				}
+			}, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+		}
 	}
 }

@@ -160,8 +160,9 @@ class DirectContainerOutputWiringTest {
 				"新按钮固定在 (120,78)");
 
 		// 同列既有按钮：AE 输出(6)、AE 输入 / 蜂箱直输 AE(24)、熔炼兼容(42)、离心机直输 AE(60)
-		assertTrue(read("client/screen/AeOutputOverlay.java").contains("BUTTON_Y_OFFSET = 6"));
-		assertTrue(read("client/screen/AeInputOverlay.java").contains("BUTTON_Y_OFFSET = 24"));
+		String sideWindow = read("mixin/client/ResourceSideConfigurationMixin.java").replaceAll("\\s+", " ");
+		assertTrue(sideWindow.contains("new AeOutputButton(screen, relativeX + 120, relativeY + 6,"));
+		assertTrue(sideWindow.contains("new AeInputButton(screen, relativeX + 120, relativeY + 24,"));
 		assertTrue(read("client/screen/SmeltingCompatOverlay.java").contains("BUTTON_Y_OFFSET = 42"));
 		assertTrue(read("client/screen/CentrifugeDirectAeOutputOverlay.java").contains("BUTTON_Y_OFFSET = 60"));
 		// 与最近的上方按钮(60)保持 14+4 间距；Mekanism 自身的清除侧面按钮在 (136,95)，不同列

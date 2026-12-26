@@ -2,12 +2,14 @@ package com.ayoshiko.portClientSmoke;
 
 import com.google.gson.GsonBuilder;
 import com.google.common.collect.ImmutableMap;
+import com.ayoshiko.productivebeesgenesis.client.render.RenderStateSnapshot;
 import com.ayoshiko.productivebeesgenesis.client.render.cosmic.BakedModelCosmic;
 import com.ayoshiko.productivebeesgenesis.client.render.cosmic.BakedModelMyriadComb;
 import com.ayoshiko.productivebeesgenesis.client.render.cosmic.BakedModelMyriadCombBlock;
 import com.ayoshiko.productivebeesgenesis.client.render.cosmic.BakedModelMyriadSpawnEgg;
 import com.ayoshiko.productivebeesgenesis.client.render.cosmic.CosmicShaders;
 import com.ayoshiko.productivebeesgenesis.client.render.cosmic.WrappedItemModel;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import net.minecraft.SharedConstants;
@@ -19,6 +21,8 @@ import net.minecraft.client.renderer.block.model.ItemOverrides;
 import net.minecraft.client.renderer.block.model.ItemTransform;
 import net.minecraft.client.renderer.block.model.ItemTransforms;
 import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.common.MinecraftForge;
@@ -38,6 +42,7 @@ import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.joml.Vector3f;
+import org.lwjgl.opengl.GL11;
 
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
@@ -51,7 +56,8 @@ import java.util.Map;
 /** 检查 Forge 1.20.1 Issue #16 依赖组合的隔离客户端探针。 */
 @Mod("genesis_port_client_smoke")
 public final class PortClientSmoke {
-    private static final int MAX_WAIT_TICKS = 20 * 60;
+    private static final int MAX_WAIT_TICKS = 20 *
+            (System.getProperty("genesis.smoke.oculusPack", "").isBlank() ? 60 : 150);
     private static final String ADAPTER =
             "com.sorrowmist.useless.content.recipe.adapters.productivebees.CentrifugeRecipeAdapter";
     private static final String ADAPTER_INTERNAL = ADAPTER.replace('.', '/');
@@ -66,11 +72,14 @@ public final class PortClientSmoke {
     private boolean titleScreenReached;
     private boolean profilePrepared;
     private boolean clientTransformsVerified;
+    private final PortScreenSmoke screens = new PortScreenSmoke();
+    private final PortOculusWorldSmoke world = new PortOculusWorldSmoke();
+    private boolean screensCompleted;
     private static volatile boolean firstClientResourceReloadCompleted;
 
     public PortClientSmoke() {
         report.put("minecraftExpected", "1.20.1");
-        report.put("forgeExpected", "47.4.20");
+        report.put("forgeExpected", System.getProperty("genesis.smoke.forgeVersion", "47.4.0"));
         report.put("dependencies", new LinkedHashMap<String, Object>());
         report.put("mixinEvidence", new LinkedHashMap<String, Object>());
         report.put("shaderEvidence", new LinkedHashMap<String, Object>());
@@ -81,6 +90,22 @@ public final class PortClientSmoke {
     private void onRegisterReloadListeners(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener((net.minecraft.server.packs.resources.ResourceManagerReloadListener)
                 manager -> firstClientResourceReloadCompleted = true);
+    }
+
+    @SubscribeEvent
+    public void beforeScreenRender(net.minecraftforge.client.event.ScreenEvent.Render.Pre event) {
+        if (!finished) screens.beforeRender(event);
+    }
+
+    @SubscribeEvent
+    public void onScreenRendered(net.minecraftforge.client.event.ScreenEvent.Render.Post event) {
+        if (finished) return;
+        try {
+            screens.rendered(event);
+        } catch (Throwable failure) {
+            failure.printStackTrace();
+            fail(failure.toString());
+        }
     }
 
     @SubscribeEvent
@@ -126,11 +151,24 @@ public final class PortClientSmoke {
             if (firstClientResourceReloadCompleted) {
                 if (!clientTransformsVerified) {
                     verifyWrappedItemTransforms();
+                    verifyAtlas(minecraft);
+                    verifyRenderState();
                     clientTransformsVerified = true;
                 }
                 Map<String, Object> shaders = shaderEvidence();
                 report.put("shaderEvidence", shaders);
                 if (allShadersReady(shaders)) {
+                    if (!screensCompleted) {
+                        if (minecraft.getOverlay() != null || !screens.advance(minecraft, report)) {
+                            check(ticks < MAX_WAIT_TICKS, "Timed out waiting for client screen rendering");
+                            return;
+                        }
+                        screensCompleted = true;
+                    }
+                    if (!world.advance(minecraft, report)) {
+                        check(ticks < MAX_WAIT_TICKS, "Timed out waiting for the Oculus world");
+                        return;
+                    }
                     report.put("resourceReloadCompleted", true);
                     report.put("waitTicks", ticks);
                     report.put("passed", true);
@@ -144,6 +182,7 @@ public final class PortClientSmoke {
                 fail("Timed out waiting for first client resource reload and all required shaders");
             }
         } catch (Throwable failure) {
+            failure.printStackTrace();
             fail(failure.getClass().getName() + ": " + failure.getMessage());
         }
     }
@@ -179,14 +218,14 @@ public final class PortClientSmoke {
         report.put("forgeActual", net.minecraftforge.versions.forge.ForgeVersion.getVersion());
         check("1.20.1".equals(report.get("minecraftActual")),
                 "Unexpected Minecraft version " + report.get("minecraftActual"));
-        check("47.4.20".equals(report.get("forgeActual")),
+        check(report.get("forgeExpected").equals(report.get("forgeActual")),
                 "Unexpected Forge version " + report.get("forgeActual"));
 
         Map<String, Object> dependencies = dependencies();
         report.put("dependencies", dependencies);
         expectVersion(dependencies, "productivebees", "1.20.1-12.6.0");
         expectVersion(dependencies, "useless_mod", "20.2.5.6");
-        expectVersion(dependencies, "ae2", "15.4.10");
+        expectVersion(dependencies, "ae2", "15.4.12");
         expectVersion(dependencies, "guideme", "20.1.15");
         check(!ModList.get().isLoaded("useless_core"),
                 "Issue #16 profile unexpectedly loaded useless_core");
@@ -318,6 +357,42 @@ public final class PortClientSmoke {
             next = next.getNext();
         }
         return next;
+    }
+
+    private void verifyAtlas(Minecraft minecraft) {
+        check(CosmicShaders.isCosmicAtlasReady(), "Cosmic atlas is missing one or more required sprites");
+        float[] uvs = CosmicShaders.getCosmicUvs();
+        check(uvs.length == 40, "Cosmic shader requires 10 sprite rectangles");
+        var atlas = minecraft.getTextureAtlas(InventoryMenu.BLOCK_ATLAS);
+        for (int i = 0; i < 10; ++i) {
+            var id = new ResourceLocation("productivebeesgenesis", "misc/cosmic/cosmic_" + i);
+            var sprite = atlas.apply(id);
+            check(id.equals(sprite.contents().name()), "Missing cosmic sprite " + id);
+            float insetU = (sprite.getU1() - sprite.getU0()) / (2 * sprite.contents().width());
+            float insetV = (sprite.getV1() - sprite.getV0()) / (2 * sprite.contents().height());
+            check(Math.abs(uvs[i * 4] - (sprite.getU0() + insetU)) < 1e-6f
+                    && Math.abs(uvs[i * 4 + 1] - (sprite.getV0() + insetV)) < 1e-6f
+                    && Math.abs(uvs[i * 4 + 2] - (sprite.getU1() - insetU)) < 1e-6f
+                    && Math.abs(uvs[i * 4 + 3] - (sprite.getV1() - insetV)) < 1e-6f,
+                    "Invalid half-texel bounds for " + id);
+        }
+        report.put("cosmicAtlasSprites", 10);
+    }
+
+    private void verifyRenderState() {
+        float[] color = RenderSystem.getShaderColor().clone();
+        boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
+        try (var snapshot = new RenderStateSnapshot()) {
+            RenderSystem.setShaderColor(0.125f, 0.25f, 0.375f, 0.5f);
+            if (depth) RenderSystem.disableDepthTest(); else RenderSystem.enableDepthTest();
+            if (blend) RenderSystem.disableBlend(); else RenderSystem.enableBlend();
+        }
+        check(java.util.Arrays.equals(color, RenderSystem.getShaderColor())
+                        && depth == GL11.glIsEnabled(GL11.GL_DEPTH_TEST)
+                        && blend == GL11.glIsEnabled(GL11.GL_BLEND),
+                "Deferred rendering leaked shader color, depth or blend state");
+        report.put("renderStateRestored", true);
     }
 
     private Map<String, Object> shaderEvidence() {

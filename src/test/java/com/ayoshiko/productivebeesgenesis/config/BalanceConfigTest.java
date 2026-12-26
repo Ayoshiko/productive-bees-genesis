@@ -204,6 +204,23 @@ class BalanceConfigTest {
 	}
 
 	@Test
+	void publishedProfileControlsLiveInstallValidationAndCaps() {
+		Map<PbUpgradeType, Integer> installed = new EnumMap<>(PbUpgradeType.class);
+		installed.put(PbUpgradeType.PRODUCTIVITY, 4);
+		try {
+			BalanceConfig.publish(new BalanceConfig.Update(BalanceConfig.Rules.basic(), false));
+			assertFalse(BalanceConfig.canInstall(PbUpgradeType.PRODUCTIVITY_2, installed));
+			assertEquals(4, BalanceConfig.pbUpgradeLimit(8));
+
+			BalanceConfig.publish(new BalanceConfig.Update(BalanceConfig.Rules.paradoxInfinity(), false));
+			assertTrue(BalanceConfig.canInstall(PbUpgradeType.PRODUCTIVITY_2, installed));
+			assertEquals(8, BalanceConfig.pbUpgradeLimit(4));
+		} finally {
+			BalanceConfig.reset();
+		}
+	}
+
+	@Test
 	void profileLimitsMapConfiguredValuesWithoutChangingThem() {
 		assertEquals(4, BalanceConfig.pbUpgradeLimit(BalancePreset.BASIC, 8));
 		assertEquals(8, BalanceConfig.pbUpgradeLimit(BalancePreset.PARADOX_INFINITY, 4));

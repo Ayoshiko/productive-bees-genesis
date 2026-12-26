@@ -46,7 +46,14 @@ class UselessRecipeAdapterMixinTest {
 
 		String inputs = Files.readString(Path.of("tools/forge_optional_compile_inputs.json"));
 		assertTrue(inputs.contains("\"version\": \"20.2.5.6\"")
-				&& inputs.contains("\"id\": \"useless_mod\""),
-				"The pinned compile API must match the runtime-tested Useless Mod version");
+				&& inputs.contains("\"id\": \"useless_mod\"")
+				&& inputs.contains("some-useless-things-1401600/10109291/"),
+				"The pinned compile API must match CurseForge file 10109291 used by the runtime profile");
+
+		String gradle = Files.readString(Path.of("build.gradle"));
+		assertTrue(gradle.contains("runtimeOnly fg.deobf('curse.maven:some-useless-things-1401600:10109291')"),
+				"Both opt-in Forge client profiles must install the official CurseForge release");
+		assertTrue(!gradle.contains("local:useless-core-port"),
+				"The official Useless Mod release does not require the legacy font-hook core");
 	}
 }

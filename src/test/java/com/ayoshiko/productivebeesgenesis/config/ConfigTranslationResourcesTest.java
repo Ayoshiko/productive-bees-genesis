@@ -64,9 +64,19 @@ class ConfigTranslationResourcesTest {
 	@Test
 	void customConfigScreenLabelsHaveStableTranslations() throws IOException {
 		Set<String> uiKeys = Set.of(
+				"productivebeesgenesis.config.title",
+				"productivebeesgenesis.config.client",
+				"productivebeesgenesis.config.common",
+				"productivebeesgenesis.config.gameplay",
+				"productivebeesgenesis.config.machines",
+				"productivebeesgenesis.config.capacities",
+				"productivebeesgenesis.config.back",
 				PREFIX + "smelting_compat",
 				PREFIX + "smelting_compat.button",
 				PREFIX + "smelting_compat.tooltip",
+				PREFIX + "balance.profile.selector.title",
+				PREFIX + "balance.profile.selector.select",
+				PREFIX + "balance.profile.selector.selected",
 				PREFIX + "filter_mode.disabled",
 				PREFIX + "filter_mode.blacklist",
 				PREFIX + "filter_mode.whitelist");
@@ -102,6 +112,9 @@ class ConfigTranslationResourcesTest {
 		for (ConfigDefinition definition : findConfigDefinitions()) {
 			keys.add(definition.translationKey() == null
 					? PREFIX + definition.leafName() : definition.translationKey());
+		}
+		for (BalancePreset preset : BalancePreset.values()) {
+			keys.add(preset.getTranslationKey());
 		}
 		// 等级项由 FactoryTierConfigValues 循环注册，源码扫描无法从参数中推断完整键集合。
 		keys.addAll(FactoryTierConfigValues.translationKeys(

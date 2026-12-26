@@ -31,7 +31,12 @@ minecraft {
 }
 repositories {
     flatDir { dirs 'libs' }
-    if (file('.cached-maven').isDirectory()) { maven { url = uri('.cached-maven') } }
+    if (file('.cached-maven').isDirectory()) {
+        maven {
+            url = uri('.cached-maven')
+            content { excludeGroup 'net.minecraft' }
+        }
+    }
     mavenCentral()
     maven { url = 'https://modmaven.dev/' }
     maven { url = 'https://api.modrinth.com/maven'; content { includeGroup 'maven.modrinth' } }
@@ -50,15 +55,16 @@ dependencies {
     jarJar('io.github.llamalad7:mixinextras-forge:0.5.5') { jarJar.ranged(it, '[0.5.5,)') }
     compileOnly files('libs/mixinextras-common-0.5.5.jar')
     runtimeOnly 'io.github.llamalad7:mixinextras-forge:0.5.5'
-    compileOnly fg.deobf('curse.maven:applied-energistics-2-223794:7148487')
-    compileOnly fg.deobf('curse.maven:applied-flux-965012:7072853')
+    // 编译 API 必须与可选客户端档案实际加载的 1.20.1 文件保持一致。
+    compileOnly fg.deobf('curse.maven:applied-energistics-2-223794:9357405')
+    compileOnly fg.deobf('local:AppliedFlux-1.20:1.3.7-forge')
     compileOnly fg.deobf('curse.maven:mekanism-extras-1026040:8247562')
-    compileOnly fg.deobf('curse.maven:evolved-mekanism-extras-1268159:8472135')
-    compileOnly fg.deobf('curse.maven:evolved-mekanism-1230085:7117024')
+    compileOnly fg.deobf('local:evolved-mekanism-extras:1.5.1-fix1')
+    compileOnly fg.deobf('local:EvolvedMekanism-1.20.1:1.2.1-fix4')
     compileOnly fg.deobf('maven.modrinth:jade:xJQHCmWJ')
     compileOnly fg.deobf('maven.modrinth:kubejs:hVR2xUSr')
     compileOnly fg.deobf('maven.modrinth:rhino:uNALdylI')
-    compileOnly fg.deobf('curse.maven:jei-238222:7037120')
+    compileOnly fg.deobf('curse.maven:jei-238222:9882487')
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
     annotationProcessor files('libs/mixinextras-common-0.5.5.jar')
 }
@@ -67,19 +73,27 @@ sourceSets.main.resources.srcDir 'src/generated/resources'
 // Its classes must never be included in our main JAR or runtime classpath.
 sourceSets {
     jdteApi { java.srcDir 'src/compatApi/jdte' }
-    // 将 Forge 回归测试与保留的 NeoForge 1.21.1 测试源码隔离。
-    // 只接入明确兼容 Forge 的蜜蜂槽 GUI 几何回归，不把其余 NeoForge 测试误纳入 Forge 测试。
+    // Forge 专项测试自动纳入，仅从保留的 1.21 源树挑选已经在 1.20.1 验证的用例。
     forgeTest {
-        java.srcDir 'src/forgeTest/java'
-        java.srcDir 'src/test/java'
-        java.include '**/UselessRecipeAdapterMixinTest.java', '**/ApiaryBeeSlotGeometryTest.java'
-        compileClasspath += sourceSets.main.output
-        runtimeClasspath += sourceSets.main.output
+        def sharedRoot = project.file('src/test/java').toPath()
+        def sharedTests = ['ApiaryBeeSlotGeometryTest.java', 'BalanceConfigTest.java',
+                           'ApiaryEnergyMathTest.java', 'ApiaryFlushPolicyTest.java',
+                           'ApiaryPbUpgradeNbtMigratorTest.java', 'ApiaryUpgradeFormulaTest.java',
+                           'BeeWorkConditionEvaluatorTest.java', 'OrderedSlotIndexTest.java',
+                           'BeeProductivityGeneTest.java', 'ApiaryBatchUpgradeSnapshotTest.java',
+                           'ConfigTranslationResourcesTest.java', 'ClientConfigMigrationServiceTest.java',
+                           'ModMetadataTest.java'] as Set
+        java.srcDir sharedRoot.toFile()
+        java.exclude { entry -> !entry.directory && entry.file.toPath().startsWith(sharedRoot)
+                && !sharedTests.contains(entry.name) }
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
     }
 }
 dependencies {
     compileOnly sourceSets.jdteApi.output
     forgeTestImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    forgeTestImplementation 'com.google.code.gson:gson:2.10.1'
     forgeTestRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
 }
 tasks.register('forgeTest', Test) {
@@ -109,11 +123,11 @@ apply from: 'gradle/compact-release.gradle'
 
 // Local integration smoke run; these dependencies are never bundled.
 if (project.hasProperty('portCompatSmoke')
-        || project.hasProperty('portSmoke')
+        || (project.hasProperty('portSmoke') && !project.hasProperty('portSmokeNoAe2'))
         || project.hasProperty('portClientSmoke')) {
     dependencies {
-        runtimeOnly fg.deobf('curse.maven:applied-energistics-2-223794:7148487')
-        runtimeOnly fg.deobf('local:useless-port:20.2.5.6')
+        runtimeOnly fg.deobf('curse.maven:applied-energistics-2-223794:9357405')
+        runtimeOnly fg.deobf('curse.maven:some-useless-things-1401600:10109291')
         runtimeOnly fg.deobf('maven.modrinth:guideme:i7Tp1AHw')
     }
 }
@@ -121,14 +135,120 @@ if (project.hasProperty('portCompatSmoke')
 // Opt-in local client profile for installed optional integrations. These
 // dependencies are never part of the published JAR or ordinary run configs.
 if (project.hasProperty('portClientAllIntegrations')) {
+    def portClientAllIntegrationsDirectory = providers.gradleProperty('portClientAllIntegrationsDir')
+            .map { project.file(it) }
+            .getOrElse(project.file('build/port-client-all-integrations'))
+    minecraft.runs.client {
+        workingDirectory portClientAllIntegrationsDirectory
+    }
     dependencies {
+        // Optional integration matrix mirrored from the 1.21.1 maintenance runtime with Forge 1.20.1 files.
+        runtimeOnly fg.deobf('curse.maven:applied-energistics-2-223794:9357405')
+        runtimeOnly fg.deobf('maven.modrinth:pNabrMMw:z8QXeyI0') // AE2 Wireless Terminals / WTLib
+        runtimeOnly fg.deobf('maven.modrinth:9s6osm5g:t8TXrZvZ') // Cloth Config required by WTLib
+        runtimeOnly fg.deobf('maven.modrinth:vvuO3ImH:IPQlZkz1') // Curios required by WTLib
+        runtimeOnly fg.deobf('maven.modrinth:uJ9afomy:VGhHOKsP') // AE2 Crystal Science
+        runtimeOnly fg.deobf('maven.modrinth:wug9w09r:CS9mvlhV') // ME Beam Former
+        runtimeOnly fg.deobf('maven.modrinth:guideme:i7Tp1AHw')
+        runtimeOnly fg.deobf('curse.maven:advancedae-1084104:8564205')
+        runtimeOnly fg.deobf('curse.maven:geckolib-388172:9842853')
+        runtimeOnly fg.deobf('curse.maven:ex-pattern-provider-892005:9304849')
+        runtimeOnly fg.deobf('curse.maven:glodium-957920:5226922')
+        runtimeOnly fg.deobf('curse.maven:extendedae-plus-1337639:9359711')
+        // EAEP 嵌入的配置库需要经过 ForgeGradle 映射后才能在开发客户端解析 Minecraft 符号。
+        runtimeOnly fg.deobf('curse.maven:configuration-444699:5840405')
+        runtimeOnly fg.deobf('curse.maven:jei-238222:9882487')
+        runtimeOnly fg.deobf('curse.maven:mezzconfig-1689768:9527933')
+        runtimeOnly fg.deobf('curse.maven:ae2-lightning-tech-1527395:9480274')
+        runtimeOnly fg.deobf('curse.maven:thunderbolt-core-1631756:9480153')
+        runtimeOnly fg.deobf('curse.maven:ldlib-626676:8830518')
+        runtimeOnly fg.deobf('curse.maven:patchouli-306770:7731017')
+        runtimeOnly fg.deobf('maven.modrinth:omnitools:Uvh2OntZ')
+        runtimeOnly fg.deobf('curse.maven:super-factory-manager-306935:8370236')
+        runtimeOnly fg.deobf('curse.maven:building-gadgets-2-298187:6850495')
+        runtimeOnly fg.deobf('curse.maven:applied-mekanistics-574300:7244744')
         runtimeOnly fg.deobf('curse.maven:iglee-library-541199:6987117')
+        runtimeOnly fg.deobf('curse.maven:mekanism-generators-268566:6552914')
+        runtimeOnly fg.deobf('curse.maven:mekanism-additions-345425:6552913')
+        runtimeOnly fg.deobf('curse.maven:mekanism-tools-268567:6552915')
         runtimeOnly fg.deobf('curse.maven:mekanism-extras-1026040:8247562')
-        runtimeOnly fg.deobf('curse.maven:evolved-mekanism-1230085:7117024')
-        runtimeOnly fg.deobf('curse.maven:evolved-mekanism-extras-1268159:8472135')
-        runtimeOnly fg.deobf('curse.maven:applied-flux-965012:7072853')
-        runtimeOnly fg.deobf('curse.maven:jei-238222:7037120')
+        runtimeOnly fg.deobf('local:evolved-mekanism-extras:1.5.1-fix1')
+        runtimeOnly fg.deobf('maven.modrinth:qDJXZJTz:PQ3IlR98') // Mekanism More Machine
+        runtimeOnly fg.deobf('local:EvolvedMekanism-1.20.1:1.2.1-fix4')
+        runtimeOnly fg.deobf('local:AppliedFlux-1.20:1.3.7-forge')
+        // Official CurseForge Useless Mod 20.2.5.6 for Forge 1.20.1 (file 10109291).
+        runtimeOnly fg.deobf('curse.maven:some-useless-things-1401600:10109291')
+        runtimeOnly fg.deobf('curse.maven:just-dire-things-forge-1533501:9737137')
+        runtimeOnly fg.deobf('maven.modrinth:UhW5uCKw:eoUaDkZf')
+        runtimeOnly fg.deobf('maven.modrinth:lhGA9TYQ:1MKTLiiG')
+        runtimeOnly fg.deobf('local:jdte:0.5.9-Fix')
+        runtimeOnly fg.deobf('local:kubejs-forge:2001.6.5-build.16')
+        runtimeOnly fg.deobf('local:rhino-forge:2001.2.3-build.10')
         runtimeOnly fg.deobf('maven.modrinth:jade:xJQHCmWJ')
+    }
+}
+
+// NeoECOAE 20.5.10 requires Forge 47.4.10 or newer. Combine this with
+// -PportClientAllIntegrations -Pforge_version=47.4.10 for its dedicated run.
+if (project.hasProperty('portClientNeoEcoAe')) {
+    dependencies {
+        runtimeOnly fg.deobf('curse.maven:neo-eco-ae-extension-1460639:9733702')
+    }
+}
+
+if (project.hasProperty('portClientSmoke') && project.hasProperty('portOculusPack')) {
+    repositories { flatDir { dirs project.property('portOculusLibs') } }
+    dependencies {
+        runtimeOnly fg.deobf('local:oculus-port:1.8.0')
+        runtimeOnly fg.deobf('local:embeddium-port:0.3.31')
+    }
+    minecraft.runs.client {
+        property 'genesis.smoke.oculusPack', project.property('portOculusPack').toString()
+    }
+}
+
+if (project.hasProperty('portSmoke') && project.hasProperty('portLightningSmoke')) {
+    if (project.hasProperty('portSmokeNoAe2')) throw new GradleException('AE2LT requires AE2')
+    dependencies {
+        runtimeOnly fg.deobf('curse.maven:ae2-lightning-tech-1527395:9480274')
+        runtimeOnly fg.deobf('curse.maven:thunderbolt-core-1631756:9480153')
+    }
+    minecraft.runs.server { property 'genesis.smoke.lightning', 'true' }
+}
+
+if (project.hasProperty('portMachineSmoke') && project.hasProperty('portSmoke')) {
+    dependencies {
+        runtimeOnly fg.deobf('curse.maven:patchouli-306770:7731017')
+        runtimeOnly fg.deobf('curse.maven:mekanism-extras-1026040:8247562')
+        runtimeOnly fg.deobf('local:evolved-mekanism-extras:1.5.1-fix1')
+        runtimeOnly fg.deobf('local:EvolvedMekanism-1.20.1:1.2.1-fix4')
+        runtimeOnly fg.deobf('curse.maven:iglee-library-541199:6987117')
+    }
+}
+
+if (project.hasProperty('portSmoke') && project.hasProperty('portProjectESmoke')) {
+    dependencies {
+        runtimeOnly fg.deobf('local:projecte-port:1.20.1')
+        if (project.hasProperty('portExpansionVersion')) {
+            runtimeOnly fg.deobf("local:projectexpansion-1.20.1:${project.property('portExpansionVersion')}")
+        }
+    }
+}
+
+if (project.hasProperty('portSmoke') && project.hasProperty('portSoulSmoke')) {
+    dependencies {
+        runtimeOnly fg.deobf('local:industrial-foregoing-souls-1.20.1:1.0.9')
+        runtimeOnly fg.deobf('local:industrial-foregoing-1.20.1:3.5.22')
+        runtimeOnly fg.deobf('local:titanium-1.20.1:3.8.37')
+    }
+}
+
+if (project.hasProperty('portSmoke') && project.hasProperty('portArsAirSmoke')) {
+    dependencies {
+        runtimeOnly fg.deobf('local:ars-port:1.20.1')
+        runtimeOnly fg.deobf('local:pneumatic-port:1.20.1')
+        runtimeOnly fg.deobf('maven.modrinth:vvuO3ImH:IPQlZkz1')
+        runtimeOnly fg.deobf('curse.maven:geckolib-388172:9842853')
     }
 }
 
@@ -137,6 +257,10 @@ if(project.hasProperty('portSmoke')) {
             .map { project.file(it) }
             .getOrElse(project.file('build/port-smoke'))
     def portSmokeStartedAt = System.currentTimeMillis()
+    def exampleMode = providers.gradleProperty('portExampleSmoke').getOrElse('')
+    if (!(exampleMode in ['', 'core', 'optional'])) {
+        throw new GradleException('Use -PportExampleSmoke=core or -PportExampleSmoke=optional')
+    }
     sourceSets {
         portSmoke {
             java.setSrcDirs(['src/portSmoke/java'])
@@ -147,12 +271,33 @@ if(project.hasProperty('portSmoke')) {
     minecraft.runs.server {
         workingDirectory portSmokeDirectory
         mods { genesis_port_smoke { source sourceSets.portSmoke } }
+        property 'genesis.smoke.noAe2', project.hasProperty('portSmokeNoAe2').toString()
+        property 'genesis.smoke.arsAir', project.hasProperty('portArsAirSmoke').toString()
+        if (exampleMode) property 'genesis.smoke.examples', exampleMode
+        if (project.hasProperty('portSmokeReload')) {
+            jvmArg '-Dgenesis.smoke.reload=true'
+        }
         args '--world', 'pbg-port-smoke'
     }
     tasks.named('processPortSmokeResources') { duplicatesStrategy = DuplicatesStrategy.EXCLUDE }
     tasks.register('preparePortSmoke', Copy) {
         from 'src/portSmoke/datapack'
         into new File(portSmokeDirectory, 'pbg-port-smoke/datapacks/pbg_smoke')
+    }
+    if (exampleMode) {
+        def examplePacks = (exampleMode == 'core' ? ['core'] : ['core', 'optional']).collect {
+            project.file("build/forge-examples/resource-bees-forge-1.20.1-${it}-datapack.zip")
+        }
+        tasks.register('preparePortExamples', Copy) {
+            from examplePacks
+            into new File(portSmokeDirectory, 'pbg-port-smoke/datapacks')
+            doFirst {
+                if (!examplePacks.every { it.isFile() }) {
+                    throw new GradleException('Run python examples/resource-bees/export_forge_1201.py first')
+                }
+            }
+        }
+        tasks.matching { it.name == 'runServer' }.configureEach { dependsOn 'preparePortExamples' }
     }
     tasks.register('verifyPortSmokeResult') {
         group = 'verification'
@@ -175,6 +320,7 @@ if(project.hasProperty('portSmoke')) {
 }
 
 if(project.hasProperty('portClientSmoke')) {
+    def clientSmokeStartedAt = System.currentTimeMillis()
     def clientSmokeDirectory = providers.gradleProperty('portClientSmokeDir')
             .map { project.file(it) }
             .getOrElse(project.file('build/port-client-smoke'))
@@ -189,12 +335,28 @@ if(project.hasProperty('portClientSmoke')) {
         workingDirectory clientSmokeDirectory
         mods { genesis_port_client_smoke { source sourceSets.portClientSmoke } }
         jvmArg '-Dmixin.debug.export=true'
+        jvmArg "-Dgenesis.smoke.forgeVersion=${forge_version}"
         args '--width','1280','--height','800'
     }
     tasks.named('processPortClientSmokeResources') {
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     }
+    tasks.register('verifyPortClientSmokeResult') {
+        group = 'verification'
+        description = '拒绝缺失、过期或失败的客户端探针报告。'
+        doLast {
+            def resultFile = new File(clientSmokeDirectory, 'port-client-smoke-result.json')
+            if (!resultFile.isFile() || resultFile.lastModified() < clientSmokeStartedAt) {
+                throw new GradleException("Port client smoke did not write a fresh result to $resultFile")
+            }
+            def report = new groovy.json.JsonSlurper().parse(resultFile)
+            if (report.passed != true || report.exitCode != 0 || report.forgeActual != forge_version) {
+                throw new GradleException("Port client smoke failed: " + (report.failure ?: 'invalid profile or exit code'))
+            }
+        }
+    }
     tasks.matching { it.name == 'runClient' }.configureEach {
+        finalizedBy 'verifyPortClientSmokeResult'
         dependsOn 'portClientSmokeClasses'
     }
 }

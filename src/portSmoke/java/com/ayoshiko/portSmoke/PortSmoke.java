@@ -4,13 +4,17 @@ import com.ayoshiko.productivebeesgenesis.apiary.BeeProductivityGene;
 import com.ayoshiko.productivebeesgenesis.api.resource.*;
 import com.ayoshiko.productivebeesgenesis.apiary.BeeSpawnEggHelper;
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
+import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.init.ModBlocks;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
 import com.ayoshiko.productivebeesgenesis.util.CentrifugeRecipeIndex;
+import com.ayoshiko.productivebeesgenesis.util.RecipeReloadRetryManager;
 import com.ayoshiko.productivebeesgenesis.port.*;
 import com.ayoshiko.productivebeesgenesis.resource.*;
 import com.google.gson.*;
+import com.electronwill.nightconfig.core.CommentedConfig;
+import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
 import cy.jdkdigital.productivebees.init.ModItems;
 import io.netty.buffer.Unpooled;
 import mekanism.api.DataHandlerUtils;
@@ -23,7 +27,6 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.TicketType;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.inventory.TransientCraftingContainer;
@@ -38,6 +41,7 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.config.ConfigTracker;
 import java.nio.file.*;
 import java.util.*;
 
@@ -47,8 +51,9 @@ public final class PortSmoke {
  private static final int MAX_FUNCTIONAL_TICKS = 2_400;
  private static final int MAX_RECIPE_INDEX_WAIT_TICKS = 200;
  private static final int MAX_CHUNK_UNLOAD_TICKS = 400;
- private static final int FORCED_TICKET_DISTANCE = 2;
+ private static final BlockPos RUNTIME_ORIGIN = new BlockPos(320, 110, 320);
  private static final ResourceLocation IRON_BEE = new ResourceLocation("productivebees", "iron");
+ private static final ResourceLocation RESOURCE_BEE = new ResourceLocation("productivebees", "diamond");
  private static final ResourceLocation IRON_CENTRIFUGE_RECIPE =
          new ResourceLocation("productivebees", "centrifuge/raw_materials/honeycomb_iron");
 
@@ -59,29 +64,46 @@ public final class PortSmoke {
  private BlockPos smokeOrigin;
  private TileEntityMekApiary smokeApiary;
  private TileEntityMekCentrifuge smokeCentrifuge;
+ private TileEntityMekCentrifuge resourceCentrifuge;
+ private final MyriadMachinePortSmoke myriad = new MyriadMachinePortSmoke();
  private int functionalTicks;
  private int recipeIndexWaitTicks;
  private int unloadTicks;
  private boolean awaitingRecipeIndex;
  private boolean awaitingRuntimeChecks;
  private boolean awaitingChunkUnload;
+ private boolean sawChunkUnload;
 
  public PortSmoke(){
   report.add("checks", checks);
   MinecraftForge.EVENT_BUS.addListener(this::started);
   MinecraftForge.EVENT_BUS.addListener(this::onServerTick);
+  MinecraftForge.EVENT_BUS.addListener(this::onChunkUnload);
+ }
+ private void onChunkUnload(net.minecraftforge.event.level.ChunkEvent.Unload event) {
+  if (awaitingChunkUnload && event.getLevel() == smokeLevel
+          && event.getChunk().getPos().equals(new ChunkPos(smokeOrigin))) sawChunkUnload = true;
  }
  private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
  private void started(ServerStartedEvent event){
   var server=event.getServer();var level=server.overworld();BlockPos pos=new BlockPos(0,110,0);
   try {
-   check(!ResourceRuntime.recipes(server).forBee(new ResourceLocation("productivebees:iron")).isEmpty(),"Resource recipe was not loaded from the 1.20 datapack directory");checks.add("native resource recipe registration and datapack loading");
+   if (Boolean.getBoolean("genesis.smoke.reload")) {
+    smokeLevel = level;
+    smokeOrigin = RUNTIME_ORIGIN;
+    verifySavedMachines();
+    checks.add("fresh server recovered saved bee, comb, honey and exact resource account from disk");
+    finish(server);
+    return;
+   }
+   check(!ResourceRuntime.recipes(server).forBee(RESOURCE_BEE).isEmpty(),"Resource recipe was not loaded from the 1.20 datapack directory");checks.add("native resource recipe registration and datapack loading");
    check(server.getAdvancements().getAdvancement(new ResourceLocation("productivebeesgenesis:recipes/gene_type_only_upgrade"))!=null,"Upgrade advancement did not load");checks.add("native upgrade recipes and advancements");
    var document=com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerReader.snapshot(server,new ResourceLocation("productivebees:iron")).document();
    com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCompiler.validate(document,server);
    var exported=com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerCompiler.files(Map.of("productivebees:iron",document.toString()));
    check(exported.keySet().stream().noneMatch(path->path.contains("/recipe/"))&&exported.keySet().stream().anyMatch(path->path.contains("/recipes/")),"Designer exported the wrong recipe directory");checks.add("existing 1.20 bee authoring, validation and datapack export");
    reviewRegressions(server, document, checks);
+   CraftingSafetyPortSmoke.verify(level, checks);
    var id=new ResourceLocation("genesis_port_smoke:network");
    var source=JsonParser.parseString("{\"bee\":\"productivebees:iron\",\"outputs\":[{\"kind\":\"energy\",\"energy_type\":\"FE\",\"amount\":\"64\"}]}").getAsJsonObject();
    var recipe=ResourceProductionRecipe.SERIALIZER.fromJson(id,source);
@@ -95,22 +117,32 @@ public final class PortSmoke {
    check(inventory.getStackInSlot(0).getCount()==3&&inventory.getStackInSlot(1).getCount()+inventory.getStackInSlot(2).getCount()==65,"Local output commit lost items");checks.add("local mixed output planning and commit");
    level.getChunkAt(pos);level.setBlockAndUpdate(pos,ModBlocks.MEK_APIARY.get().defaultBlockState());var host=level.getBlockEntity(pos);
    ((mekanism.common.lib.security.ISecurityTile)host).setOwnerUUID(UUID.randomUUID());var state=ResourceHiveHost.ensureMechanical(host);check(state!=null,"Mechanical resource host was not bound");
-   var reservation=ResourceHostApi.reservePrepared(host,new ResourceLocation("productivebees:iron"),1,1,0,sample->new CompoundTag());check(reservation.isPresent(),"Resource reservation was rejected");try(var transaction=reservation.orElseThrow()){transaction.execute(()->{});}
+   var reservation=ResourceHostApi.reservePrepared(host,RESOURCE_BEE,1,1,0,sample->new CompoundTag());check(reservation.isPresent(),"Resource reservation was rejected");try(var transaction=reservation.orElseThrow()){transaction.execute(()->{});}
    check(state.account(host).available().getOrDefault(ResourceTypes.FE,0L)==64,"Production did not credit the account exactly once");
    state.setNativeOutput(host,ResourceNativeType.ENERGY,ResourceSideConfig.ALL_SIDES,false);
    var energy=host.getCapability(ForgeCapabilities.ENERGY,Direction.NORTH).orElseThrow(()->new AssertionError("Native FE output missing"));
    check(energy.getEnergyStored()==64,"Native capability returned the work battery instead of resource FE");check(energy.extractEnergy(13,true)==13&&energy.getEnergyStored()==64,"Simulation debited FE");check(energy.extractEnergy(13,false)==13&&energy.getEnergyStored()==51,"Native FE extraction lost or duplicated credit");checks.add("resource reservation, account credit and Forge FE capability");
-   ApiaryUpgradePortSmoke.verifyRedstoneStateSurvivesUpgrade(server,level,pos);checks.add("apiary redstone state survives a live Mekanism tier upgrade");
-   if(ModList.get().isLoaded("useless_mod")){
-    var manager=com.sorrowmist.useless.content.recipe.AlloyFurnaceRecipeManager.getInstance();
-    var adapter=manager.getRegisteredAdapters().stream().filter(a->manager.getAdapterSourceId(a).equals("productivebeesgenesis")).findFirst().orElseThrow(()->new AssertionError("Local Useless adapter was not registered"));
-    var bridge=(com.ayoshiko.productivebeesgenesis.mek.ae2.UselessResourceRecipes.Centrifuging)adapter;
-    check(bridge.getGeneratedRecipes(level).size()>0,"Useless RecipeHolder source enumeration failed");checks.add("Useless 20.2.5.6 adapter registration and source enumeration");
-    var nativeKey=appeng.api.stacks.AEItemKey.of(Items.DIAMOND);var key=ResourceKey.aeKey(nativeKey.getType().getId(),nativeKey.getId(),nativeKey.toTag());
-    var conversion=new ResourceCentrifugeRecipe(new ResourceLocation("productivebees:iron"),List.of(new ResourceProductionRecipe.Output(key,4,1)),20,false);
-    var converted=bridge.convertAll(new com.sorrowmist.useless.compat.forge1201.recipe.RecipeHolder<>(new ResourceLocation("genesis_port_smoke:useless"),conversion),level);
-    check(converted.size()==2&&converted.stream().allMatch(result->result.keyOutputs().stream().anyMatch(output->output.what().equals(nativeKey)&&output.amount()>0)),"Useless native ME outputs could not be built");checks.add("Useless comb/block recipe construction with native ME outputs");
+   if (ModList.get().isLoaded("projecte")) ProjectEPortSmoke.verify(level, pos, checks);
+   if (Boolean.getBoolean("genesis.smoke.lightning")) {
+    check(ModList.get().isLoaded("ae2lt"), "Missing AE2 Lightning Tech");
    }
+   if (ModList.get().isLoaded("ae2lt")) LightningPortSmoke.verify(level, checks);
+   if (Boolean.getBoolean("genesis.smoke.arsAir")) {
+    check(ModList.get().isLoaded("ars_nouveau") && ModList.get().isLoaded("pneumaticcraft"), "Missing Ars or PneumaticCraft");
+    ArsAirPortSmoke.verify(level, checks);
+   } else if (!ModList.get().isLoaded("ars_nouveau") && !ModList.get().isLoaded("pneumaticcraft")) {
+    MissingArsAirPortSmoke.verify(level, checks);
+   }
+   if (ModList.get().isLoaded("industrialforegoingsouls")) {
+    check(level.setChunkForced(0, 0, true), "Soul test chunk was already force loaded");
+    SoulPortSmoke.prepare(level);
+   }
+   ApiaryUpgradePortSmoke.verifyRedstoneStateSurvivesUpgrade(server,level,pos);checks.add("apiary redstone state survives a live Mekanism tier upgrade");
+   boolean noAe2 = Boolean.getBoolean("genesis.smoke.noAe2");
+   check(ModList.get().isLoaded("ae2") != noAe2 && ModList.get().isLoaded("useless_mod") != noAe2,
+           "Unexpected AE2 or Useless runtime dependencies");
+   if (noAe2) checks.add("dedicated server loaded without AE2 or Useless Mod");
+   else UselessPortSmoke.verify(level, checks);
    smokeServer = server;
    smokeLevel = level;
    awaitingRecipeIndex = true;
@@ -122,10 +154,10 @@ public final class PortSmoke {
  private void prepareRuntimeChecks(MinecraftServer server, ServerLevel level) {
   smokeServer = server;
   smokeLevel = level;
-  smokeOrigin = new BlockPos(320, 110, 320);
+  smokeOrigin = RUNTIME_ORIGIN;
   ChunkPos testChunk = new ChunkPos(smokeOrigin);
-  level.getChunkSource().addRegionTicket(TicketType.FORCED, testChunk,
-          FORCED_TICKET_DISTANCE, testChunk);
+  // A raw region ticket does not keep block entities ticking after 300 ticks without players.
+  check(level.setChunkForced(testChunk.x, testChunk.z, true), "Test chunk was already force loaded");
   level.getChunkAt(smokeOrigin);
 
   BlockPos apiaryPosition = smokeOrigin;
@@ -159,11 +191,19 @@ public final class PortSmoke {
   smokeCentrifuge = (TileEntityMekCentrifuge) level.getBlockEntity(centrifugePosition);
   var ironRecipe = level.getRecipeManager().byKey(IRON_CENTRIFUGE_RECIPE)
           .orElseThrow(() -> new AssertionError("The pinned Productive Bees iron-comb centrifuge recipe did not load"));
-  check(!ironRecipe.getIngredients().isEmpty(), "The iron-comb centrifuge recipe has no item ingredient");
-  var ironCombIngredient = ironRecipe.getIngredients().get(0);
+  check(ironRecipe instanceof CentrifugeRecipe, "The pinned iron recipe did not use the PB 12 centrifuge serializer");
+  // PB 12 exposes its actual input here and inherits Recipe.getIngredients()'s empty default.
+  var ironCombIngredient = ((CentrifugeRecipe) ironRecipe).ingredient;
+  check(ironCombIngredient != null && !ironCombIngredient.isEmpty(), "The iron-comb recipe has no input");
   ItemStack[] recipeInputs = ironCombIngredient.getItems();
   check(recipeInputs.length > 0, "The iron-comb centrifuge ingredient has no example item");
   ItemStack comb = recipeInputs[0].copy();
+  check(ironCombIngredient.test(comb) && IRON_BEE.equals(
+          com.ayoshiko.productivebeesgenesis.util.PbDataComponents.getBeeType(comb)),
+          "PB 12 iron recipe example lost the EntityTag bee type or failed its own ingredient");
+  check(CentrifugeRecipeIndex.get(IRON_BEE) != null, "Iron bee missing from the published recipe index");
+  check(ResourceRuntime.centrifugeAdmission(server, comb) == ResourceRuntime.CentrifugeAdmission.UNMANAGED,
+          "Ordinary PB fixture is shadowed by a resource recipe");
   report.addProperty("centrifugeRecipeInput", comb.toString());
   report.addProperty("centrifugeRecipeInputMatches", ironCombIngredient.test(comb));
   report.addProperty("centrifugeRecipeIndexContainsIronBee", CentrifugeRecipeIndex.get(IRON_BEE) != null);
@@ -176,19 +216,73 @@ public final class PortSmoke {
   check(receiveEnergy(smokeCentrifuge) > 0,
           "The registered centrifuge refused energy through every real Forge energy side");
 
+  var resourcePos = smokeOrigin.offset(4, 0, 0);
+  check(level.setBlockAndUpdate(resourcePos, ModBlocks.MEK_CENTRIFUGE.get().defaultBlockState()),
+          "Resource centrifuge could not be placed");
+  resourceCentrifuge = (TileEntityMekCentrifuge) level.getBlockEntity(resourcePos);
+  var resourceComb = ResourceRuntime.recipes(server).centrifugeForBee(RESOURCE_BEE).value().input(false);
+  check(ResourceRuntime.centrifugeAdmission(server, resourceComb) == ResourceRuntime.CentrifugeAdmission.READY
+          && !resourceCentrifuge.containsRecipe(resourceComb), "Ownerless machine accepted a managed comb");
+  resourceCentrifuge.setOwnerUUID(UUID.randomUUID());
+  check(resourceCentrifuge.containsRecipe(resourceComb), "Owned machine rejected a managed comb");
+  check(receiveEnergy(resourceCentrifuge) > 0, "Resource centrifuge refused work energy");
+  var state = ResourceHiveHost.ensureMechanical(resourceCentrifuge);
+  check(state != null, "Owned resource centrifuge failed to bind its account");
+  check(!ResourceManualOutput.canReceiveNeighbor(resourceCentrifuge, ResourceTypes.FE),
+          "Empty fixture unexpectedly had an FE receiver");
+  // AE2 checks for a real route even with manual input. Leave automatic ejection off so
+  // the account can be checked both after processing and after the chunk is reloaded.
+  check(level.setBlockAndUpdate(resourcePos.east(), ModBlocks.MEK_CENTRIFUGE.get().defaultBlockState()),
+          "Could not place the adjacent work battery");
+  state.setNativeOutput(resourceCentrifuge, ResourceNativeType.ENERGY, ResourceSideConfig.ALL_SIDES, false);
+  check(ResourceNativeOutput.canReceive(resourceCentrifuge, ResourceTypes.FE, Direction.EAST),
+          "Adjacent work battery could not accept the resource FE output");
+  check(state.account(resourceCentrifuge).available().isEmpty(), "New resource account was not empty");
+  resourceCentrifuge.inputSlot(0).setStack(resourceComb);
+  check(ItemStack.matches(resourceCentrifuge.inputSlot(0).getStack(), resourceComb)
+          && resourceComb.getCount() == 1, "Diamond comb was not stored intact before the first tick");
+  checks.add("ordinary PB and owner-gated resource centrifuge admission");
+  myriad.place(level, smokeOrigin.offset(7, 0, 0));
+
   report.addProperty("runtimeProfile", "Forge registered blocks, Productive Bees iron recipe, server tickers");
   report.addProperty("runtimeChunk", smokeOrigin.toShortString());
   awaitingRuntimeChecks = true;
+ }
+
+ // ConfigValue.set() on a live Forge config writes the entire TOML synchronously. Keep the
+ // high-frequency tank mode changes on the server thread and away from the file watcher.
+ private void verifyMachineVariants() throws Exception {
+  var spec = ModConfig.MACHINES_SERVER_SPEC;
+  var original = ConfigTracker.INSTANCE.configSets().get(net.minecraftforge.fml.config.ModConfig.Type.SERVER)
+          .stream().filter(config -> ModConfig.MACHINES_SERVER_FILE_NAME.equals(config.getFileName()))
+          .findFirst().orElseThrow(() -> new IllegalStateException("Missing " + ModConfig.MACHINES_SERVER_FILE_NAME))
+          .getConfigData();
+  check(original != null, "No machines server configuration loaded");
+  boolean multi = ModConfig.SERVER.mekCentrifugeMultiFluidTank.get();
+  var temporary = CommentedConfig.inMemory();
+  spec.correct(temporary);
+  try {
+   spec.setConfig(temporary);
+   if (ModList.get().isLoaded("ae2")) PatternPortSmoke.verify(smokeLevel, checks);
+   FactoryFluidPortSmoke.verifyBasic();
+   checks.add("basic centrifuge retires exact duplicates and holds conflicting native and legacy data through repacking");
+   FactoryFluidPortSmoke.verifyCrafting(smokeLevel);
+   checks.add("registered upgrade recipe preserves sparse tanks and local receipts, rejects conflicting layouts without consuming inputs");
+   MachineUpgradePortSmoke.run(smokeLevel);
+  } finally {
+   spec.setConfig(original);
+  }
+  check(ModConfig.SERVER.mekCentrifugeMultiFluidTank.get() == multi, "Tank mode leaked into the live config");
  }
 
  private void onServerTick(TickEvent.ServerTickEvent event) {
   if (event.phase != TickEvent.Phase.END || smokeServer == null || event.getServer() != smokeServer) return;
   try {
    if (awaitingRecipeIndex) {
-    if (!CentrifugeRecipeIndex.isCurrent(smokeServer.getRecipeManager())) {
+    if (!CentrifugeRecipeIndex.isCurrent(smokeServer.getRecipeManager()) || RecipeReloadRetryManager.hasPendingRetry()) {
      recipeIndexWaitTicks++;
      if (recipeIndexWaitTicks >= MAX_RECIPE_INDEX_WAIT_TICKS) {
-      throw new AssertionError("Centrifuge recipe index was not published after "
+      throw new AssertionError("Centrifuge index or deferred Myriad recipes still pending after "
               + MAX_RECIPE_INDEX_WAIT_TICKS + " server ticks");
      }
      return;
@@ -196,12 +290,39 @@ public final class PortSmoke {
     awaitingRecipeIndex = false;
     report.addProperty("recipeIndexReadyAfterTicks", recipeIndexWaitTicks);
     checks.add("centrifuge recipe index published for the server RecipeManager before runtime machine checks");
+    ExamplePackPortSmoke.verify(smokeLevel, checks);
+    AcquisitionPortSmoke.verify(smokeLevel, checks);
+    MyriadPortSmoke.verify(smokeLevel);
+    checks.add("Myriad cache publication and exact aggregated comb and block totals with missing templates");
+    PbIdentityPortSmoke.verify(smokeLevel, checks);
+    ApiaryProductionPortSmoke.verify(smokeLevel);
+    checks.add("mixed-cage gene treats, live apiary upgrade callbacks and reload of paid output under backpressure");
+    if (ModList.get().isLoaded("ae2")) {
+     Ae2CandidatePortSmoke.verify(smokeLevel);
+     checks.add("AE2 exact NBT variants, ambiguous legacy fingerprints, stock retry and resolved whitelist without rescans");
+     checks.add("AE2 partial returns, unresolved delivery and retired ME storage after capability changes and replacement");
+    }
+    verifyMachineVariants();
+    checks.add("same-tag sparse tanks merge once and partial local receipts settle against the original physical tank");
+    checks.add("byte and int inventory indices accepted, malformed and duplicate slots rejected without mutation");
+    checks.add("tier installers, pickaxe drops, workbench, placed cargo and tagged fluids");
+    if (ModList.get().isLoaded("ae2")) checks.add("wireless crafting grid retains the recipe after reopening");
     prepareRuntimeChecks(smokeServer, smokeLevel);
     return;
    }
 
    if (awaitingRuntimeChecks) {
     functionalTicks++;
+    if (!report.has("myriadRuntimeTicks") && myriad.verifyReady()) {
+     report.addProperty("myriadRuntimeTicks", functionalTicks);
+     checks.add("PB and Mek centrifuges each processed a real Myriad comb, producing a random comb and 100 mB honey");
+    }
+    if (functionalTicks == 12) {
+     ApiaryProductionPortSmoke.verifyDeferred(smokeLevel);
+     checks.add("quarantined honey only blocks honey production, while item-only paid cycles still settle");
+    }
+    // A full basic apiary battery may run out before the PB 12 occupation time elapses.
+    if (functionalTicks % 100 == 0 && !report.has("apiaryRuntimePassed")) receiveEnergy(smokeApiary);
     if (!report.has("apiaryRuntimePassed") && hasIronCombOutput(smokeApiary)) {
      check(smokeApiary.getBeeSlot(0).getBeeData() != null,
              "Apiary produced an iron comb without retaining its actual bee slot data");
@@ -218,11 +339,23 @@ public final class PortSmoke {
      report.addProperty("centrifugeRuntimeTicks", functionalTicks);
      checks.add("registered iron-comb recipe processed by the real centrifuge server ticker");
     }
-    if (report.has("apiaryRuntimePassed") && report.has("centrifugeRuntimePassed")) {
+    if (resourceCentrifuge.inputSlot(0).getStack().isEmpty()) {
+     verifyResourceOutput(resourceCentrifuge);
+     if (!report.has("resourceRuntimeTicks")) {
+      report.addProperty("resourceRuntimeTicks", functionalTicks);
+      checks.add("resource centrifuge consumed one diamond comb and credited exactly 32 FE without PB output");
+     }
+    }
+    if (report.has("apiaryRuntimePassed") && report.has("centrifugeRuntimePassed") && report.has("resourceRuntimeTicks")
+            && report.has("myriadRuntimeTicks")) {
+     check(myriad.verifyReady(), "Myriad outputs changed after the first verified cycle");
+     if (ModList.get().isLoaded("industrialforegoingsouls")) {
+      SoulPortSmoke.verify(smokeLevel, checks);
+      check(smokeLevel.setChunkForced(0, 0, false), "Failed to release soul test chunk");
+     }
      smokeServer.saveEverything(true, true, true);
      ChunkPos testChunk = new ChunkPos(smokeOrigin);
-     smokeLevel.getChunkSource().removeRegionTicket(TicketType.FORCED, testChunk,
-             FORCED_TICKET_DISTANCE, testChunk);
+     check(smokeLevel.setChunkForced(testChunk.x, testChunk.z, false), "Failed to release runtime chunk");
      awaitingRuntimeChecks = false;
      awaitingChunkUnload = true;
      return;
@@ -231,31 +364,26 @@ public final class PortSmoke {
      throw new AssertionError("Timed out waiting for real apiary and centrifuge output after "
              + MAX_FUNCTIONAL_TICKS + " server ticks. Current apiary bee state="
              + smokeApiary.getBeeSlot(0).getState() + ", centrifuge fluid="
-             + smokeCentrifuge.fluidOutputTank().getFluidAmount());
+             + smokeCentrifuge.fluidOutputTank().getFluidAmount() + ", " + myriad.state());
     }
     return;
    }
 
    if (awaitingChunkUnload) {
     unloadTicks++;
-    if (!smokeLevel.hasChunkAt(smokeOrigin)) {
-     smokeLevel.getChunkAt(smokeOrigin);
-     check(smokeLevel.getBlockEntity(smokeOrigin) instanceof TileEntityMekApiary,
-             "Saved apiary block entity did not reload from its world chunk");
-     check(smokeLevel.getBlockEntity(smokeOrigin.offset(2, 0, 0)) instanceof TileEntityMekCentrifuge,
-             "Saved centrifuge block entity did not reload from its world chunk");
-     smokeApiary = (TileEntityMekApiary) smokeLevel.getBlockEntity(smokeOrigin);
-     smokeCentrifuge = (TileEntityMekCentrifuge) smokeLevel.getBlockEntity(smokeOrigin.offset(2, 0, 0));
-     check(smokeApiary.getBeeSlot(0).getBeeData() != null && hasIronCombOutput(smokeApiary),
-             "Apiary bee identity or produced comb was lost through world chunk save/reload");
-     check(smokeCentrifuge.fluidOutputTank().getFluidAmount() >= 50,
-             "Centrifuge recipe fluid output was lost through world chunk save/reload");
+    if (sawChunkUnload && !smokeLevel.hasChunkAt(smokeOrigin)) {
+     check(ResourceOutputAccess.find(resourceCentrifuge) == null, "Unloaded resource machine still has output access");
+     report.addProperty("chunkUnloadTicks", unloadTicks);
+     verifySavedMachines();
      checks.add("apiary bee/output and centrifuge fluid survive world chunk save, unload and reload");
      awaitingChunkUnload = false;
      finish(smokeServer);
      return;
     }
     if (unloadTicks >= MAX_CHUNK_UNLOAD_TICKS) {
+     report.addProperty("chunkState", smokeLevel.getChunkSource().getChunkDebugData(new ChunkPos(smokeOrigin)));
+     report.addProperty("unloadEvent", sawChunkUnload);
+     smokeLevel.saveDebugReport(Files.createDirectories(Path.of("unload-debug")));
      throw new AssertionError("Runtime test chunk remained loaded after save for "
              + MAX_CHUNK_UNLOAD_TICKS + " server ticks, so disk-backed reload could not be verified");
     }
@@ -265,7 +393,36 @@ public final class PortSmoke {
   }
  }
 
- private static int receiveEnergy(TileEntityMekanism machine) {
+ private void verifySavedMachines() {
+  smokeLevel.getChunkAt(smokeOrigin);
+  var hive = smokeLevel.getBlockEntity(smokeOrigin);
+  var centrifuge = smokeLevel.getBlockEntity(smokeOrigin.offset(2, 0, 0));
+  var resource = smokeLevel.getBlockEntity(smokeOrigin.offset(4, 0, 0));
+  check(hive != smokeApiary && centrifuge != smokeCentrifuge && resource != resourceCentrifuge,
+          "Reload reused a previous machine instance");
+  check(hive instanceof TileEntityMekApiary apiary && apiary.getBeeSlot(0).getBeeData() != null
+          && hasIronCombOutput(apiary), "Saved apiary lost its bee or produced comb");
+  check(centrifuge instanceof TileEntityMekCentrifuge iron && iron.inputSlot(0).isEmpty()
+          && iron.fluidOutputTank().getFluidAmount() == 50
+          && iron.fluidOutputTank().getFluid().getFluid() == cy.jdkdigital.productivebees.init.ModFluids.HONEY.get(),
+          "Saved iron comb did not yield exactly 50 mB of honey");
+  check(resource instanceof TileEntityMekCentrifuge, "Saved resource centrifuge is missing");
+  verifyResourceOutput((TileEntityMekCentrifuge) resource);
+ }
+
+ private static void verifyResourceOutput(TileEntityMekCentrifuge machine) {
+  check(machine != null, "Resource centrifuge did not survive disk reload");
+  var state = ResourceHiveHost.existing(machine);
+  check(state != null, "Resource centrifuge lost its host binding");
+  var balances = state.account(machine).available();
+  check(balances.equals(Map.of(ResourceTypes.FE, 32L)), "Unexpected diamond comb credit: " + balances);
+  check(machine.inputSlot(0).getStack().isEmpty(), "Diamond comb remained after credit");
+  check(machine.fluidOutputTank().isEmpty() && machine.primaryOutputSlot(0).isEmpty()
+          && machine.secondaryOutputSlot(0).isEmpty() && machine.tertiaryOutputSlot(0).isEmpty(),
+          "Diamond comb produced PB items or fluid despite include_pb_outputs=false");
+ }
+
+ static int receiveEnergy(TileEntityMekanism machine) {
   for (Direction side : Direction.values()) {
    var capability = machine.getCapability(ForgeCapabilities.ENERGY, side);
    if (capability.isPresent()) {
