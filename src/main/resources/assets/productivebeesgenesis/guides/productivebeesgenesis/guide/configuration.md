@@ -43,7 +43,7 @@ navigation:
 
 离心机的 AE2 主动取料有服务器总开关，但每台机器默认仍需要玩家在 AE2 输入窗口单独开启，避免刚接上线就大量抽空网络。
 
-蜂箱的**基因小食补货**在每台机器的小食槽下方单独开启，默认关闭。先放入模板小食，它只从本机连接的在线 ME 网络提取物品及全部组件完全相同的小食；与离心机取料和蜂箱产物输出开关独立。详见[机械蜂箱](machines/apiary.md)。
+蜂箱的**基因小食补货**在每台机器的小食槽下方单独开启，默认关闭。先放入模板小食，它只从本机连接的在线 ME 网络提取物品和 NBT 都与模板相同的小食；与离心机取料和蜂箱产物输出开关独立。详见[机械蜂箱](machines/apiary.md)。
 
 ### 容量矩阵
 
@@ -75,15 +75,15 @@ navigation:
 
 蜜蜂的颜色、采蜜物品、繁殖食物和获得方式使用 PB 的 JSON。Genesis 增加 FE、化学品、魔源等产物配方。**扩展蜂也支持 PB 繁殖、物品转化、巢穴生成和钓鱼。**
 
-### 下载后直接试用
+### 在 Forge 1.20.1 中使用示例
 
-下载 [完整示例合集](https://github.com/Ayoshiko/productive-bees-genesis/releases/download/resource-bee-examples-1.1.0/resource-bees-all.zip)，里面有可运行文件、KubeJS 完整脚本和带注释参考。模组 JAR 不包含这些示例蜂。
+[上游示例合集](https://github.com/Ayoshiko/productive-bees-genesis/releases/download/resource-bee-examples-1.1.0/resource-bees-all.zip) 面向 Minecraft 1.21.1 和 PB 13。**请勿在 Forge 1.20.1 直接安装其中的数据包、资源包或脚本。** 模组 JAR 不包含这些示例蜂。
 
-1. 把 resource-bees-datapack.zip 放进存档的 datapacks。
-2. 把 resource-bees-resourcepack.zip 放进 resourcepacks，并在资源包菜单启用。
+1. 参考示例，在本版蜜蜂设计器里建立蜂种与配方，导出 Forge 1.20.1 数据包。
+2. 将导出的数据包放进存档的 `datapacks`。如有单独的 1.20.1 名称资源包，放进 `resourcepacks` 并启用。
 3. 重新进入世界，在 JEI 查看蜂蛋合成与蜜蜂用途。
 
-**带注释的 .jsonc 只供阅读，不能作为游戏 JSON 加载。** 直接修改无注释的 datapack 文件最方便。INSTALL.txt 是安装说明；EXAMPLES.json 列出每只蜂对应的文件。
+**带注释的 .jsonc 只供阅读，不能作为游戏 JSON 加载。** 通过 EXAMPLES.json 查找对应文件，手改时以本版导出的 .json 为模板。
 
 ### 从铜能量蜂开始
 
@@ -96,17 +96,17 @@ navigation:
 ### 做自己的蜂，需要改什么
 
 - **蜂种：** data/example/productivebees 中修改颜色、flowerItem 采蜜物品、breedingItem 繁殖食物。同种繁殖由 selfbreed 控制。
-- **获取：** data/example/recipe 中的 acquisition、bee_breeding、bee_conversion、bee_spawning、bee_fishing 分别对应合成、繁殖、转化、巢穴和钓鱼。
+- **获取：** `data/example/recipes` 中的 acquisition、bee_breeding、bee_conversion、bee_spawning、bee_fishing 分别对应合成、繁殖、转化、巢穴和钓鱼。
 - **产物：** resource_production 直接产资源；resource_centrifuging 从蜜脾产资源。amount 是带引号的正整数，chance 是 0～1 的数字。
 - **名称：** assets/productivebees/lang 的中英文文件。example:copper_energy 使用 entity.productivebees.copper_energy_bee。
 
-改名时一起改蜂种文件、所有配方中的蜂种 ID、加载条件和名称键。recipe 目录使用单数。详细 JSON 可复制 [README 教程](https://github.com/Ayoshiko/productive-bees-genesis/blob/main-neo/1.21.1/README_zh.md#扩展资源蜜蜂)。
+改名时一起改蜂种文件、所有配方中的蜂种 ID、加载条件和名称键。Forge 1.20.1 使用复数目录 `recipes`、`tags/items` 和 `tags/blocks`，加载条件写在 `conditions` 中。[上游 1.21.1 教程](https://github.com/Ayoshiko/productive-bees-genesis/blob/main-neo/1.21.1/README_zh.md#扩展资源蜜蜂) 可供对照字段。
 
 ### 繁殖、转化和其他获取
 
-繁殖配方修改 parent1、parent2 和 offspring；两只亲本分别喂它们自己的繁殖食物。转化配方修改 source、result、item 和 chance，再用指定物品对源蜜蜂操作。
+繁殖配方修改 parent1、parent2 和 offspring。PB 12 的 `offspring` 是数组，即使只有一个子代也要保留方括号。两只亲本分别喂它们自己的繁殖食物。转化配方设置 source、result、item 和 chance。`bee_conversion` 在 PB 12 原生 JSON 中使用整数百分比，例如 `50` 表示 50%。在设计器里同一概率填 `0.5`。用指定物品右键源蜜蜂即可尝试转化。
 
-扩展铜能量蜂提供巢穴示例，水容器蜂提供河流钓鱼示例。它们使用普通 PB 配方类型，只是目标蜂种换成扩展蜂。
+扩展铜能量蜂提供巢穴示例，水容器蜂提供河流钓鱼示例。巢穴配方的 `results` 数组中，每项都用 `bee` 指定蜂种，例如 `{"bee":"example:copper_energy"}`。
 
 引用示例亲本时，记得同时安装亲本文件，或改成整合包已有蜜蜂。使用可选模组的蜂还要修改 modid 加载条件。
 
@@ -122,7 +122,7 @@ pb_copper 展示颜色、花粉、初始基因、体型、速度、攻击、繁�
 
 hydrogen 用铁锭采蜜。保留蜂种、hydrogen_honeycomb 和 hydrogen_centrifuging 三个文件：机械蜂箱产氢气蜜脾，Genesis 机械离心机产氢气。
 
-离心配方中改 kind、资源 id、amount 和 processing_time。20 游戏刻约一秒。蜜脾组件 productivebees:bee_type 必须与蜂种一致。
+离心配方中改 kind、资源 id、amount 和 processing_time。20 游戏刻约一秒。可配置蜜脾的 NBT 中，`EntityTag.type` 必须与蜂种 ID 一致。需要匹配蜂种时使用 `forge:nbt` 原料。
 
 energy 直接产 FE，energy_comb 先产蜜脾。mixed 同时产普通物品与 FE；combined 配合 include_pb_outputs 和普通 PB 离心配方同时出两种产物。
 
@@ -133,7 +133,7 @@ energy 直接产 FE，energy_comb 先产蜜脾。mixed 同时产普通物品与 
 - experience：附魔之瓶；lightning：闪电坍缩矩阵。
 - ae_key：钻石，展示通用 AE2 资源键产物。
 
-只安装需要的例子。缺少所需模组时，对应蜂种和配方不会出现。各资源的完整字段见下载包和 README。
+按需移植示例，并确认对应模组在当前整合包中可用。各资源字段可参考上游合集和 README。
 
 ### 装有资源的容器作为花源
 
@@ -143,7 +143,7 @@ container_ae_key 要求真实 ME 物品元件内至少有 16 颗钻石。**采�
 
 ### 使用 KubeJS
 
-也可复制合集中的 kubejs 目录：data 是蜂种和标签，assets 是名称，server_scripts/genesis_resource_bees.js 注册全部获取与产物配方。
+也可以从本版蜜蜂设计器导出 KubeJS 包。将导出的 `kubejs` 目录合并到游戏实例中。`data` 存放蜂种和标签，`assets` 存放名称，`server_scripts/bee_designer` 下的脚本注册配方。
 
 数据包和完整脚本选一种安装，不要重复。已有配方修改后 /reload；新增蜂种后重新进入世界。带注释的参考文件不要放进 data。
 

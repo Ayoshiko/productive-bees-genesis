@@ -177,3 +177,4 @@ The five independent Custom rules:
 - Full centrifuge interface: [Mekanism Centrifuge](../machines/centrifuge.md)
 - Detailed behavior and recipes for all five addon upgrades: [Upgrade and Automation Details](automation.md)
 - Config entries for limits and balance: [Configuration](../configuration.md)
+  - productivebeesgenesis:time_2_upgrade

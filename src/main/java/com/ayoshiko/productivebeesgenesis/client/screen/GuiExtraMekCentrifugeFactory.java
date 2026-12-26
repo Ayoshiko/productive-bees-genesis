@@ -144,6 +144,7 @@ public class GuiExtraMekCentrifugeFactory
 	private void addMultiFluidTab() {
 		if (multiFluidTanksTab == null) {
 			multiFluidTanksTab = addRenderableWidget(new GuiMultiFluidTanksTab<>(this, tile, () -> multiFluidTanksTab));
+			multiFluidTanksTab.restorePinnedWindow(true);
 		}
 	}
 
@@ -211,7 +212,7 @@ public class GuiExtraMekCentrifugeFactory
 	@Override
 	protected void drawForegroundText(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY) {
 		renderTitleText(guiGraphics);
-		guiGraphics.drawString(getFont(), playerInventoryTitle, inventoryLabelX, inventoryLabelY, screenTextColor(), false);
+		guiGraphics.drawString(getFont(), playerInventoryTitle, inventoryLabelX, inventoryLabelY, titleTextColor(), false);
 		super.drawForegroundText(guiGraphics, mouseX, mouseY);
 	}
 }

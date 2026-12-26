@@ -170,8 +170,9 @@ public final class GuiResourceSideConfigPage extends GuiElement {
             deactivate();
             return;
         }
+        // Reattach a preserved page after returning from JEI, even if its session is still live.
+        ResourceMachinePanel.openedSides(this);
         if (!subscribed) {
-            ResourceMachinePanel.openedSides(this);
             session = UUID.randomUUID();
             subscribed = true;
             nextQuery = 0;
@@ -190,7 +191,9 @@ public final class GuiResourceSideConfigPage extends GuiElement {
     void deactivate() {
         if (!subscribed) return;
         subscribed = false;
-        ForgeNetwork.sendToServer(new ResourceSideConfigSync.Close(request()));
+        if (Minecraft.getInstance().getConnection() != null) {
+            ForgeNetwork.sendToServer(new ResourceSideConfigSync.Close(request()));
+        }
         ResourceMachinePanel.closedSides(this);
         config = null;
         editable = false;

@@ -1,7 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.network;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.Optional;
@@ -41,15 +42,6 @@ public record SetAeInputFilterEntryPayload(
 		this(pos, beeType, Optional.empty(), isBlock, slotIndex, operation);
 	}
 
-	/**
-	 * beeType 编解码器 — 显式限制 256 字节，防止恶意客户端发送超长字符串占用内存。
-	 * <br/>
-	 * 不直接使用 {@link ResourceLocation#STREAM_CODEC}（隐式 1MB 上限过大），
-	 * 改用 {@link ByteBufCodecs#stringUtf8(int)} 限制 256 字节（ResourceLocation
-	 * 由 namespace:path 组成，256 字节足够覆盖合法值），再通过 map 在 String 与
-	 * ResourceLocation 间转换。
-	 */
-
 	/** 操作类型枚举 */
 	public enum OperationType {
 		/** 在 slotIndex 位置放置条目 */
@@ -79,15 +71,28 @@ public record SetAeInputFilterEntryPayload(
 		}
 	}
 
-    public static SetAeInputFilterEntryPayload decode(net.minecraft.network.FriendlyByteBuf buf) {
-        return new SetAeInputFilterEntryPayload(buf.readBlockPos(), buf.readBoolean() ? java.util.Optional.ofNullable(ResourceLocation.tryParse(buf.readUtf(256))) : java.util.Optional.empty(), buf.readBoolean() ? java.util.Optional.ofNullable(buf.readUtf(4096)) : java.util.Optional.empty(), buf.readBoolean(), buf.readVarInt(), buf.readEnum(OperationType.class));
-    }
-    public void encode(net.minecraft.network.FriendlyByteBuf buf) {
-                buf.writeBlockPos(pos);
-        buf.writeBoolean(beeType.isPresent()); beeType.ifPresent(v -> { buf.writeUtf(v.toString(), 256); });
-        buf.writeBoolean(directKey.isPresent()); directKey.ifPresent(v -> { buf.writeUtf(v, 4096); });
-        buf.writeBoolean(isBlock);
-        buf.writeVarInt(slotIndex);
-        buf.writeEnum(operation);
-    }
+	public static SetAeInputFilterEntryPayload decode(FriendlyByteBuf buf) {
+		BlockPos pos = buf.readBlockPos();
+		Optional<ResourceLocation> beeType = Optional.empty();
+		if (buf.readBoolean()) {
+			ResourceLocation key = ResourceLocation.tryParse(buf.readUtf(NetworkSecurityConstants.MAX_BEE_TYPE_KEY_LENGTH));
+			if (key == null) throw new DecoderException("Invalid bee type");
+			beeType = Optional.of(key);
+		}
+		Optional<String> directKey = buf.readBoolean()
+				? Optional.of(buf.readUtf(NetworkSecurityConstants.MAX_AE_ITEM_FINGERPRINT_LENGTH)) : Optional.empty();
+		return new SetAeInputFilterEntryPayload(pos, beeType, directKey, buf.readBoolean(), buf.readVarInt(),
+				PacketIO.readEnum(buf, OperationType.VALUES));
+	}
+
+	public void encode(FriendlyByteBuf buf) {
+		buf.writeBlockPos(pos);
+		buf.writeBoolean(beeType.isPresent());
+		beeType.ifPresent(v -> buf.writeUtf(v.toString(), NetworkSecurityConstants.MAX_BEE_TYPE_KEY_LENGTH));
+		buf.writeBoolean(directKey.isPresent());
+		directKey.ifPresent(v -> buf.writeUtf(v, NetworkSecurityConstants.MAX_AE_ITEM_FINGERPRINT_LENGTH));
+		buf.writeBoolean(isBlock);
+		buf.writeVarInt(slotIndex);
+		buf.writeEnum(operation);
+	}
 }

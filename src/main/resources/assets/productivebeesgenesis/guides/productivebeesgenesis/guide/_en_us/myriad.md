@@ -3,10 +3,7 @@ navigation:
   parent: getting_started/index.md
   title: Myriad Creations Bee
   icon: "productivebees:spawn_egg_configurable_bee"
-  icon_components:
-    "minecraft:entity_data":
-      id: "productivebees:configurable_bee"
-      type: "productivebees:myriadcreations"
+  icon_nbt: "{EntityTag:{id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}}"
   position: 2
 item_ids:
   - productivebees:spawn_egg_configurable_bee
@@ -15,14 +12,14 @@ item_ids:
 ---
 # Myriad Creations Bee
 
-<ItemImage id="productivebees:spawn_egg_configurable_bee" components="minecraft:entity_data={id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}" scale="2" />
+<ItemImage id="productivebees:spawn_egg_configurable_bee" tag="{EntityTag:{id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}}" scale="2" />
 
 Myriad Creations selects an allowed registered resource-bee type for each output, then resolves that bee's real advanced-beehive product. Most bees use a typed configurable comb; bees with independent comb items, such as Ghostly, Milky, and Powdery, keep their own real comb.
 
 <ItemGrid>
-  <ItemIcon id="productivebees:configurable_honeycomb" components="productivebees:bee_type='productivebees:myriadcreations'" />
-  <ItemIcon id="productivebees:configurable_comb" components="productivebees:bee_type='productivebees:myriadcreations'" />
-  <ItemIcon id="productivebees:spawn_egg_configurable_bee" components="minecraft:entity_data={id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}" />
+  <ItemIcon id="productivebees:configurable_honeycomb" tag="{EntityTag:{type:'productivebees:myriadcreations'}}" />
+  <ItemIcon id="productivebees:configurable_comb" tag="{EntityTag:{type:'productivebees:myriadcreations'}}" />
+  <ItemIcon id="productivebees:spawn_egg_configurable_bee" tag="{EntityTag:{id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}}" />
 </ItemGrid>
 
 ## Survival acquisition
@@ -45,7 +42,7 @@ Use the localized search-and-select editor when possible. Registry IDs such as `
 
 ## Typed combs and blocks
 
-<ItemImage id="productivebees:configurable_honeycomb" components="productivebees:bee_type='productivebees:myriadcreations'" scale="2" />
+<ItemImage id="productivebees:configurable_honeycomb" tag="{EntityTag:{type:'productivebees:myriadcreations'}}" scale="2" />
 
 For configurable combs, normal machine and network transport preserves bee-type data. A blank configurable honeycomb without that data may look similar but cannot select the correct recipe. Independent comb items identify themselves and are never replaced with a blank configurable comb. The Comb Block upgrade uses Productive Bees' matching real block where one exists, and centrifuges process it directly.
 

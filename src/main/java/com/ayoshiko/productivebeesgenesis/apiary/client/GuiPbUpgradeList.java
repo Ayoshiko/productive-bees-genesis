@@ -8,7 +8,6 @@ import mekanism.client.gui.element.GuiElement;
 import mekanism.client.gui.element.GuiElementHolder;
 import mekanism.client.gui.element.GuiTexturedElement;
 import com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.TooltipUtils;
-import com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.TextAlignment;
 import mekanism.client.render.MekanismRenderer;
 import mekanism.common.util.MekanismUtils.ResourceType;
 import mekanism.common.util.MekanismUtils;
@@ -294,10 +293,9 @@ public class GuiPbUpgradeList extends GuiTexturedElement {
 				// 1:1对齐MEK原版GuiInstallableScrollList.renderForeground：y = 3 + i * elementHeight
 				int textY = TEXT_Y_OFFSET + i * ELEMENT_HEIGHT;
 				Component name = Component.translatable(type.getNameKey());
-				// 1:1对齐MEK原版GuiUpgradeScrollList.drawName：缩放1.0F，颜色titleTextColor()
-				// 最大宽度 = barXShift - 16 = (width - 6) - 16 = width - 22
-				com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.drawScaledScrollingString(this, guiGraphics, name, TEXT_X_OFFSET, textY, TextAlignment.LEFT,
-						0xFFFFFFFF, width - BAR_X_SHIFT - 16, 0, true, 1.0F);
+				// Mekanism 10.4 原版使用 IFancyFontRenderer 的测宽与缩放，保持其标题色和文本比例。
+				drawTextScaledBound(guiGraphics, name, relativeX + TEXT_X_OFFSET, relativeY + textY,
+						titleTextColor(), width - BAR_X_SHIFT - 16);
 			}
 		} finally {
 			guiGraphics.disableScissor();

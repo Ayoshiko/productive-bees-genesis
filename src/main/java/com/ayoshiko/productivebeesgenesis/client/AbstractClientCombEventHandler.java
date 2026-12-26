@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.client;
 
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.mojang.blaze3d.vertex.PoseStack;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
@@ -20,6 +21,7 @@ import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import org.joml.Vector3f;
 
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 /**
 	 * 客户端创世蜜蜂事件处理器抽象基类
@@ -60,6 +62,17 @@ public abstract class AbstractClientCombEventHandler {
 
 	/** 跳帧计数器（仅客户端线程访问，无需同步） */
 	private int particleTickCounter = 0;
+	/** 同一个处理器共用回调，等待身份时无需分配闭包或将蜜蜂放进全局队列。 */
+	private final Consumer<ConfigurableBee> joinParticles = this::spawnJoinParticles;
+
+	/**
+	 * PB12 可能先加入客户端世界，再从实体数据包取得蜂种。每只蜂只处理首次非空身份。
+	 * 例如，加入时蜂种为空的铁蜂在首次同步后便结束等待，之后改为万象也不会补发粒子。
+	 */
+	public interface ClientBeeJoin {
+		/** 由客户端加入事件登记一次，蜂种已经就绪时立即回调。 */
+		void productivebeesgenesis$onClientJoin(Consumer<ConfigurableBee> onFirstType);
+	}
 
 	// ========== 公共辅助方法 ==========
 
@@ -129,7 +142,7 @@ public abstract class AbstractClientCombEventHandler {
 
 		for (Entity entity : mc.level.entitiesForRendering()) {
 			if (!(entity instanceof ConfigurableBee bee)) continue;
-			if (!getBeeType().equals(bee.getBeeType())) continue;
+			if (!productivebeesgenesis$isTargetBee(bee)) continue;
 
 			Vec3 pos = entity.position();
 			for (int i = 0; i < count; i++) {
@@ -163,7 +176,7 @@ public abstract class AbstractClientCombEventHandler {
 	protected void renderGlow(ProductiveBee bee, EntityModel<ProductiveBee> model, PoseStack poseStack,
 			MultiBufferSource buffers, int packedLight, ResourceLocation texture) {
 		if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled() || !ModConfig.CLIENT.glowEnabled.get()
-				|| !(bee instanceof ConfigurableBee configurable) || !getBeeType().equals(configurable.getBeeType())) {
+				|| !(bee instanceof ConfigurableBee configurable) || !productivebeesgenesis$isTargetBee(configurable)) {
 			return;
 		}
 		float[] color = getColor(System.currentTimeMillis());
@@ -196,18 +209,25 @@ public abstract class AbstractClientCombEventHandler {
 		// 服务端配置禁用万象创世时，客户端不渲染特效
 		if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled()) return;
 
-		Entity entity = event.getEntity();
-		if (!(entity instanceof ConfigurableBee bee)) return;
-		if (!getBeeType().equals(bee.getBeeType())) return;
+		if (event.getEntity() instanceof ConfigurableBee bee && bee instanceof ClientBeeJoin join) {
+			join.productivebeesgenesis$onClientJoin(joinParticles);
+		}
+	}
 
-		Vec3 pos = entity.position();
+	/** 同步期间可能已经切换世界、移除蜜蜂或关闭万象特效。 */
+	private void spawnJoinParticles(ConfigurableBee bee) {
+		Level level = bee.level();
+		if (!level.isClientSide() || bee.isRemoved() || level != Minecraft.getInstance().level) return;
+		if (!MyriadCreationsEventHandler.isMyriadCreationsEnabled() || !productivebeesgenesis$isTargetBee(bee)) return;
+
+		Vec3 pos = bee.position();
 		ThreadLocalRandom rng = ThreadLocalRandom.current();
 		for (int i = 0; i < JOIN_LEVEL_PARTICLE_COUNT; i++) {
 			float[] color = getJoinLevelParticleColor(i, JOIN_LEVEL_PARTICLE_COUNT);
 			double speed = rng.nextDouble() * 0.5;
 			double angle = rng.nextDouble() * Math.PI * 2;
 
-			event.getLevel().addParticle(
+			level.addParticle(
 					new DustParticleOptions(new Vector3f(color[0], color[1], color[2]), TICK_PARTICLE_SCALE),
 					pos.x, pos.y + 0.5, pos.z,
 					Math.cos(angle) * speed,
@@ -215,6 +235,16 @@ public abstract class AbstractClientCombEventHandler {
 					Math.sin(angle) * speed
 			);
 		}
+	}
+
+	/**
+	 * Productive Bees 12 exposes the bee identity as a String, while the Genesis
+	 * handler stores its target as a ResourceLocation. Resolve both through the
+	 * designer migration table so renamed bees keep their client effects.
+	 */
+	private boolean productivebeesgenesis$isTargetBee(ConfigurableBee bee) {
+		String actual = BeeDesignerIdentity.migrate(bee.getBeeType());
+		return getBeeType().toString().equals(actual);
 	}
 
 	// ========== 抽象方法：子类提供差异化参数与逻辑 ==========

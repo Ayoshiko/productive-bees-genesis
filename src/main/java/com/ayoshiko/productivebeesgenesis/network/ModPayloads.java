@@ -22,6 +22,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 /**
 	 * 模组网络数据包注册与服务端处理入口（Task 12）
@@ -134,47 +136,43 @@ public final class ModPayloads {
 
 		ForgeNetwork.register(ReturnCentrifugeInputPayload.class, ReturnCentrifugeInputPayload::encode, ReturnCentrifugeInputPayload::decode, CentrifugeInputReturnPayloadHandler::handle, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
-		// Do not create method handles for classes with direct AE2 API references unless AE2 is present.
-
-		if (Ae2IntegrationLoader.isAe2Loaded()) {
+		// Keep the same Forge discriminators with or without AE2. Only the handlers depend on its API.
 
 		// per-tile AE2 输出切换包 — 由 AeOutputButton 点击发送
 
-		ForgeNetwork.register(CycleAeOutputPayload.class, CycleAeOutputPayload::encode, CycleAeOutputPayload::decode, Ae2PayloadHandlers::handleCycleAeOutput, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(CycleAeOutputPayload.class, CycleAeOutputPayload::encode, CycleAeOutputPayload::decode, optionalAe2(() -> Ae2PayloadHandlers::handleCycleAeOutput), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// per-tile AE2 输入拉取开关包 — 由 AeInputButton 点击发送
 
-		ForgeNetwork.register(ToggleAeInputPayload.class, ToggleAeInputPayload::encode, ToggleAeInputPayload::decode, Ae2PayloadHandlers::handleToggleAeInput, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
-
-		// per-tile 离心机熔炉配方兼容开关包 — 由 SmeltingCompatButton 点击发送
+		ForgeNetwork.register(ToggleAeInputPayload.class, ToggleAeInputPayload::encode, ToggleAeInputPayload::decode, optionalAe2(() -> Ae2PayloadHandlers::handleToggleAeInput), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// per-tile AE2 输入 NBT 忽略开关包 — 由 AeInputNbtIgnoreButton 点击发送
 
-		ForgeNetwork.register(ToggleAeInputNbtIgnorePayload.class, ToggleAeInputNbtIgnorePayload::encode, ToggleAeInputNbtIgnorePayload::decode, Ae2PayloadHandlers::handleToggleAeInputNbtIgnore, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(ToggleAeInputNbtIgnorePayload.class, ToggleAeInputNbtIgnorePayload::encode, ToggleAeInputNbtIgnorePayload::decode, optionalAe2(() -> Ae2PayloadHandlers::handleToggleAeInputNbtIgnore), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// per-tile AE2 输入过滤模式循环切换包 — 由 AeInputFilterModeButton 点击发送
 
-		ForgeNetwork.register(CycleAeInputFilterModePayload.class, CycleAeInputFilterModePayload::encode, CycleAeInputFilterModePayload::decode, Ae2PayloadHandlers::handleCycleAeInputFilterMode, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(CycleAeInputFilterModePayload.class, CycleAeInputFilterModePayload::encode, CycleAeInputFilterModePayload::decode, optionalAe2(() -> Ae2PayloadHandlers::handleCycleAeInputFilterMode), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// V13: per-tile AE2 输入精确模式切换包 — 区分蜜脾/蜜脾块
 
-		ForgeNetwork.register(ToggleAeInputPreciseModePayload.class, ToggleAeInputPreciseModePayload::encode, ToggleAeInputPreciseModePayload::decode, Ae2FilterPayloadHandlers::handleToggleAeInputPreciseMode, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(ToggleAeInputPreciseModePayload.class, ToggleAeInputPreciseModePayload::encode, ToggleAeInputPreciseModePayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleToggleAeInputPreciseMode), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// per-tile AE2 输入过滤条目增删包 — 由过滤列表 GUI 发送
 
-		ForgeNetwork.register(SetAeInputFilterEntryPayload.class, SetAeInputFilterEntryPayload::encode, SetAeInputFilterEntryPayload::decode, Ae2FilterPayloadHandlers::handleSetAeInputFilterEntry, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(SetAeInputFilterEntryPayload.class, SetAeInputFilterEntryPayload::encode, SetAeInputFilterEntryPayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleSetAeInputFilterEntry), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
-		ForgeNetwork.register(SetAeInputFilterAmountPayload.class, SetAeInputFilterAmountPayload::encode, SetAeInputFilterAmountPayload::decode, Ae2FilterPayloadHandlers::handleSetAeInputFilterAmount, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(SetAeInputFilterAmountPayload.class, SetAeInputFilterAmountPayload::encode, SetAeInputFilterAmountPayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleSetAeInputFilterAmount), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
-		ForgeNetwork.register(SetAllAeInputFilterAmountPayload.class, SetAllAeInputFilterAmountPayload::encode, SetAllAeInputFilterAmountPayload::decode, Ae2FilterPayloadHandlers::handleSetAllAeInputFilterAmount, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(SetAllAeInputFilterAmountPayload.class, SetAllAeInputFilterAmountPayload::encode, SetAllAeInputFilterAmountPayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleSetAllAeInputFilterAmount), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
-		ForgeNetwork.register(ToggleAllAeInputFilterUnlimitedPayload.class, ToggleAllAeInputFilterUnlimitedPayload::encode, ToggleAllAeInputFilterUnlimitedPayload::decode, Ae2FilterPayloadHandlers::handleToggleAllAeInputFilterUnlimited, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(ToggleAllAeInputFilterUnlimitedPayload.class, ToggleAllAeInputFilterUnlimitedPayload::encode, ToggleAllAeInputFilterUnlimitedPayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleToggleAllAeInputFilterUnlimited), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
-		ForgeNetwork.register(ToggleAllAeInputFilterNetworkStockPayload.class, ToggleAllAeInputFilterNetworkStockPayload::encode, ToggleAllAeInputFilterNetworkStockPayload::decode, Ae2FilterPayloadHandlers::handleToggleAllAeInputFilterNetworkStock, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(ToggleAllAeInputFilterNetworkStockPayload.class, ToggleAllAeInputFilterNetworkStockPayload::encode, ToggleAllAeInputFilterNetworkStockPayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleToggleAllAeInputFilterNetworkStock), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// AE2LT-style virtual output slot interaction (take out / put back)
 
-		ForgeNetwork.register(AeInputOutputSlotPayload.class, AeInputOutputSlotPayload::encode, AeInputOutputSlotPayload::decode, Ae2PayloadHandlers::handleAeInputOutputSlot, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(AeInputOutputSlotPayload.class, AeInputOutputSlotPayload::encode, AeInputOutputSlotPayload::decode, optionalAe2(() -> Ae2PayloadHandlers::handleAeInputOutputSlot), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// per-tile AE2 输入配置窗口打开请求包 — 由 AeInputButton 点击发送
 
@@ -182,19 +180,17 @@ public final class ModPayloads {
 
 		// 客户端按钮点击时已立即打开 GuiAeInputConfig，此包仅用于状态同步
 
-		ForgeNetwork.register(OpenAeInputConfigPayload.class, OpenAeInputConfigPayload::encode, OpenAeInputConfigPayload::decode, Ae2FilterPayloadHandlers::handleOpenAeInputConfig, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(OpenAeInputConfigPayload.class, OpenAeInputConfigPayload::encode, OpenAeInputConfigPayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleOpenAeInputConfig), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
 		// 服务端 → 客户端：同步完整过滤器条目列表（tracker 无法同步集合数据）
 
-		ForgeNetwork.register(SyncAeInputFilterEntriesPayload.class, SyncAeInputFilterEntriesPayload::encode, SyncAeInputFilterEntriesPayload::decode, Ae2FilterPayloadHandlers::handleSyncAeInputFilterEntries, net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT);
+		ForgeNetwork.register(SyncAeInputFilterEntriesPayload.class, SyncAeInputFilterEntriesPayload::encode, SyncAeInputFilterEntriesPayload::decode, optionalAe2(() -> Ae2FilterPayloadHandlers::handleSyncAeInputFilterEntries), net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT);
 
 		// smelt 输入标签过滤表达式：保存请求（C→S）与归一化结果回传（S→C）
 
-		ForgeNetwork.register(SetAeInputTagFilterPayload.class, SetAeInputTagFilterPayload::encode, SetAeInputTagFilterPayload::decode, Ae2TagFilterPayloadHandlers::handleSetAeInputTagFilter, net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
+		ForgeNetwork.register(SetAeInputTagFilterPayload.class, SetAeInputTagFilterPayload::encode, SetAeInputTagFilterPayload::decode, optionalAe2(() -> Ae2TagFilterPayloadHandlers::handleSetAeInputTagFilter), net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER);
 
-		ForgeNetwork.register(SyncAeInputTagFilterPayload.class, SyncAeInputTagFilterPayload::encode, SyncAeInputTagFilterPayload::decode, Ae2TagFilterPayloadHandlers::handleSyncAeInputTagFilter, net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT);
-
-		}
+		ForgeNetwork.register(SyncAeInputTagFilterPayload.class, SyncAeInputTagFilterPayload::encode, SyncAeInputTagFilterPayload::decode, optionalAe2(() -> Ae2TagFilterPayloadHandlers::handleSyncAeInputTagFilter), net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT);
 
 		// 服务端 → 客户端：开发者模式状态同步包（玩家登录时推送 + 命令切换时广播）
 
@@ -206,6 +202,15 @@ public final class ModPayloads {
         com.ayoshiko.productivebeesgenesis.resource.ResourceSideConfigSync.register(resourcePackets);
         com.ayoshiko.productivebeesgenesis.resource.ResourceCatalogSync.register(resourcePackets);
         ForgeNetwork.register(FilterConfigResultPayload.class, FilterConfigResultPayload::encode, FilterConfigResultPayload::decode, (payload, context) -> FilterConfigResultPayload.receiver.accept(payload), net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT);
+		ForgeNetwork.register(Ae2FilterSyncPart.class, Ae2FilterSyncPart::encode, Ae2FilterSyncPart::decode,
+				optionalAe2(() -> Ae2FilterPayloadHandlers::handleFilterSyncPart), net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT);
+	}
+
+	private static <T> BiConsumer<T, ForgePayloadContext> optionalAe2(Supplier<BiConsumer<T, ForgePayloadContext>> handler) {
+		if (Ae2IntegrationLoader.isAe2Loaded()) {
+			return handler.get();
+		}
+		return (payload, context) -> {};
 	}
 
 	/**

@@ -179,3 +179,4 @@ item_ids:
 - 离心机侧的完整界面说明：[通用机械离心机](../machines/centrifuge.md)
 - 五个功能升级的详细用途与配方：[升级与自动化详解](automation.md)
 - 上限与平衡模式的配置入口：[配置](../configuration.md)
+  - productivebeesgenesis:time_2_upgrade

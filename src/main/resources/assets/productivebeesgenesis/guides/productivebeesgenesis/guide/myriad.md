@@ -3,10 +3,7 @@ navigation:
   parent: getting_started/index.md
   title: 万象创世蜜蜂
   icon: "productivebees:spawn_egg_configurable_bee"
-  icon_components:
-    "minecraft:entity_data":
-      id: "productivebees:configurable_bee"
-      type: "productivebees:myriadcreations"
+  icon_nbt: "{EntityTag:{id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}}"
   position: 2
 item_ids:
   - productivebees:spawn_egg_configurable_bee
@@ -15,16 +12,16 @@ item_ids:
 ---
 # 万象创世蜜蜂
 
-<ItemImage id="productivebees:spawn_egg_configurable_bee" components="minecraft:entity_data={id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}" scale="2" />
+<ItemImage id="productivebees:spawn_egg_configurable_bee" tag="{EntityTag:{id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}}" scale="2" />
 
 万象创世蜜蜂可以理解为资源生产线里的“随机选手”：每次产出时，它会从当前整合包已经注册的资源蜜蜂中挑一个允许的类型，再读取该蜂种真实的高级蜂箱产物。大多数蜂种使用带类型的可配置蜜脾；幽灵、乳状、粉末等拥有独立蜜脾的蜂种会直接产出它们自己的真实蜜脾。
 
 ## 三样相关物品
 
 <ItemGrid>
-  <ItemIcon id="productivebees:configurable_honeycomb" components="productivebees:bee_type='productivebees:myriadcreations'" />
-  <ItemIcon id="productivebees:configurable_comb" components="productivebees:bee_type='productivebees:myriadcreations'" />
-  <ItemIcon id="productivebees:spawn_egg_configurable_bee" components="minecraft:entity_data={id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}" />
+  <ItemIcon id="productivebees:configurable_honeycomb" tag="{EntityTag:{type:'productivebees:myriadcreations'}}" />
+  <ItemIcon id="productivebees:configurable_comb" tag="{EntityTag:{type:'productivebees:myriadcreations'}}" />
+  <ItemIcon id="productivebees:spawn_egg_configurable_bee" tag="{EntityTag:{id:'productivebees:configurable_bee',type:'productivebees:myriadcreations'}}" />
 </ItemGrid>
 
 - **刷怪蛋**：主要给创造模式和测试使用，不是正常生存流程的必需品。
@@ -58,7 +55,7 @@ item_ids:
 
 ## 蜜脾为什么不能随便替换
 
-<ItemImage id="productivebees:configurable_honeycomb" components="productivebees:bee_type='productivebees:myriadcreations'" scale="2" />
+<ItemImage id="productivebees:configurable_honeycomb" tag="{EntityTag:{type:'productivebees:myriadcreations'}}" scale="2" />
 
 对于可配置蜜脾，内部记录的类型决定外观、过滤和离心配方。正常堆叠、管道和 AE2 搬运都会保留这条记录；没有记录的空白可配置蜜脾看起来相似，却没有可用配方。拥有独立物品的蜜脾则靠物品本身识别，不会被替换成空白可配置蜜脾。
 

@@ -16,7 +16,7 @@ public final class BakedModelMyriadSpawnEgg extends WrappedItemModel {
 
 	public BakedModelMyriadSpawnEgg(BakedModel originalPbModel, BakedModel myriadSpawnEggModel) {
 		super(originalPbModel);
-		this.myriadSpawnEggModel = myriadSpawnEggModel;
+		this.myriadSpawnEggModel = new BakedModelWithoutItemTint(myriadSpawnEggModel);
 	}
 
 	@Override

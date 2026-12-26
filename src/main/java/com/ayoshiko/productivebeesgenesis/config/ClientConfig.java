@@ -1,6 +1,14 @@
 package com.ayoshiko.productivebeesgenesis.config;
 
+import com.electronwill.nightconfig.core.CommentedConfig;
+import com.electronwill.nightconfig.core.UnmodifiableConfig;
+import com.electronwill.nightconfig.core.file.FileConfig;
 import net.minecraftforge.common.ForgeConfigSpec;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.util.Map;
+import java.util.Objects;
 
 /**
 	 * 客户端配置 — 仅影响本地渲染/显示
@@ -9,6 +17,7 @@ import net.minecraftforge.common.ForgeConfigSpec;
 	 * 实例由 {@link ModConfig#CLIENT} 聚合持有，外部访问路径 {@code ModConfig.CLIENT.xxx} 保持不变。
 	 */
 public final class ClientConfig {
+	private CommentedConfig loaded;
 
 	// ========== 彩虹特效（纯客户端渲染）==========
 	public final ForgeConfigSpec.BooleanValue rainbowMode;
@@ -66,5 +75,62 @@ public final class ClientConfig {
 
 		// PB 自定义窗口位置持久化
 		windowPositions.registerAll(builder);
+	}
+
+	synchronized void bind(CommentedConfig config) {
+		loaded = config;
+	}
+
+	/**
+	 * Forge 47 uses a NightConfig autosaving root. Each ConfigValue.set writes the entire file,
+	 * so a watcher can clear the tree while the next field is being set. Publish one complete
+	 * file, then update the existing nested sections without triggering another autosave.
+	 */
+	public synchronized boolean update(Map<? extends ForgeConfigSpec.ConfigValue<?>, ?> changes) {
+		if (!ModConfig.CLIENT_SPEC.isLoaded() || loaded == null) return false;
+		try {
+			return update(ModConfig.CLIENT_SPEC, loaded, changes);
+		} catch (IOException | RuntimeException error) {
+			LoggerFactory.getLogger(ClientConfig.class).warn("无法保存客户端配置", error);
+			return false;
+		}
+	}
+
+	static boolean update(ForgeConfigSpec spec, CommentedConfig config,
+			Map<? extends ForgeConfigSpec.ConfigValue<?>, ?> changes) throws IOException {
+		boolean changed = false;
+		for (var change : changes.entrySet()) {
+			var path = change.getKey().getPath();
+			ForgeConfigSpec.ValueSpec rule = spec.getSpec().get(path);
+			if (path.size() < 2 || spec.getValues().get(path) != change.getKey() || !config.contains(path)
+					|| rule == null || !rule.test(change.getValue())) return false;
+			changed |= !Objects.equals(config.get(path), change.getValue());
+		}
+		if (!changed) return true;
+		if (config instanceof FileConfig file) {
+			var path = file.getNioPath();
+			CommentedConfig snapshot = ClientConfigMigrationService.parse(path);
+			// A partial external write can be valid TOML. Never replace a truncated config with a few fields.
+			if (!complete(spec.getValues(), snapshot)) return false;
+			changes.forEach((key, value) -> snapshot.set(key.getPath(), value));
+			ClientConfigMigrationService.writeAtomically(path, snapshot);
+		}
+		changes.forEach((key, value) -> {
+			var path = key.getPath();
+			CommentedConfig section = config.get(path.subList(0, path.size() - 1));
+			section.set(path.get(path.size() - 1), value);
+			key.clearCache();
+		});
+		return true;
+	}
+
+	private static boolean complete(UnmodifiableConfig schema, CommentedConfig snapshot) {
+		for (var entry : schema.entrySet()) {
+			if (entry.getValue() instanceof UnmodifiableConfig section) {
+				if (!complete(section, snapshot)) return false;
+			} else if (entry.getValue() instanceof ForgeConfigSpec.ConfigValue<?> key
+					&& !snapshot.contains(key.getPath())) return false;
+		}
+		return true;
 	}
 }

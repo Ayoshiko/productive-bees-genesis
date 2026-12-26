@@ -52,12 +52,6 @@ final class FeederWindowLayoutSupport {
 	/** 省略号字符串（与 {@code BeeNameRenderer} 保持一致） */
 	static final String ELLIPSIS = "...";
 
-	/** 固定按钮 X 偏移 */
-	static final int PIN_X_OFFSET = 16;
-
-	/** 固定按钮 Y 偏移 */
-	static final int PIN_Y_OFFSET = 6;
-
 	/** 单页最大行数（翻页时每页显示 6 行，5×6=30 槽） */
 	static final int MAX_ROWS_PER_PAGE = 6;
 

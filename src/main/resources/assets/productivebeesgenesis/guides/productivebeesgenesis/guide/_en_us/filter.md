@@ -20,7 +20,7 @@ Use localized search in the Myriad filter editor when possible. Drag entries to 
 ## AE2 centrifuge input
 
 <ItemGrid>
-  <ItemIcon id="productivebees:configurable_honeycomb" components="productivebees:bee_type='productivebees:myriadcreations'" />
+  <ItemIcon id="productivebees:configurable_honeycomb" tag="{EntityTag:{type:'productivebees:myriadcreations'}}" />
   <ItemIcon id="minecraft:raw_iron" />
   <ItemIcon id="minecraft:iron_ingot" />
   <ItemIcon id="ae2:item_storage_cell_1k" />

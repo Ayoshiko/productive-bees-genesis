@@ -50,13 +50,12 @@ public class GuiMultiFluidTanksTab<TILE extends IMultiFluidTankHost>
 	/**
 	 * 窗口数据 — UNSPECIFIED 类型(自定义窗口,不与 MEK 内置窗口冲突)
 	 * <br/>
-	 * UNSPECIFIED 的 canPin=false,GuiWindow 父类不会自动添加 GuiPinButton,
-	 * 由 {@link GuiMultiFluidTanksWindow} 手动添加。
+	 * UNSPECIFIED 类型用于避免和 Mekanism 内置窗口冲突。
 	 */
 	private static final SelectedWindowData WINDOW_DATA = new SelectedWindowData(WindowType.UNSPECIFIED);
 
 	static {
-		// 设置独立的持久化 saveName,使窗口位置和固定状态持久化到 PB 配置
+		// 设置独立的持久化 saveName，使窗口位置持久化到 PB 配置
 		// 本类为 client only,SelectedWindowDataMixin 在客户端必加载,cast 必成功
 		// try-catch 仅防御 Mixin 应用失败(如配置错误)的极端场景
 		try {
@@ -95,7 +94,7 @@ public class GuiMultiFluidTanksTab<TILE extends IMultiFluidTankHost>
 	 * 窗口居中定位,y=15(与 MEK 标准窗口对齐),
 	 * 宽度根据流体槽位数动态计算(由 {@link GuiMultiFluidTanksLayoutHelper} 提供)。
 	 *
-	 * @param windowData 窗口数据(包含固定/位置记忆信息)
+	 * @param windowData 窗口数据（包含位置记忆信息）
 	 * @return 新建的 {@link GuiMultiFluidTanksWindow}
 	 */
 	@Override

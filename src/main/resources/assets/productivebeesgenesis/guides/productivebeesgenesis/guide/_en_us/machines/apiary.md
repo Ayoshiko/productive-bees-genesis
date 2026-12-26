@@ -262,7 +262,7 @@ Gene treats have a dedicated Mekanism input slot. **Pipes, hoppers and AE2 expor
 2. Connect the apiary to an online, powered ME network containing matching treats.
 3. Click **R** below the slot. Green means enabled, grey disabled, and red suspended after an error. Without AE2, its tooltip says unavailable.
 
-Restocking matches the **item and every component**, including all gene types, values, purity and custom names. Sharing only a gene type is insufficient. An empty slot retains the last template; inserting a different valid treat updates it. Disabling clears the template while preserving treats already extracted but not yet delivered.
+Restocking matches the **item and its full NBT**, including all gene types, values, purity and custom names. Sharing only a gene type is insufficient. An empty slot retains the last template; inserting a different valid treat updates it. Disabling clears the template while preserving treats already extracted but not yet delivered.
 
 Only this apiary's treat slot is replenished. Product AE output and the centrifuge input filter are independent. Empty stock, disconnection or a full slot cause waiting; repeated empty stock increases the retry delay. For a red button, check server logs and stock first. Ordinary errors may recover by toggling off and on; corrupt data or unknown extraction/delivery results remain quarantined. Removal, installer upgrades and crafting preserve the state and extracted treats; crafting is rejected when they cannot be retained completely.
 
@@ -310,4 +310,4 @@ Recommended first line (energy cube → apiary → centrifuge → barrel):
 6. **Products pile up in the output area**: inspect the item output faces and auto-eject, or switch to `D` / `P` direct transfer.
 7. **A treat will not go into the input slot**: only treats that **carry genes** are accepted; a blank treat has no automation value and is refused.
 8. **The treat sits there without being consumed**: no eligible bee benefits, or the selected bee needs no improvement. Treats with only 0%-purity genes or any bee-type gene are not fed automatically.
-9. **Restocking does nothing**: check R, the saved treat template, the online network and stock with identical components. A red button indicates an error suspension.
+9. **Restocking does nothing**: check R, the saved treat template, the online network and stock with identical NBT. A red button indicates an error suspension.

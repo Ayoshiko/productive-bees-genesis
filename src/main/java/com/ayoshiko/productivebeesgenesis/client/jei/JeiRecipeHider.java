@@ -10,6 +10,11 @@ import net.minecraft.MethodsReturnNonnullByDefault;
 import javax.annotation.ParametersAreNonnullByDefault;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Array;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +45,7 @@ public final class JeiRecipeHider {
 	 * 使用 {@link ConcurrentHashMap} 保证 JEI 初始化与配方重载并发安全。
 	 */
 	private static final Map<Class<?>, Method[]> METHODS_CACHE = new ConcurrentHashMap<>();
+	private static final Map<Class<?>, Field[]> FIELDS_CACHE = new ConcurrentHashMap<>();
 
 	/** 工具类禁止实例化 */
 	private JeiRecipeHider() {
@@ -111,9 +117,9 @@ public final class JeiRecipeHider {
 	/**
 	 * 反射检查配方是否涉及目标蜜蜂类型
 	 * <p>
-	 * 遍历配方的所有 public 方法，查找返回 {@link BeeIngredient} 的 getter
-	 * （getResultBee/getOutputBee/getBee/result/output），若其返回值与目标蜜蜂类型匹配则返回 true。
-	 * 同时兼容 {@code Supplier<BeeIngredient>} 返回类型。
+	 * 检查 getter 以及配方公开字段中的蜜蜂材料。PB 12 将结果保存在 public Lazy 字段，
+	 * 例如繁殖配方的 offspring、转化配方的 result 和生成配方的 output。
+	 * 同时检查列表和 {@code Supplier<BeeIngredient>}，以覆盖繁殖与生成配方的列表结果。
 	 * <p>
 	 * 性能优化：使用 {@link #METHODS_CACHE} 缓存 {@link Class#getMethods()} 结果，
 	 * 避免每个配方重复反射拷贝方法数组。
@@ -134,21 +140,8 @@ public final class JeiRecipeHider {
 				if (methodName.equals("getResultBee") || methodName.equals("getOutputBee")
 						|| methodName.equals("getBee") || methodName.equals("result")
 						|| methodName.equals("output")) {
-					Object result = method.invoke(recipe);
-					if (result instanceof BeeIngredient beeIngredient) {
-						if (beeTypeString.equals(beeIngredient.getBeeType().toString())) {
-							return true;
-						}
-					}
-					// 检查 Supplier<BeeIngredient>
-					if (result instanceof java.util.function.Supplier<?> supplier) {
-						Object supplied = supplier.get();
-						if (supplied instanceof BeeIngredient beeIngredient) {
-							if (beeTypeString.equals(beeIngredient.getBeeType().toString())) {
-								return true;
-							}
-						}
-					}
+					if (containsBee(method.invoke(recipe), beeTypeString,
+							Collections.newSetFromMap(new IdentityHashMap<>()), 0)) return true;
 				}
 			}
 		} catch (Exception e) {
@@ -156,6 +149,36 @@ public final class JeiRecipeHider {
 			DevLog.warn("jei", "isRecipeForBeeType 反射检查异常: {}", e.toString());
 		}
 
+		for (Field field : FIELDS_CACHE.computeIfAbsent(recipe.getClass(), Class::getFields)) {
+			if (Modifier.isStatic(field.getModifiers())) continue;
+			try {
+				if (containsBee(field.get(recipe), beeTypeString,
+						Collections.newSetFromMap(new IdentityHashMap<>()), 0)) return true;
+			} catch (IllegalAccessException e) {
+				DevLog.warn("jei", "无法检查蜜蜂配方字段 {}: {}", field.getName(), e.toString());
+			}
+		}
+		return false;
+	}
+
+	private static boolean containsBee(Object value, String beeTypeString, java.util.Set<Object> visited, int depth) {
+		if (value == null || depth > 4 || !visited.add(value)) return false;
+		if (value instanceof BeeIngredient bee) {
+			var beeType = bee.getBeeType();
+			return beeType != null && beeTypeString.equals(beeType.toString());
+		}
+		if (value instanceof java.util.function.Supplier<?> supplier) {
+			return containsBee(supplier.get(), beeTypeString, visited, depth + 1);
+		}
+		if (value instanceof Iterable<?> values) {
+			for (Object element : values) {
+				if (containsBee(element, beeTypeString, visited, depth + 1)) return true;
+			}
+		} else if (value.getClass().isArray()) {
+			for (int index = 0; index < Array.getLength(value); index++) {
+				if (containsBee(Array.get(value, index), beeTypeString, visited, depth + 1)) return true;
+			}
+		}
 		return false;
 	}
 }

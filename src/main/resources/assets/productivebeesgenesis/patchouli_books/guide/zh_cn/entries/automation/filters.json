@@ -10,7 +10,7 @@
     },
     {
       "type": "patchouli:spotlight",
-      "item": { "item": "productivebees:configurable_honeycomb", "components": { "productivebees:bee_type": "productivebees:myriadcreations" } },
+      "item": { "type": "forge:nbt", "item": "productivebees:configurable_honeycomb", "nbt": { "EntityTag": { "type": "productivebees:myriadcreations" } } },
       "title": "万象创世名单",
       "text": "在“玩法设置 → 万象创世过滤”中按玩家看到的名称搜索并添加蜜蜂。取消勾选可以暂时停用，导入或编辑后要点保存。普通玩家不需要输入“模组名:蜜蜂名”；这种注册 ID 主要用于整合包批量导入。"
     },

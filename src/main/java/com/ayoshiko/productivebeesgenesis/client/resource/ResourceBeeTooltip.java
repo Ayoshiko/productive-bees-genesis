@@ -47,7 +47,7 @@ public final class ResourceBeeTooltip {
 	}
 
 	@Nullable
-	private static ResourceLocation beeType(ItemStack stack) {
+	public static ResourceLocation beeType(ItemStack stack) {
 		if (stack.isEmpty()) {
 			return null;
 		}

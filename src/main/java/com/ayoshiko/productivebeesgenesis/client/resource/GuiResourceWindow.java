@@ -1,13 +1,11 @@
 package com.ayoshiko.productivebeesgenesis.client.resource;
 
+import com.ayoshiko.productivebeesgenesis.client.screen.GuiPinButton;
+import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindow;
 import com.ayoshiko.productivebeesgenesis.resource.*;
-import mekanism.api.MekanismAPI;
-import mekanism.api.chemical.*;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.button.MekanismButton;
-import mekanism.client.gui.element.gauge.GaugeType;
 import mekanism.client.gui.element.text.GuiTextField;
-import mekanism.client.gui.element.window.GuiWindow;
 import mekanism.common.inventory.container.SelectedWindowData;
 import mekanism.common.inventory.container.tile.MekanismTileContainer;
 import net.minecraft.client.Minecraft;
@@ -19,7 +17,7 @@ import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 import java.util.*;
 
 /** 全机共享资源目录；搜索与展示只操作快照，输出动作仍校验完整身份和源代际。 */
-public final class GuiResourceWindow extends GuiWindow {
+public final class GuiResourceWindow extends PinnableGuiWindow {
     public static final int WIDTH = 336, HEIGHT = 248;
     private final MekanismTileContainer<?> menu;
     private final AbstractContainerScreen<?> screen;
@@ -37,6 +35,7 @@ public final class GuiResourceWindow extends GuiWindow {
     private ResourceKey selected;
     private final GuiResourceChemicalGauge gauge;
     private final GuiResourceInset detail, statusHolder;
+    private Tooltip detailTooltip;
     private final GuiTextField search;
     private final GuiResourceGrid grid;
     private final MekanismButton toggle, eject, filterButton, sortButton, recipientButton, viewButton;
@@ -47,6 +46,7 @@ public final class GuiResourceWindow extends GuiWindow {
     public GuiResourceWindow(IGuiWrapper gui, int x, int y, MekanismTileContainer<?> menu,
             AbstractContainerScreen<?> screen, SelectedWindowData data) {
         super(gui, x, y, WIDTH, HEIGHT, data);
+        addChild(new GuiPinButton(gui, relativeX + 16, relativeY + 6, this));
         this.menu = menu; this.screen = screen; interactionStrategy = InteractionStrategy.ALL;
         recipientButton = addChild(new GuiResourceButton(gui, relativeX + 175, relativeY + 3, 68, 18,
                 tr("emc.recipient_short"), (element, mx, my) -> { selectRecipient(); return true; }));
@@ -73,13 +73,13 @@ public final class GuiResourceWindow extends GuiWindow {
                 value -> productionView ? rateCompact(value.key()) : ResourceVisuals.compactAmount(value.key(), value.exactAmount()),
                 value -> productionView ? productionTooltip(value.key()) : ResourceVisuals.quantity(value.key(), value.exactAmount(), 1)));
         detail = addChild(new GuiResourceInset(gui, relativeX + 17, relativeY + 174, 220, 66));
-        gauge = addChild(new GuiResourceChemicalGauge(gui,relativeX+70,relativeY+183,18,44));
+        gauge = addChild(new GuiResourceChemicalGauge(gui, relativeX + 70, relativeY + 183));
         toggle = addChild(new GuiResourceButton(gui, relativeX + 245, relativeY + 183, 68, 20,
                 Component.literal("ME"), (element, mx, my) -> { toggleOutput(); return true; }));
         eject = addChild(new GuiResourceButton(gui, relativeX + 245, relativeY + 211, 68, 20,
                 tr("eject"), (element, mx, my) -> { if (selected != null) action(selected, false); return true; }));
         eject.setTooltip(Tooltip.create(tr("eject_hint")));
-        ResourceMachinePanel.opened(this); refresh();
+        refresh();
     }
     private static Component tr(String key) { return Component.translatable("resource.productivebeesgenesis." + key); }
     private ResourceStack selectedBalance() {
@@ -140,19 +140,33 @@ public final class GuiResourceWindow extends GuiWindow {
         if (closed || Minecraft.getInstance().screen != screen || screen.getMenu() != menu || !request.session().equals(session)
                 || request.menu() != menu.containerId || !request.pos().equals(menu.getTileEntity().getBlockPos())
                 || request.sequence() <= accepted || request.sequence() > sequence) return;
+        accepted = request.sequence();
         try {
-            boolean changed = value.inventory().reset() || !value.inventory().entries().isEmpty();
-            if (changed) balances = inventory.apply(value.inventory());
-            reply = value; accepted = request.sequence(); receivedAt = net.minecraft.Util.getMillis();
-            var nextProduction = new LinkedHashMap<ResourceKey, ResourceProductionSnapshot.Entry>();
+            var delta = value.inventory();
+            if (delta.reset() || !delta.entries().isEmpty() || delta.revision() != inventory.revision()) {
+                balances = inventory.apply(delta);
+            }
             productionSnapshot = production.apply(value.production());
-            for (var row : productionSnapshot.entries()) nextProduction.put(row.key(), row);
-            productionRows = Map.copyOf(nextProduction);
+        } catch (IllegalArgumentException | ArithmeticException invalid) {
+            // Neither half of a broken inventory/rate pair may remain visible. Request both directories anew.
+            inventory = new ResourceInventoryDelta.Receiver();
+            production = new ResourceProductionDelta.Receiver();
+            balances = List.of();
+            productionSnapshot = ResourceProductionSnapshot.EMPTY;
+            productionRows = Map.of();
+            reply = null;
+            selected = null;
+            nextQuery = 0;
             rebuild(false);
-        } catch (IllegalArgumentException invalid) {
-            inventory = new ResourceInventoryDelta.Receiver(); production = new ResourceProductionDelta.Receiver();
-            productionRows = Map.of(); reply = null; nextQuery = 0; rebuild(false);
+            return;
         }
+        if (reply != null && !Objects.equals(reply.source(), value.source())) selected = null;
+        reply = value;
+        receivedAt = net.minecraft.Util.getMillis();
+        var nextProduction = new LinkedHashMap<ResourceKey, ResourceProductionSnapshot.Entry>();
+        for (var row : productionSnapshot.entries()) nextProduction.put(row.key(), row);
+        productionRows = Map.copyOf(nextProduction);
+        rebuild(false);
     }
     private void rebuild() {
         rebuild(true);
@@ -182,8 +196,7 @@ public final class GuiResourceWindow extends GuiWindow {
         }
         Comparator<ResourceStack> names = Comparator.comparing((ResourceStack row) -> ResourceVisuals.name(row.key()).getString())
                 .thenComparing(row -> row.key().toString());
-        Comparator<ResourceStack> comparator = sort == 1 ? Comparator.comparing((ResourceStack row) -> productionView
-                && productionRows.containsKey(row.key()) ? productionRows.get(row.key()).produced() : row.exactAmount()).reversed().thenComparing(names)
+        Comparator<ResourceStack> comparator = sort == 1 ? Comparator.comparing(this::sortAmount).reversed().thenComparing(names)
                 : sort == 2 ? Comparator.comparing((ResourceStack row) -> row.key().kind().toString()).thenComparing(names) : names;
         rows.sort(comparator); visible = List.copyOf(rows);
         if (resetScroll && grid != null) grid.resetScroll();
@@ -196,13 +209,16 @@ public final class GuiResourceWindow extends GuiWindow {
         if (viewButton != null) viewButton.setMessage(tr(productionView ? "view.production" : "view.stored"));
         refresh();
     }
+    private java.math.BigInteger sortAmount(ResourceStack row) {
+        if (!productionView) return row.exactAmount();
+        var production = productionRows.get(row.key());
+        return production == null ? java.math.BigInteger.ZERO : production.produced();
+    }
     private void refresh() {
         if (gauge == null) return;
-        var balance = selectedBalance(); var id = selected == null ? null : ResourceTypes.chemicalId(selected);
-        gauge.visible = id != null && com.ayoshiko.productivebeesgenesis.port.ForgeChemicals.REGISTRY.containsKey(id);
-        if (gauge.visible) {
-            gauge.resource=selected;gauge.amount=balance==null?0:balance.amount();gauge.capacity=Math.max(1,reply==null?1:reply.capacity());
-        }
+        var balance = selectedBalance();
+        gauge.display(selected, balance == null ? java.math.BigInteger.ZERO : balance.exactAmount(),
+                reply == null ? 1 : reply.capacity());
         boolean valid = reply != null && reply.source() != null && reply.status().accountReadable()
                 && reply.status().state() != ResourceOutputStatus.State.PAUSED;
         var currentRecipient = reply == null ? ResourceMenuSync.EmcRecipient.NONE : reply.emcRecipient();
@@ -227,12 +243,12 @@ public final class GuiResourceWindow extends GuiWindow {
         } else {
             toggle.setTooltip(Tooltip.create(tr("me_short." + (reply != null && reply.status().meEnabled() ? "on" : "off"))));
         }
-        detail.setTooltip(selected == null ? Tooltip.create(tr("select_resource")) : Tooltip.create(ResourceVisuals.name(selected).copy()
+        detailTooltip = selected == null ? Tooltip.create(tr("select_resource")) : Tooltip.create(ResourceVisuals.name(selected).copy()
                 .append("\n").append(productionTooltip(selected))
                 .append("\n").append(ResourceVisuals.quantity(selected, balance == null ? java.math.BigInteger.ZERO : balance.exactAmount(), 1))
                 .append("\n").append(tr("capacity")).append(": ")
                 .append(ResourceVisuals.quantity(selected, reply == null ? 0 : reply.capacity(), 1))
-                .append("\n").append(selected.toString())));
+                .append("\n").append(selected.toString()));
         statusHolder.setTooltip(Tooltip.create(status()));
     }
     private Component status() {
@@ -253,18 +269,30 @@ public final class GuiResourceWindow extends GuiWindow {
     @Override public void close() {
         if (!closed) {
             closed = true;
-            ForgeNetwork.sendToServer(new ResourceMenuSync.CloseWindow(request()));
-            ResourceMachinePanel.closed(this);
+            if (Minecraft.getInstance().getConnection() != null) {
+                ForgeNetwork.sendToServer(new ResourceMenuSync.CloseWindow(request()));
+            }
         }
         super.close();
     }
+
+    private void drawFitted(GuiGraphics graphics, Component text, int x, int y, int maxWidth, int color) {
+        var font = Minecraft.getInstance().font;
+        float scale = Math.min(1F, (float) maxWidth / Math.max(1, font.width(text)));
+        graphics.pose().pushPose();
+        graphics.pose().translate(relativeX + x, relativeY + y + (1 - scale) * 4, 0);
+        graphics.pose().scale(scale, scale, 1);
+        graphics.drawString(font, text, 0, 0, color, false);
+        graphics.pose().popPose();
+    }
+
     @Override public void renderForeground(GuiGraphics graphics, int mx, int my) {
         super.renderForeground(graphics, mx, my);
         var font = Minecraft.getInstance().font;
         ResourceGuiTextures.sprite(graphics, relativeX + 36, relativeY + 3, 112, 0, 16, 16);
-        graphics.drawString(font, tr("panel"), relativeX + 56, relativeY + 7, ResourceGuiTextures.TEXT, false);
-        graphics.drawString(font, tr("scope"), relativeX + 17, relativeY + 27, ResourceGuiTextures.TEXT, false);
-        graphics.drawString(font, tr("production.purpose"), relativeX + 17, relativeY + 38, ResourceGuiTextures.TEXT, false);
+        drawFitted(graphics, tr("panel"), 56, 7, 115, ResourceGuiTextures.TEXT);
+        drawFitted(graphics, tr("scope"), 17, 27, 217, ResourceGuiTextures.TEXT);
+        drawFitted(graphics, tr("production.purpose"), 17, 38, 217, ResourceGuiTextures.TEXT);
         graphics.fill(relativeX + 17, relativeY + 55, relativeX + 21, relativeY + 59,
                 reply != null && reply.status().state() == ResourceOutputStatus.State.READY ? 0xFF7BBB85 : 0xFFEBC56C);
         var showing = Component.translatable("resource.productivebeesgenesis.showing", visible.size(), displayRows.size());
@@ -276,7 +304,7 @@ public final class GuiResourceWindow extends GuiWindow {
         graphics.drawString(font, statusText, relativeX + 26, relativeY + 53, 0xFFF1F1F1, false);
         ResourceGuiTextures.sprite(graphics, relativeX + 19, relativeY + 73, 144, 0, 16, 16);
         if (search.getText().isEmpty() && !search.isFocused())
-            graphics.drawString(font, tr("search"), relativeX + 34, relativeY + 75, 0xFFE2E9E9, false);
+            drawFitted(graphics, tr("search"), 34, 75, 112, 0xFFE2E9E9);
         var balance = selectedBalance();
         if (selected != null) {
             int left = relativeX + (gauge.visible ? 96 : 74), y = relativeY + 181;
@@ -299,11 +327,10 @@ public final class GuiResourceWindow extends GuiWindow {
                         : tr("production.state." + row.state().name().toLowerCase(Locale.ROOT));
                 graphics.drawString(font, font.plainSubstrByWidth(state.getString(), textWidth), left, relativeY + 218, ResourceGuiTextures.MUTED, false);
             } else {
-            graphics.drawString(font, tr("stored"), left, relativeY + 204, ResourceGuiTextures.MUTED, false);
-            int qy = relativeY + 218;
-            for (var line : font.split(ResourceVisuals.quantity(selected, balance == null ? java.math.BigInteger.ZERO : balance.exactAmount(), 1), textWidth)) {
-                graphics.drawString(font, line, left, qy, ResourceGuiTextures.TEXT, false); qy += 10;
-            }
+                drawFitted(graphics, tr("stored"), left - relativeX, 204, textWidth, ResourceGuiTextures.MUTED);
+                var quantity = ResourceVisuals.quantity(selected,
+                        balance == null ? java.math.BigInteger.ZERO : balance.exactAmount(), 1);
+                drawFitted(graphics, quantity, left - relativeX, 218, textWidth, ResourceGuiTextures.TEXT);
             }
         } else {
             int y = relativeY + 199;
@@ -312,13 +339,16 @@ public final class GuiResourceWindow extends GuiWindow {
         graphics.drawString(font, showing, countX, relativeY + 53, 0xFFE0E0E0, false);
         if (reply != null) {
             var count = Component.translatable("resource.productivebeesgenesis.processes", reply.processes());
-            graphics.drawString(font, count, relativeX + WIDTH - 12 - font.width(count), relativeY + 7, ResourceGuiTextures.MUTED, false);
+            int countWidth = Math.min(font.width(count), recipientButton.visible ? 77 : 149);
+            drawFitted(graphics, count, WIDTH - 12 - countWidth, 7, countWidth, ResourceGuiTextures.MUTED);
         }
     }
     @Override public void renderBackgroundOverlay(GuiGraphics graphics, int mx, int my) {
         super.renderBackgroundOverlay(graphics, mx, my);
+        // The native gauge draws its own tooltip within the larger details region.
+        detail.setTooltip(gauge.isMouseOver(mx, my) ? null : detailTooltip);
         graphics.setColor(1, 1, 1, 1);
         graphics.blit(ResourceGuiTextures.WINDOW, relativeX, relativeY, 0, 0, WIDTH, HEIGHT, WIDTH, HEIGHT);
     }
-    @Override protected int getTitlePadStart() { return 14 + 12; }
+    @Override protected int getTitlePadStart() { return 14 + GuiPinButton.WIDTH; }
 }

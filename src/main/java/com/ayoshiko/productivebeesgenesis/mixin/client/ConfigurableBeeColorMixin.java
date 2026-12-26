@@ -1,15 +1,20 @@
 package com.ayoshiko.productivebeesgenesis.mixin.client;
 
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
+import com.ayoshiko.productivebeesgenesis.client.AbstractClientCombEventHandler.ClientBeeJoin;
 import com.ayoshiko.productivebeesgenesis.client.MyriadCreationsClientEventHandler;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.syncher.EntityDataAccessor;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+import java.util.function.Consumer;
 
 /**
 	 * 客户端Mixin：为万象创世蜜蜂提供慢速彩虹颜色循环
@@ -25,13 +30,44 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 	 * 也用于粒子颜色。发光轮廓在 PB 的实际身体层内绘制。
 	 */
 @Mixin(value = ConfigurableBee.class, remap = false)
-public abstract class ConfigurableBeeColorMixin implements com.ayoshiko.productivebeesgenesis.client.screen.authoring.DesignerPreviewData {
+public abstract class ConfigurableBeeColorMixin implements com.ayoshiko.productivebeesgenesis.client.screen.authoring.DesignerPreviewData, ClientBeeJoin {
     @org.spongepowered.asm.mixin.Unique private CompoundTag genesis$preview;
     public void productivebeesgenesis$setPreviewData(CompoundTag data){genesis$preview=data.copy();}
     public boolean productivebeesgenesis$isPreview(){return genesis$preview!=null;}
     @Inject(method="getNBTData",at=@At("HEAD"),cancellable=true,remap=false)
     private void genesis$previewDefinition(CallbackInfoReturnable<CompoundTag> ci){if(genesis$preview!=null)ci.setReturnValue(genesis$preview);}
 
+	@Unique private boolean productivebeesgenesis$joined;
+	@Unique private Consumer<ConfigurableBee> productivebeesgenesis$pendingJoin;
+
+	@Override
+	public void productivebeesgenesis$onClientJoin(Consumer<ConfigurableBee> onFirstType) {
+		if (productivebeesgenesis$joined || !productivebeesgenesis$getSelf().level().isClientSide()) return;
+		productivebeesgenesis$joined = true;
+		productivebeesgenesis$pendingJoin = onFirstType;
+		productivebeesgenesis$resolveJoin();
+	}
+
+	// PB 覆写了原版同步回调，需单独映射到发布环境的 SRG 方法名。
+	@Inject(method = "onSyncedDataUpdated(Lnet/minecraft/network/syncher/EntityDataAccessor;)V",
+			at = @At("TAIL"), remap = true, require = 1)
+	private void productivebeesgenesis$onTypeSync(EntityDataAccessor<?> key, CallbackInfo ci) {
+		if (productivebeesgenesis$pendingJoin != null && ConfigurableBee.TYPE.equals(key)) {
+			productivebeesgenesis$resolveJoin();
+		}
+	}
+
+	/** 状态只随当前实体存活。先清空回调，防止重复同步或重入时再次触发。 */
+	@Unique
+	private void productivebeesgenesis$resolveJoin() {
+		ConfigurableBee bee = productivebeesgenesis$getSelf();
+		if (!bee.level().isClientSide()) return;
+		String type = bee.getBeeType();
+		if (type == null || type.isEmpty()) return;
+		Consumer<ConfigurableBee> onFirstType = productivebeesgenesis$pendingJoin;
+		productivebeesgenesis$pendingJoin = null;
+		onFirstType.accept(bee);
+	}
 
 	/**
 	 * 拦截 getColor 方法，为万象创世蜜蜂返回自定义彩虹颜色

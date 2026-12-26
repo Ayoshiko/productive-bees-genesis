@@ -1,6 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
 import com.ayoshiko.productivebeesgenesis.client.jei.ProductiveBeesGenesisJEI;
+import com.ayoshiko.productivebeesgenesis.mek.IFactoryPbDelegateAccess;
+import com.ayoshiko.productivebeesgenesis.mek.PbRecipeProcessor.LaneState;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.client.gui.IGuiWrapper;
@@ -13,6 +15,9 @@ import mekanism.client.gui.element.tab.GuiEnergyTab;
 import mekanism.client.jei.MekanismJEIRecipeType;
 import mekanism.common.capabilities.energy.MachineEnergyContainer;
 import mekanism.common.inventory.warning.WarningTracker.WarningType;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
 import java.util.ArrayList;
@@ -20,7 +25,6 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 import java.util.function.IntToDoubleFunction;
-import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import net.minecraftforge.fml.ModList;
 
@@ -68,6 +72,7 @@ public final class GuiMekCentrifugeFactoryHelper {
 			IntFunction<BooleanSupplier> warningCheck,
 			int baseX, int baseXMult) {
 		List<GuiProgress> bars = new ArrayList<>(processes);
+		IFactoryPbDelegateAccess factory = (IFactoryPbDelegateAccess) tile;
 		for (int i = 0; i < processes; i++) {
 			int cacheIndex = i;
 			int xPos = baseX + (i * baseXMult);
@@ -75,7 +80,33 @@ public final class GuiMekCentrifugeFactoryHelper {
 			// 物品输出槽由dynamicSlots自动渲染蓝色边框，无需手动添加GuiSlot
 			GuiProgress progress = new GuiProgress(
 					() -> ProgressDisplaySmoother.smooth(tile, cacheIndex, scaledProgress.applyAsDouble(cacheIndex)),
-					ProgressType.DOWN, gui, 4 + xPos, 33);
+					ProgressType.DOWN, gui, 4 + xPos, 33) {
+				private LaneState displayedState = LaneState.READY;
+
+				@Override
+				public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTicks) {
+					// Mekanism 10.4 uses AbstractWidget's tooltip pass immediately after renderWidget.
+					LaneState state = factory.productivebeesgenesis$getPbProcessor().getLaneState(cacheIndex);
+					if (state != displayedState) {
+						displayedState = state;
+						setTooltip(state == LaneState.READY ? null : Tooltip.create(
+								Component.translatable("gui.productivebeesgenesis.centrifuge_lane.lane", cacheIndex + 1)
+										.append("\n").append(Component.translatable(laneStateKey(state)))));
+					}
+					super.renderWidget(graphics, mouseX, mouseY, partialTicks);
+				}
+
+				@Override
+				public void drawBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTicks) {
+					super.drawBackground(graphics, mouseX, mouseY, partialTicks);
+					if (displayedState == LaneState.READY) return;
+					int markerX = getRelativeX() + getWidth() / 2;
+					int markerY = getRelativeY() + 2;
+					int color = laneStateColor(displayedState);
+					graphics.fill(markerX - 1, markerY, markerX + 1, markerY + 6, color);
+					graphics.fill(markerX - 1, markerY + 8, markerX + 1, markerY + 10, color);
+				}
+			};
 			var viewerType = jeiViewerTypeOrNull();
 			if (viewerType != null) {
 				progress.jeiCategories(MekanismJEIRecipeType.SMELTING, viewerType);
@@ -88,6 +119,19 @@ public final class GuiMekCentrifugeFactoryHelper {
 		return bars;
 	}
 
+	static int laneStateColor(LaneState state) {
+		return switch (state) {
+			case PROCESSING_FAILED, SMELTING_PENDING, PAYMENT_PENDING -> 0xFFFFB84A;
+			case PAYMENT_UNCERTAIN, SHARED_PAYMENT_UNCERTAIN, INPUT_UNCERTAIN,
+					OUTPUT_UNCERTAIN, RESOURCE_UNCERTAIN -> 0xFFFF6565;
+			case READY -> 0;
+		};
+	}
+
+	static String laneStateKey(LaneState state) {
+		if (state == LaneState.READY) throw new IllegalArgumentException("Ready lane has no failure tooltip");
+		return "gui.productivebeesgenesis.centrifuge_lane." + state.name().toLowerCase(java.util.Locale.ROOT);
+	}
 
 	/**
 	 * 返回 JEI 的 PB 离心配方查看器类型；JEI 未安装时返回 null。

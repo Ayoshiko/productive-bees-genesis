@@ -2,10 +2,10 @@ package com.ayoshiko.productivebeesgenesis.apiary.client;
 
 import com.ayoshiko.productivebeesgenesis.apiary.IFeederSlotContainer;
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
+import com.ayoshiko.productivebeesgenesis.client.screen.GuiPinButton;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiElementHolder;
 import mekanism.client.gui.element.GuiInnerScreen;
-import com.ayoshiko.productivebeesgenesis.client.screen.GuiPinButton;
 import mekanism.client.gui.element.slot.GuiVirtualSlot;
 import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindow;
 import mekanism.client.gui.element.window.GuiWindow;
@@ -26,7 +26,7 @@ import java.util.List;
 	 * <ul>
 	 *   <li>左侧：GuiElementHolder背景的喂食槽网格，支持虚拟槽位完整交互</li>
 	 *   <li>右侧：GuiInnerScreen信息面板，显示槽位统计、页码和喂食器状态</li>
-	 *   <li>标题栏：固定按钮(Pin) + 翻页按钮(◀▶) + 禁用模式开关(禁) + 转化开关(转) + 关闭按钮 + 标题文字</li>
+	 *   <li>标题栏：翻页按钮(◀▶) + 禁用模式开关(禁) + 转化开关(转) + 关闭按钮 + 标题文字</li>
 	 *   <li>底部：使用提示文字</li>
 	 *   <li>动态尺寸：根据喂食槽列数自适应窗口大小</li>
 	 * </ul>
@@ -136,11 +136,7 @@ public class GuiFeederWindow extends PinnableGuiWindow {
 		this.infoPanelHeight = Math.max(this.gridHeight, FeederWindowLayoutSupport.calculateInfoPanelHeight(this.feederRows,
 			FeederWindowLayoutSupport.countFlowerTypes(tile)));
 		this.interactionStrategy = InteractionStrategy.ALL;
-
-		// 固定按钮（标题栏左侧）
-		addChild(new GuiPinButton(gui(), relativeX + FeederWindowLayoutSupport.PIN_X_OFFSET,
-				relativeY + FeederWindowLayoutSupport.PIN_Y_OFFSET,
-				this));
+		addChild(new GuiPinButton(gui, relativeX + 16, relativeY + 6, this));
 
 		// 翻页按钮（仅 paginated 时添加，位于标题栏右侧；索引 2/3 让位给转化开关与禁用模式开关）
 		if (paginated) {
@@ -205,11 +201,11 @@ public class GuiFeederWindow extends PinnableGuiWindow {
 	}
 
 	/**
-	 * 标题左侧内边距 — 为关闭按钮和固定按钮留出空间
+	 * 标题左侧内边距 — 为关闭和固定按钮留出空间
 	 */
 	@Override
 	protected int getTitlePadStart() {
-		return 14 + 12;
+		return 14 + GuiPinButton.WIDTH;
 	}
 
 	/**

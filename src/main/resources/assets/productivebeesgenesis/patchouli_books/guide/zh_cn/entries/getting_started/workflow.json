@@ -33,7 +33,7 @@
     },
     {
       "type": "patchouli:spotlight",
-      "item": { "item": "productivebees:configurable_comb", "components": { "productivebees:bee_type": "productivebees:myriadcreations" } },
+      "item": { "type": "forge:nbt", "item": "productivebees:configurable_comb", "nbt": { "EntityTag": { "type": "productivebees:myriadcreations" } } },
       "title": "看到这些就成功了",
       "text": "蜂箱进度条前进并产出带类型蜜脾；离心机随后开始工作并产出资源。输出满时机器会等待，不会悄悄吞掉输入。带类型蜜脾块可以直接放进离心机，实际产量倍率以服务器设置为准。"
     },

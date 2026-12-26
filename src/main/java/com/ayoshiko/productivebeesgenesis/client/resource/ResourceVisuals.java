@@ -5,19 +5,20 @@ import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2ResourceKeyBridge;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2ResourceVisuals;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceKey;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceTypes;
-import mekanism.api.MekanismAPI;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
 
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
 
 /** 按连接／配方代际缓存有界显示值，不解析账户，不修改物品或资源。 */
-@net.minecraftforge.fml.common.Mod.EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID, value = net.minecraftforge.api.distmarker.Dist.CLIENT)
+@EventBusSubscriber(modid = ProductiveBeesGenesis.MOD_ID, value = net.minecraftforge.api.distmarker.Dist.CLIENT,
+        bus = EventBusSubscriber.Bus.MOD)
 public final class ResourceVisuals {
 	private record Visual(Component name, Object aeKey, boolean available, ResourceNativeIcons.Icon nativeIcon) {}
 	private static final LinkedHashMap<ResourceKey, Visual> CACHE = new LinkedHashMap<>(16, 0.75F, true);

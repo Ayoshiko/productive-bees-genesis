@@ -256,7 +256,9 @@ public class GuiMekApiary<TILE extends TileEntityMekApiary, CONTAINER extends Me
 	@Override
 	protected void drawForegroundText(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY) {
 		renderTitleText(guiGraphics);
-		guiGraphics.drawString(getFont(), playerInventoryTitle, inventoryLabelX, inventoryLabelY, screenTextColor(), false);
+		int labelWidth = outputPageControls == null ? imageWidth - inventoryLabelX
+				: outputPageControls.inventoryLabelWidth(inventoryLabelX);
+		drawTextScaledBound(guiGraphics, playerInventoryTitle, inventoryLabelX, inventoryLabelY, titleTextColor(), labelWidth);
 		if (outputPageControls != null && menu instanceof IPagedOutputContainer paged) {
 			outputPageControls.renderPageText(guiGraphics, font, paged);
 		}

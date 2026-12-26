@@ -1,8 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.network;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.FriendlyByteBuf;
 
 /**
  * 客户端 → 服务端：蜜蜂槽容器操作数据包
@@ -46,16 +45,14 @@ public record ApiaryCageOperationPayload(
 		}
 	}
 
-	/** 数据包类型标识 */
+	public static ApiaryCageOperationPayload decode(FriendlyByteBuf buf) {
+		return new ApiaryCageOperationPayload(buf.readBlockPos(), buf.readVarInt(),
+				PacketIO.readEnum(buf, OperationType.VALUES));
+	}
 
-	/** 流编解码器 — 编解码 BlockPos + int + OperationType */
-
-    public static ApiaryCageOperationPayload decode(net.minecraft.network.FriendlyByteBuf buf) {
-        return new ApiaryCageOperationPayload(buf.readBlockPos(), buf.readVarInt(), buf.readEnum(OperationType.class));
-    }
-    public void encode(net.minecraft.network.FriendlyByteBuf buf) {
-                buf.writeBlockPos(pos);
-        buf.writeVarInt(slotIndex);
-        buf.writeEnum(operation);
-    }
+	public void encode(FriendlyByteBuf buf) {
+		buf.writeBlockPos(pos);
+		buf.writeVarInt(slotIndex);
+		buf.writeEnum(operation);
+	}
 }

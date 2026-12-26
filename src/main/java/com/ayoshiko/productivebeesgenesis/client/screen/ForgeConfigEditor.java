@@ -1,13 +1,18 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
-import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.client.screen.authoring.DesignerFilterScreen;
 import com.ayoshiko.productivebeesgenesis.config.BalancePreset;
+import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.config.ServerConfigRuntime;
 import com.electronwill.nightconfig.core.UnmodifiableConfig;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.common.ForgeConfigSpec;
 
@@ -34,17 +39,20 @@ class ForgeConfigEditor extends Screen {
     };
     private static final String[] CATEGORY_KEYS = {"client", "common", "gameplay", "machines", "capacities"};
 
-    private static final int LEFT_X = 18;
-    private static final int LEFT_WIDTH = 112;
     private static final int TOP = 42;
-    private static final int ROW = 23;
-    private static final int RIGHT_X_OFFSET = LEFT_X + LEFT_WIDTH + 14;
+    private static final int ROW = 25;
+    private static final int TAB_SPACING = 22;
+    private static final String PREFIX = "productivebeesgenesis.configuration.";
 
     private final Screen parent;
     private int category;
     private final Deque<Page> stack = new ArrayDeque<>();
     private int page;
-    private final List<Runnable> commits = new ArrayList<>();
+    private final ForgeConfigEdits edits = new ForgeConfigEdits();
+    private boolean invalid;
+    private final List<Integer> rowYPositions = new ArrayList<>();
+    private int leftX;
+    private int leftWidth;
     private int rightX;
     private int rightWidth;
 
@@ -61,6 +69,7 @@ class ForgeConfigEditor extends Screen {
         super(title);
         this.parent = parent;
         if (spec != null && values != null) {
+            category = Math.max(0, Arrays.asList(SPECS).indexOf(spec));
             this.stack.push(new Page(spec, values, title));
         }
     }
@@ -79,58 +88,68 @@ class ForgeConfigEditor extends Screen {
 
     @Override
     protected void init() {
-        commits.clear();
-        rightX = RIGHT_X_OFFSET;
-        rightWidth = width - RIGHT_X_OFFSET - 18;
+        rowYPositions.clear();
+        int contentWidth = Math.min(920, width - 16);
+        int contentLeft = (width - contentWidth) / 2;
+        leftX = contentLeft;
+        String filterKey = PREFIX + "myriad_creations_filter";
+        int labelWidth = font.width(Component.translatable(filterKey));
+        for (int i = 0; i < SPECS.length; i++) {
+            labelWidth = Math.max(labelWidth, font.width(categoryLabel(i)));
+        }
+        // Leave room for the page controls and numeric values at Minecraft's minimum GUI size.
+        leftWidth = Math.min(contentWidth - 164, Math.max(labelWidth + 10, Math.min(148, contentWidth / 4)));
+        rightX = leftX + leftWidth + 18;
+        rightWidth = contentLeft + contentWidth - rightX;
 
         int y = TOP;
         for (int i = 0; i < SPECS.length; i++) {
             final int index = i;
             Button button = Button.builder(categoryLabel(i), b -> {
-                commit();
+                if (!commit()) return;
                 category = index;
                 stack.clear();
                 page = 0;
                 rebuildWidgets();
-            }).bounds(LEFT_X, y, LEFT_WIDTH, 20).build();
-            button.active = SPECS[i].isLoaded()
-                    && (i < 2 || minecraft != null && minecraft.hasSingleplayerServer());
+            }).bounds(leftX, y, leftWidth, 20).build();
+            button.active = canEdit(SPECS[i]);
             addRenderableWidget(button);
-            y += 24;
+            y += TAB_SPACING;
         }
-        Button filter = Button.builder(
-                Component.translatable("productivebeesgenesis.configuration.myriad_creations_filter"),
-                b -> minecraft.setScreen(new FilterListScreen(this))).bounds(LEFT_X, y + 6, LEFT_WIDTH, 20).build();
-        filter.active = ModConfig.areServerSpecsLoaded();
+        Button filter = Button.builder(Component.translatable(filterKey), b -> {
+            if (commit()) minecraft.setScreen(new DesignerFilterScreen(this));
+        }).bounds(leftX, y + 4, leftWidth, 20).tooltip(tooltip(filterKey)).build();
+        filter.active = minecraft.getConnection() != null && ModConfig.areServerSpecsLoaded();
         addRenderableWidget(filter);
 
         if (!stack.isEmpty()) {
             addRenderableWidget(Button.builder(Component.translatable("productivebeesgenesis.config.back"), b -> {
-                commit();
-                stack.pop();
-                page = 0;
-                rebuildWidgets();
-            }).bounds(LEFT_X, height - 52, LEFT_WIDTH, 20).build());
+                if (commit()) back();
+            }).bounds(leftX, height - 52, leftWidth, 20).build());
         }
 
         int rows = Math.max(1, (height - TOP - 58) / ROW);
-        List<Map.Entry<String, Object>> entries = new ArrayList<>(activeValues().valueMap().entrySet());
+        // Filter changes need a server-issued baseline and acknowledgement. Keep a single entry point.
+        List<Map.Entry<String, Object>> entries = activeValues().valueMap().entrySet().stream()
+                .filter(entry -> !entry.getKey().equals("myriad_creations_filter"))
+                .toList();
         int pages = Math.max(1, (entries.size() + rows - 1) / rows);
         page = Math.min(page, pages - 1);
 
         int rowY = TOP;
         for (int i = page * rows; i < Math.min(entries.size(), (page + 1) * rows); i++) {
+            rowYPositions.add(rowY);
             Map.Entry<String, Object> entry = entries.get(i);
             String key = entry.getKey();
             Object raw = entry.getValue();
             if (raw instanceof UnmodifiableConfig section) {
-                Component label = Component.translatable("productivebeesgenesis.configuration." + key);
+                Component label = Component.translatable(PREFIX + key);
                 addRenderableWidget(Button.builder(label, b -> {
-                    commit();
+                    if (!commit()) return;
                     stack.push(new Page(activeSpec(), section, label));
                     page = 0;
                     rebuildWidgets();
-                }).bounds(rightX, rowY, rightWidth, 20).build());
+                }).bounds(rightX, rowY, rightWidth, 20).tooltip(tooltip(PREFIX + key)).build());
             } else if (raw instanceof ForgeConfigSpec.ConfigValue<?> value) {
                 addValue(value, key, rowY);
             }
@@ -139,125 +158,186 @@ class ForgeConfigEditor extends Screen {
 
         if (pages > 1) {
             addRenderableWidget(Button.builder(Component.literal("<"), b -> {
-                commit();
+                if (!commit()) return;
                 page = Math.max(0, page - 1);
                 rebuildWidgets();
-            }).bounds(rightX, height - 52, 50, 20).build());
+            }).bounds(rightX, height - 52, 36, 20).build()).active = page > 0;
+            addRenderableWidget(new StringWidget(rightX + 38, height - 52, 52, 20,
+                    Component.literal((page + 1) + " / " + pages), font));
             addRenderableWidget(Button.builder(Component.literal(">"), b -> {
-                commit();
+                if (!commit()) return;
                 page = Math.min(pages - 1, page + 1);
                 rebuildWidgets();
-            }).bounds(rightX + 56, height - 52, 50, 20).build());
+            }).bounds(rightX + 92, height - 52, 36, 20).build()).active = page + 1 < pages;
         }
 
         addRenderableWidget(Button.builder(Component.translatable("gui.done"), b -> onClose())
-                .bounds(width / 2 - 75, height - 28, 150, 20).build());
+                .bounds(width / 2 - 154, height - 28, 150, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), b -> {
+            edits.clear();
+            invalid = false;
+            if (stack.isEmpty()) minecraft.setScreen(parent);
+            else back();
+        }).bounds(width / 2 + 4, height - 28, 150, 20).build());
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private void addValue(ForgeConfigSpec.ConfigValue value, String key, int y) {
-        Object current = value.get();
-        ForgeConfigSpec.ValueSpec rule = (ForgeConfigSpec.ValueSpec) activeSpec().getSpec().get(value.getPath());
-        String translation = rule.getTranslationKey();
-        Component label = Component.translatable(
-                translation == null ? "productivebeesgenesis.configuration." + key : translation);
+    private static Tooltip tooltip(String translation) {
+        return Tooltip.create(Component.translatable(I18n.exists(translation + ".tooltip")
+                ? translation + ".tooltip" : translation));
+    }
 
-        if (current instanceof Boolean flag) {
+    private boolean canEdit(ForgeConfigSpec spec) {
+        return spec.isLoaded() && (!ModConfig.isServerSpec(spec) || minecraft.hasSingleplayerServer());
+    }
+
+    private void back() {
+        stack.pop();
+        page = 0;
+        rebuildWidgets();
+    }
+
+    private void addValue(ForgeConfigSpec.ConfigValue<?> value, String key, int y) {
+        Object current = value.get();
+        ForgeConfigSpec.ValueSpec rule = activeSpec().getSpec().get(value.getPath());
+        String translation = rule.getTranslationKey() == null ? PREFIX + key : rule.getTranslationKey();
+        Component label = Component.translatable(translation);
+
+        if (current instanceof List<?> list && activeSpec() == ModConfig.CAPACITIES_SERVER_SPEC) {
+            addRenderableWidget(Button.builder(label, b -> {
+                if (commit()) {
+                    minecraft.setScreen(new FactoryCapacityScreen(this, label, key, list, rule,
+                            changed -> update(value, changed)));
+                }
+            }).tooltip(tooltip(translation)).bounds(rightX, y, rightWidth, 20).build());
+        } else if (current instanceof Boolean flag) {
+            int actionWidth = Math.min(148, Math.max(54, rightWidth / 3));
+            addRowLabel(translation, y, rightWidth - actionWidth - 8);
             addRenderableWidget(Button.builder(
-                    Component.empty().append(label).append(": ")
-                            .append(Component.translatable(flag ? "options.on" : "options.off")),
+                    Component.translatable(flag ? "options.on" : "options.off"),
                     b -> {
-                        value.set(!((Boolean) value.get()));
-                        activeSpec().save();
-                        rebuildWidgets();
-                    }).bounds(rightX, y, rightWidth, 20).build());
+                        if (update(value, !flag)) rebuildWidgets();
+                    }).tooltip(tooltip(translation))
+                    .bounds(rightX + rightWidth - actionWidth, y, actionWidth, 20).build());
         } else if (current instanceof Enum<?> enumeration) {
+            int actionWidth = Math.min(220, Math.max(76, rightWidth / 2));
+            addRowLabel(translation, y, rightWidth - actionWidth - 8);
+            Tooltip details = current instanceof BalancePreset balance
+                    ? Tooltip.create(Component.translatable(translation + ".tooltip").append("\n\n")
+                            .append(Component.translatable(balance.getTooltipKey())))
+                    : tooltip(translation);
             addRenderableWidget(Button.builder(
-                    Component.empty().append(label).append(": ").append(
-                            current instanceof BalancePreset balance
-                                    ? Component.translatable(balance.getTranslationKey())
-                                    : Component.literal(enumeration.name())),
+                    current instanceof BalancePreset balance
+                            ? Component.translatable(balance.getTranslationKey())
+                            : Component.literal(enumeration.name()),
                     b -> {
                         if (current instanceof BalancePreset balance) {
+                            if (!commit()) return;
                             minecraft.setScreen(new BalancePresetSelectionScreen(this,
-                                    Arrays.asList(BalancePreset.values()), balance, selected -> {
-                                        value.set(selected);
-                                        activeSpec().save();
-                                    }));
+                                    Arrays.stream(BalancePreset.values()).filter(rule::test).toList(),
+                                    balance, selected -> update(value, selected)));
                         } else {
                             Object[] all = enumeration.getDeclaringClass().getEnumConstants();
-                            value.set(all[(enumeration.ordinal() + 1) % all.length]);
-                            activeSpec().save();
-                            rebuildWidgets();
+                            if (update(value, all[(enumeration.ordinal() + 1) % all.length])) rebuildWidgets();
                         }
-                    }).bounds(rightX, y, rightWidth, 20).build());
+                    }).tooltip(details)
+                    .bounds(rightX + rightWidth - actionWidth, y, actionWidth, 20).build());
         } else {
-            int labelWidth = Math.min(150, rightWidth - 150);
-            EditBox input = new EditBox(font, rightX + labelWidth + 4, y, rightWidth - labelWidth - 4, 20, label);
+            int preferred = Math.max(Math.max(110, rightWidth * 2 / 5), font.width(label) + 8);
+            int labelWidth = Math.min(260, Math.min(rightWidth - 58, preferred));
+            addRowLabel(translation, y, labelWidth - 8);
+            EditBox input = new EditBox(font, rightX + labelWidth, y, rightWidth - labelWidth, 20, label);
             input.setMaxLength(32767);
-            input.setValue(current instanceof List<?> list
-                    ? String.join(";", list.stream().map(String::valueOf).toList())
-                    : String.valueOf(current));
-            input.setTooltip(Tooltip.create(label));
+            input.setValue(edits.text(value));
+            input.setResponder(text -> input.setTextColor(edits.edit(value, text, rule) ? 0xFFFFFF : 0xFF5555));
+            input.setTooltip(tooltip(translation));
             addRenderableWidget(input);
-            addRenderableWidget(Button.builder(label, b -> input.setFocused(true))
-                    .bounds(rightX, y, labelWidth, 20).build());
-            commits.add(() -> {
-                try {
-                    String text = input.getValue();
-                    Object parsed = current instanceof Integer ? Integer.valueOf(text)
-                            : current instanceof Long ? Long.valueOf(text)
-                            : current instanceof Double ? Double.valueOf(text)
-                            : current instanceof List<?>
-                                    ? (text.isBlank() ? new ArrayList<>()
-                                            : new ArrayList<>(Arrays.asList(text.split(";", -1))))
-                                    : text;
-                    if (rule.test(parsed)) {
-                        value.set(parsed);
-                        input.setTextColor(0xFFFFFF);
-                    } else {
-                        input.setTextColor(0xFF5555);
-                    }
-                } catch (RuntimeException invalid) {
-                    input.setTextColor(0xFF5555);
-                }
-            });
         }
     }
 
-    private void commit() {
-        commits.forEach(Runnable::run);
-        if (activeSpec().isLoaded()) {
-            activeSpec().save();
+    private void addRowLabel(String translation, int y, int labelWidth) {
+        StringWidget widget = rowLabel(rightX, y, labelWidth, Component.translatable(translation), font);
+        widget.setTooltip(tooltip(translation));
+        addRenderableWidget(widget);
+    }
+
+    // The 1.20.1 StringWidget draws its entire message even when it exceeds the widget bounds.
+    static StringWidget rowLabel(int x, int y, int width, Component label, Font font) {
+        return new StringWidget(x, y, width, 20, label, font) {
+            @Override
+            public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+                if (getFont().width(getMessage()) <= getWidth()) {
+                    super.renderWidget(graphics, mouseX, mouseY, partialTick);
+                    return;
+                }
+                var lines = getFont().split(getMessage(), getWidth());
+                int lineHeight = getFont().lineHeight;
+                if (lines.size() * lineHeight > getHeight()) {
+                    renderScrollingString(graphics, getFont(), 0, getColor());
+                    return;
+                }
+                int top = getY() + (getHeight() - lines.size() * lineHeight) / 2;
+                for (var line : lines) {
+                    graphics.drawString(getFont(), line, getX(), top, getColor());
+                    top += lineHeight;
+                }
+            }
+        }.alignLeft();
+    }
+
+    private boolean commit() {
+        return update(null, null);
+    }
+
+    private boolean update(ForgeConfigSpec.ConfigValue<?> extra, Object selected) {
+        boolean changed = !edits.isEmpty() || extra != null;
+        invalid = changed && (!canEdit(activeSpec()) || !edits.apply(activeSpec(), extra, selected));
+        if (invalid) return false;
+        if (changed && activeSpec() != ModConfig.CLIENT_SPEC) saveActiveSpec();
+        return true;
+    }
+
+    private void saveActiveSpec() {
+        ForgeConfigSpec spec = activeSpec();
+        if (!spec.isLoaded()) {
+            return;
+        }
+        spec.save();
+        if (ModConfig.isServerSpec(spec) && minecraft != null) {
+            var server = minecraft.getSingleplayerServer();
+            if (server != null) {
+                ServerConfigRuntime.refreshSavedConfig(server);
+            }
         }
     }
 
     @Override
     public void onClose() {
-        commit();
-        minecraft.setScreen(parent);
+        if (commit()) minecraft.setScreen(parent);
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics);
-        graphics.fill(0, 0, width, height, 0x66000000);
-        graphics.fill(LEFT_X - 8, TOP - 8, LEFT_X + LEFT_WIDTH + 8, height - 42, 0x66000000);
-        graphics.fill(rightX - 8, TOP - 8, width - 10, height - 42, 0x66000000);
+        int leftY = TOP;
+        leftY += category * TAB_SPACING;
+        graphics.fill(leftX - 3, leftY - 1, leftX + leftWidth + 3, leftY + 21, 0x44FFC800);
+        for (int i = 0; i < rowYPositions.size(); i++) {
+            int y = rowYPositions.get(i);
+            if ((i & 1) == 0) {
+                graphics.fill(rightX - 6, y - 1, rightX + rightWidth + 6, y + 21, 0x22000000);
+            }
+            graphics.fill(rightX - 6, y + 22, rightX + rightWidth + 6, y + 23, 0x22333333);
+        }
         super.render(graphics, mouseX, mouseY, partialTick);
 
         Component path = stack.isEmpty()
                 ? categoryLabel(category)
                 : Component.empty().append(categoryLabel(category)).append(" / ").append(stack.peek().title());
-        graphics.drawCenteredString(font, title, width / 2, 14, 0xFFFFFF);
-        graphics.drawCenteredString(font, path, width / 2, 27, 0xFFA0A0A0);
-
-        int leftY = TOP;
-        for (int i = 0; i < SPECS.length; i++) {
-            if (i == category && stack.isEmpty()) {
-                graphics.fill(LEFT_X - 3, leftY - 2, LEFT_X + LEFT_WIDTH + 3, leftY + 22, 0x66FFC800);
-            }
-            leftY += 24;
+        graphics.drawCenteredString(font, title, width / 2, 5, 0xFFFFFF);
+        graphics.drawCenteredString(font, path, width / 2, 17, 0xFFA0A0A0);
+        if (invalid) {
+            graphics.drawCenteredString(font, Component.translatable("productivebeesgenesis.config.invalid_value"),
+                    width / 2, 29, 0xFF5555);
         }
     }
 }

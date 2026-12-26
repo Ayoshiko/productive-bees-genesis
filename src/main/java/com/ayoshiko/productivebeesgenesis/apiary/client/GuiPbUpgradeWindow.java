@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.apiary.client;
 import com.ayoshiko.productivebeesgenesis.apiary.IPbUpgradeProvider;
 import com.ayoshiko.productivebeesgenesis.apiary.IPbUpgradeSlotContainer;
 import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
+import com.ayoshiko.productivebeesgenesis.client.screen.GuiPinButton;
 import com.ayoshiko.productivebeesgenesis.network.PbUpgradeExtractPayload;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiInnerScreen;
@@ -72,11 +73,17 @@ public class GuiPbUpgradeWindow extends PinnableGuiWindow {
 	/** 未选择时显示的文字渲染器（自动换行） */
 	private final IFancyFontRenderer.WrappedTextRenderer noSelectionRenderer;
 
+	@Override
+	protected int getTitlePadStart() {
+		return 14 + GuiPinButton.WIDTH;
+	}
+
 	public GuiPbUpgradeWindow(IGuiWrapper gui, int x, int y, IPbUpgradeProvider provider, SelectedWindowData windowData) {
 		super(gui, x, y, WINDOW_WIDTH, calculateHeight(gui, provider), windowData);
 		this.provider = provider;
 		this.supportedTypes = collectSupportedTypes(provider);
 		interactionStrategy = InteractionStrategy.ALL;
+		addChild(new GuiPinButton(gui, relativeX + 16, relativeY + 6, this));
 
 		scrollList = addChild(new GuiPbUpgradeList(gui, relativeX + LEFT_PANEL_X, relativeY + PANEL_Y,
 				LEFT_PANEL_WIDTH, PANEL_HEIGHT, provider, () -> {
@@ -182,12 +189,12 @@ public class GuiPbUpgradeWindow extends PinnableGuiWindow {
 				Component countText = Component.translatable("gui.productivebeesgenesis.pb_upgrade_window.count",
 						amount, max);
 				com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.drawScaledScrollingString(rightScreen, guiGraphics, countText, 0, textY - rightScreen.getRelativeY(),
-						TextAlignment.LEFT, 0xFFFFC800, screenWidth, 2, true, 0.7F, msSelected);
+						TextAlignment.LEFT, screenTextColor(), screenWidth, 2, true, 0.6F, msSelected);
 
 				textY += 8;
 				Component desc = PbUpgradeTooltipHelper.descriptionComponent(selectedType);
 				com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.drawScaledScrollingString(rightScreen, guiGraphics, desc, 0, textY - rightScreen.getRelativeY() + 2,
-						TextAlignment.LEFT, 0xFFFFFFFF, screenWidth, 2, true, 0.7F, msSelected);
+						TextAlignment.LEFT, screenTextColor(), screenWidth, 2, true, 0.6F, msSelected);
 			}
 		} else {
 			// Bug 7：未选择时用 WrappedTextRenderer 自动换行渲染

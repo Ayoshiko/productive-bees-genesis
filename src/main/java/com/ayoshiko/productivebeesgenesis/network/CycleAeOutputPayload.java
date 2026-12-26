@@ -1,8 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.network;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.FriendlyByteBuf;
 
 /**
 	 * 客户端 → 服务端：切换指定方块实体的 per-tile AE2 物品/流体输出开关
@@ -20,8 +19,6 @@ public record CycleAeOutputPayload(
 		BlockPos pos,
 		OutputType outputType
 )  {
-
-	/** 枚举编解码器：使用 idMapper 按序数序列化 */
 
 	/** 输出类型枚举 */
 	public enum OutputType {
@@ -49,11 +46,12 @@ public record CycleAeOutputPayload(
 		}
 	}
 
-    public static CycleAeOutputPayload decode(net.minecraft.network.FriendlyByteBuf buf) {
-        return new CycleAeOutputPayload(buf.readBlockPos(), buf.readEnum(OutputType.class));
-    }
-    public void encode(net.minecraft.network.FriendlyByteBuf buf) {
-                buf.writeBlockPos(pos);
-        buf.writeEnum(outputType);
-    }
+	public static CycleAeOutputPayload decode(FriendlyByteBuf buf) {
+		return new CycleAeOutputPayload(buf.readBlockPos(), PacketIO.readEnum(buf, OutputType.VALUES));
+	}
+
+	public void encode(FriendlyByteBuf buf) {
+		buf.writeBlockPos(pos);
+		buf.writeEnum(outputType);
+	}
 }

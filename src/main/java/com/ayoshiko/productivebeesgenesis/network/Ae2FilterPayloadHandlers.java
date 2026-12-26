@@ -388,57 +388,28 @@ final class Ae2FilterPayloadHandlers {
 		return storageService == null ? null : storageService.getCachedInventory();
 	}
 
-	/**
-	 * 客户端处理：接收服务端推送的完整过滤器条目列表
-	 * <br/>
-	 * V15：indices + entries 为平行数组，仅包含非空槽位。
-	 * 客户端先 clearEntries，再按 index 调用 setEntryAtIndex 保留位置固定语义。
-	 * 同时同步 preciseMode 和 filterMode。
-	 */
+	/** Only the final contiguous page can replace the active machine's snapshot. */
+	static void handleFilterSyncPart(Ae2FilterSyncPart part, ForgePayloadContext context) {
+		var level = context.player().level();
+		var be = level == null ? null : level.getBlockEntity(part.page().pos());
+		var target = be instanceof IAe2InputHost && !be.isRemoved() ? be : null;
+		var snapshot = ForgeClientPacketContext.FILTER_PARTS.accept(target, part);
+		if (snapshot != null) handleSyncAeInputFilterEntries(snapshot, context);
+	}
+
 	static void handleSyncAeInputFilterEntries(SyncAeInputFilterEntriesPayload payload, ForgePayloadContext context) {
-		if (context.player().level() == null) {
-			return;
-		}
-		BlockEntity be = context.player().level().getBlockEntity(payload.pos());
-		if (!(be instanceof IAe2InputHost host)) {
-			return;
-		}
+		ForgeClientPacketContext.FILTER_PARTS.reset();
+		var level = context.player().level();
+		if (level == null || !payload.validEntries()) return;
+		var be = level.getBlockEntity(payload.pos());
+		if (!(be instanceof IAe2InputHost host) || be.isRemoved()) return;
 		Ae2InputFilter filter = host.productivebeesgenesis$getAeInputFilter();
-		if (filter == null) {
-			return;
-		}
-		List<Integer> indices = payload.indices();
-		List<String> entries = payload.entries();
-		List<Long> amounts = payload.amounts();
-		List<Long> reserveAmounts = payload.reserveAmounts();
-		List<Long> visibleAmounts = payload.visibleAmounts();
-		List<Boolean> unlimited = payload.unlimited();
-		List<Boolean> networkStock = payload.networkStock();
-		List<Boolean> processable = payload.processable();
-		// 平行数组防御性校验：防止恶意服务端发送不一致的 indices/entries
-		if (indices.size() != entries.size() || amounts.size() != entries.size()
-				|| reserveAmounts.size() != entries.size()
-				|| visibleAmounts.size() != entries.size()
-				|| unlimited.size() != entries.size()
-				|| networkStock.size() != entries.size()
-				|| processable.size() != entries.size()) return;
-		int count = entries.size();
-		for (int i = 0; i < count; i++) {
-			int idx = indices.get(i);
-			String entry = entries.get(i);
-			// 防御性校验：防止恶意服务端发送越界索引（与 handleSetAeInputFilterEntry 上限一致）
-			if (idx < 0 || idx >= NetworkSecurityConstants.MAX_AE_INPUT_FILTER_SLOTS) return;
-			// Defensive length check mirrors the component-aware fingerprint codec limit.
-			if (entry != null && entry.length() > NetworkSecurityConstants.MAX_FILTER_ENTRY_LENGTH) {
-				LogThrottle.warn("ae2_sync_entry_too_long", "收到服务端推送的过长过滤条目：长度 {}", entry.length());
-				return;
-			}
-		}
+		if (filter == null) return;
 		Ae2InputFilter.FilterMode[] modes = Ae2InputFilter.FilterMode.values();
 		if (payload.filterMode() < 0 || payload.filterMode() >= modes.length) return;
 		filter.replaceClientSnapshot(modes[payload.filterMode()], payload.preciseMode(),
-				indices, entries, amounts, reserveAmounts, visibleAmounts, unlimited, networkStock,
-				processable,
+				payload.indices(), payload.entries(), payload.amounts(), payload.reserveAmounts(), payload.visibleAmounts(),
+				payload.unlimited(), payload.networkStock(), payload.processable(),
 				payload.unlimitedAllFallback(), payload.globalNetworkStock(), payload.globalReserveAmount());
 	}
 
@@ -469,6 +440,8 @@ final class Ae2FilterPayloadHandlers {
 		KeyCounter cachedInventory = storageService == null ? null : storageService.getCachedInventory();
 		var network = holder == null ? null : Ae2GridNodeManager.getCachedMeStorage(holder, host);
 
+		if (filter.hasDirectEntries() && Ae2ItemFingerprint.resolveEntries(
+				filter, filter.getDirectEntries(), cachedInventory, be.getLevel().registryAccess())) be.setChanged();
 		List<Ae2InputFilter.IndexedEntry> nonEmpty = filter.getNonEmptyEntries();
 		List<Integer> indices = new ArrayList<>(nonEmpty.size());
 		List<String> entries = new ArrayList<>(nonEmpty.size());
@@ -478,15 +451,6 @@ final class Ae2FilterPayloadHandlers {
 		List<Boolean> unlimited = new ArrayList<>(nonEmpty.size());
 		List<Boolean> networkStock = new ArrayList<>(nonEmpty.size());
 		List<Boolean> processable = new ArrayList<>(nonEmpty.size());
-		List<Ae2InputFilter.DirectEntry> directEntries = filter.hasDirectEntries()
-				? filter.getDirectEntries() : List.of();
-		var resolvedKeys = Ae2ItemFingerprint.resolve(
-				directEntries, cachedInventory, be.getLevel().registryAccess());
-		for (Ae2InputFilter.DirectEntry direct : directEntries) {
-			if (direct.key() != null) continue;
-			AEItemKey resolved = resolvedKeys.get(direct.fingerprint());
-			if (resolved != null) filter.resolveDirectKey(direct.index(), resolved);
-		}
 
 		for (Ae2InputFilter.IndexedEntry ie : nonEmpty) {
 			indices.add(ie.index());
@@ -533,7 +497,7 @@ final class Ae2FilterPayloadHandlers {
 
 	static void syncFilterToClient(BlockEntity be, ServerPlayer player) {
 		SyncAeInputFilterEntriesPayload payload = createFilterSyncPayload(be);
-		if (payload != null) ForgeNetwork.sendToPlayer(player, payload);
+		if (payload != null) Ae2FilterSyncPart.send(payload, packet -> ForgeNetwork.sendToPlayer(player, packet));
 	}
 
 	public static void syncFilterToClients(BlockEntity be) {
@@ -542,6 +506,6 @@ final class Ae2FilterPayloadHandlers {
 		// Task 6：定向发送给跟踪该区块的玩家，避免全服广播
 		net.minecraft.server.level.ServerLevel serverLevel = (net.minecraft.server.level.ServerLevel) be.getLevel();
 		net.minecraft.world.level.ChunkPos chunkPos = new net.minecraft.world.level.ChunkPos(be.getBlockPos());
-		ForgeNetwork.sendToPlayersTrackingChunk(serverLevel, chunkPos, payload);
+		Ae2FilterSyncPart.send(payload, packet -> ForgeNetwork.sendToPlayersTrackingChunk(serverLevel, chunkPos, packet));
 	}
 }

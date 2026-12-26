@@ -89,7 +89,7 @@ public class GuiMekCentrifugeFactory
 	@Override
 	protected void addGuiElements() {
 		super.addGuiElements();
-		addRenderableWidget(new GuiSortingTab(this, tile));
+		addRenderableWidget(new GuiCentrifugeSortingTab(this, tile));
 		// PB升级TAB — 仅原版工厂离心机（AbstractMekCentrifugeFactory 子类）支持
 		if (tile instanceof AbstractMekCentrifugeFactory factory) {
 			pbUpgradeTab = addRenderableWidget(new GuiPbUpgradeTab<>(this, factory, () -> pbUpgradeTab));
@@ -192,6 +192,7 @@ public class GuiMekCentrifugeFactory
 	private void addMultiFluidTab() {
 		if (multiFluidTanksTab == null && tile instanceof IMultiFluidTankHost host) {
 			multiFluidTanksTab = addRenderableWidget(new GuiMultiFluidTanksTab<>(this, host, () -> multiFluidTanksTab));
+			multiFluidTanksTab.restorePinnedWindow(true);
 		}
 	}
 
@@ -259,7 +260,7 @@ public class GuiMekCentrifugeFactory
 	@Override
 	protected void drawForegroundText(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY) {
 		renderTitleText(guiGraphics);
-		guiGraphics.drawString(getFont(), playerInventoryTitle, inventoryLabelX, inventoryLabelY, screenTextColor(), false);
+		guiGraphics.drawString(getFont(), playerInventoryTitle, inventoryLabelX, inventoryLabelY, titleTextColor(), false);
 		super.drawForegroundText(guiGraphics, mouseX, mouseY);
 	}
 }

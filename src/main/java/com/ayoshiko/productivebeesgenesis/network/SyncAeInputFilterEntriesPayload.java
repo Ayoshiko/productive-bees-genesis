@@ -1,11 +1,14 @@
 package com.ayoshiko.productivebeesgenesis.network;
 
-import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.FriendlyByteBuf;
 
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
+
+import static com.ayoshiko.productivebeesgenesis.network.NetworkSecurityConstants.MAX_AE_INPUT_FILTER_SLOTS;
+import static com.ayoshiko.productivebeesgenesis.network.NetworkSecurityConstants.MAX_FILTER_ENTRY_LENGTH;
 
 /**
 	 * 服务端 → 客户端：同步 per-tile AE2 输入过滤器的完整条目列表
@@ -71,34 +74,48 @@ public record SyncAeInputFilterEntriesPayload(
 				Collections.nCopies(entries.size(), true), false, false, 0L);
 	}
 
-	/**
-	 * StreamCodec.composite supports at most six fields in this NeoForge version.
-	 * Encode the per-entry metadata lists as one composite field.
-	 */
-	/**
-	 * 每条目「本机可加工」标记与三个全局默认值打包在同一复合字段里。
-	 * <p>
-	 * 原因：{@code StreamCodec.composite} 在本 NeoForge 版本最多六个字段，
-	 * {@link DirectState} 已经用满，故把这份展示态标记并入 StockDefaults 这一层。
-	 */
+	boolean validEntries() {
+		int count = entries.size();
+		if (count > MAX_AE_INPUT_FILTER_SLOTS || indices.size() != count || amounts.size() != count
+				|| reserveAmounts.size() != count || visibleAmounts.size() != count || unlimited.size() != count
+				|| networkStock.size() != count || processable.size() != count) return false;
+		var occupied = new BitSet();
+		for (int i = 0; i < count; i++) {
+			int index = indices.get(i);
+			if (index < 0 || index >= MAX_AE_INPUT_FILTER_SLOTS || occupied.get(index)
+					|| entries.get(i).length() > MAX_FILTER_ENTRY_LENGTH) return false;
+			occupied.set(index);
+		}
+		return true;
+	}
 
-    public static SyncAeInputFilterEntriesPayload decode(net.minecraft.network.FriendlyByteBuf buf) {
-        return new SyncAeInputFilterEntriesPayload(buf.readBlockPos(), buf.readVarInt(), buf.readBoolean(), PacketIO.readList(buf, () -> buf.readVarInt(), 1024), PacketIO.readList(buf, () -> buf.readUtf(4097), 1024), PacketIO.readList(buf, () -> buf.readVarLong(), 1024), PacketIO.readList(buf, () -> buf.readVarLong(), 1024), PacketIO.readList(buf, () -> buf.readVarLong(), 1024), PacketIO.readList(buf, () -> buf.readBoolean(), 1024), PacketIO.readList(buf, () -> buf.readBoolean(), 1024), PacketIO.readList(buf, () -> buf.readBoolean(), 1024), buf.readBoolean(), buf.readBoolean(), buf.readVarLong());
-    }
-    public void encode(net.minecraft.network.FriendlyByteBuf buf) {
-                buf.writeBlockPos(pos);
-        buf.writeVarInt(filterMode);
-        buf.writeBoolean(preciseMode);
-        PacketIO.writeList(buf, indices, v -> { buf.writeVarInt(v); }, 1024);
-        PacketIO.writeList(buf, entries, v -> { buf.writeUtf(v, 4097); }, 1024);
-        PacketIO.writeList(buf, amounts, v -> { buf.writeVarLong(v); }, 1024);
-        PacketIO.writeList(buf, reserveAmounts, v -> { buf.writeVarLong(v); }, 1024);
-        PacketIO.writeList(buf, visibleAmounts, v -> { buf.writeVarLong(v); }, 1024);
-        PacketIO.writeList(buf, unlimited, v -> { buf.writeBoolean(v); }, 1024);
-        PacketIO.writeList(buf, networkStock, v -> { buf.writeBoolean(v); }, 1024);
-        PacketIO.writeList(buf, processable, v -> { buf.writeBoolean(v); }, 1024);
-        buf.writeBoolean(unlimitedAllFallback);
-        buf.writeBoolean(globalNetworkStock);
-        buf.writeVarLong(globalReserveAmount);
-    }
+	public static SyncAeInputFilterEntriesPayload decode(FriendlyByteBuf buf) {
+		return new SyncAeInputFilterEntriesPayload(buf.readBlockPos(), buf.readVarInt(), buf.readBoolean(),
+				PacketIO.readList(buf, buf::readVarInt, MAX_AE_INPUT_FILTER_SLOTS),
+				PacketIO.readList(buf, () -> buf.readUtf(MAX_FILTER_ENTRY_LENGTH), MAX_AE_INPUT_FILTER_SLOTS),
+				PacketIO.readList(buf, buf::readVarLong, MAX_AE_INPUT_FILTER_SLOTS),
+				PacketIO.readList(buf, buf::readVarLong, MAX_AE_INPUT_FILTER_SLOTS),
+				PacketIO.readList(buf, buf::readVarLong, MAX_AE_INPUT_FILTER_SLOTS),
+				PacketIO.readList(buf, buf::readBoolean, MAX_AE_INPUT_FILTER_SLOTS),
+				PacketIO.readList(buf, buf::readBoolean, MAX_AE_INPUT_FILTER_SLOTS),
+				PacketIO.readList(buf, buf::readBoolean, MAX_AE_INPUT_FILTER_SLOTS),
+				buf.readBoolean(), buf.readBoolean(), buf.readVarLong());
+	}
+
+	public void encode(FriendlyByteBuf buf) {
+		buf.writeBlockPos(pos);
+		buf.writeVarInt(filterMode);
+		buf.writeBoolean(preciseMode);
+		PacketIO.writeList(buf, indices, buf::writeVarInt, MAX_AE_INPUT_FILTER_SLOTS);
+		PacketIO.writeList(buf, entries, value -> buf.writeUtf(value, MAX_FILTER_ENTRY_LENGTH), MAX_AE_INPUT_FILTER_SLOTS);
+		PacketIO.writeList(buf, amounts, buf::writeVarLong, MAX_AE_INPUT_FILTER_SLOTS);
+		PacketIO.writeList(buf, reserveAmounts, buf::writeVarLong, MAX_AE_INPUT_FILTER_SLOTS);
+		PacketIO.writeList(buf, visibleAmounts, buf::writeVarLong, MAX_AE_INPUT_FILTER_SLOTS);
+		PacketIO.writeList(buf, unlimited, buf::writeBoolean, MAX_AE_INPUT_FILTER_SLOTS);
+		PacketIO.writeList(buf, networkStock, buf::writeBoolean, MAX_AE_INPUT_FILTER_SLOTS);
+		PacketIO.writeList(buf, processable, buf::writeBoolean, MAX_AE_INPUT_FILTER_SLOTS);
+		buf.writeBoolean(unlimitedAllFallback);
+		buf.writeBoolean(globalNetworkStock);
+		buf.writeVarLong(globalReserveAmount);
+	}
 }

@@ -23,7 +23,6 @@ import com.ayoshiko.productivebeesgenesis.util.BeeInfoHelper;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiElementHolder;
 import mekanism.client.gui.element.GuiInnerScreen;
-import com.ayoshiko.productivebeesgenesis.client.screen.GuiPinButton;
 import com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.MekanismButton;
 import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindow;
 import mekanism.client.gui.element.window.GuiWindow;
@@ -84,8 +83,7 @@ public final class GuiAeInputConfig extends PinnableGuiWindow {
 		this.interactionStrategy = InteractionStrategy.ALL;
 
 		addChild(new GuiPinButton(gui(), relativeX + AeInputConfigLayout.PIN_X_OFFSET,
-				relativeY + AeInputConfigLayout.PIN_Y_OFFSET,
-				this));
+				relativeY + AeInputConfigLayout.PIN_Y_OFFSET, this));
 		addChild(new GuiElementHolder(gui(), relativeX + AeInputConfigLayout.GRID_X,
 				relativeY + AeInputConfigLayout.GRID_Y, AeInputConfigLayout.GRID_WIDTH,
 				AeInputConfigLayout.GRID_HEIGHT));
@@ -190,7 +188,7 @@ public final class GuiAeInputConfig extends PinnableGuiWindow {
 
 	@Override
 	protected int getTitlePadStart() {
-		return 14 + 12;
+		return 14 + GuiPinButton.WIDTH;
 	}
 
 	@Override

@@ -70,9 +70,12 @@ final class GuiResourceGrid extends GuiElement {
                     String amount = GuiResourceGrid.this.amountText.apply(value);
                     graphics.pose().pushPose();
                     graphics.pose().translate(relativeX + CELL - 1, relativeY + 11, 200);
-                    float scale = net.minecraft.client.Minecraft.getInstance().font.width(amount) * .6F >= 16 ? .5F : .6F;
+                    var font = net.minecraft.client.Minecraft.getInstance().font;
+                    int textWidth = font.width(amount);
+                    // Keep long rates and scientific EMC amounts inside this slot, including the shadow.
+                    float scale = Math.min(.6F, (CELL - 2F) / (textWidth + 1));
                     graphics.pose().scale(scale, scale, 1);
-                    graphics.drawString(net.minecraft.client.Minecraft.getInstance().font, amount, -net.minecraft.client.Minecraft.getInstance().font.width(amount), 0, 0xFFFFFF, true);
+                    graphics.drawString(font, amount, -textWidth, 0, 0xFFFFFF, true);
                     graphics.pose().popPose();
                 }
             });

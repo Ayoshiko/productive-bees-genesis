@@ -1721,7 +1721,7 @@
   "gui.productivebeesgenesis.bee_state.waiting_day_cycle": "行为基因不适应当前昼夜",
   "gui.productivebeesgenesis.bee_state.waiting_rain": "天气耐受基因无法适应雨天",
   "gui.productivebeesgenesis.bee_state.waiting_thunder": "天气耐受基因无法适应雷暴",
-  "gui.productivebeesgenesis.bee_state.waiting_fluid": "等待蜂蜜输出：储罐或网络暂未接收全部蜂蜜",
+  "gui.productivebeesgenesis.bee_state.waiting_fluid": "蜂蜜待排出，请检查流体出口和储存空间",
   "gui.productivebeesgenesis.bee_state.waiting_frozen_output": "等待已生成产物输出",
   "gui.productivebeesgenesis.bee_state.waiting_previous_bee": "旧周期保管区已满，等待原蜜蜂结清",
   "command.productivebeesgenesis.output.retained": "已取出蜜蜂的旧周期：暂存 %s/128 组，未丢弃。固定产物自动结清；木材、石料、染料或琥珀等动态产物请在喂食槽补回原蜜蜂花源。",
@@ -1730,6 +1730,7 @@
   "gui.productivebeesgenesis.bee_state.waiting_resource": "等待此蜜蜂的扩展资源账户或容量恢复；其它普通蜜蜂可继续生产",
   "gui.productivebeesgenesis.bee_state.production_suspended": "已付生产暂停：结果待核验或保存数据无效",
   "gui.productivebeesgenesis.bee_state.output_suspended": "输出异常：未决交付已自动保管，详情已记录日志",
+  "gui.productivebeesgenesis.bee_state.fluid_data_invalid": "蜂蜜库存暂无法核实，原数据已保留，重载时自动复查",
   "gui.productivebeesgenesis.bee_state.output_data_invalid": "输出缓冲数据无效，原文已保留",
   "gui.productivebeesgenesis.bee_state.waiting_output_buffer": "物品缓冲已满，等待产物输出",
   "productivebeesgenesis.jade.apiary.output_reason": "%s（%s 只）",
@@ -3069,5 +3070,14 @@
   "designer.collection_install.install_world_datapack": "数据只属于当前世界；分享时带走这个世界的数据包和客户端名称包。新世界需要另装，服务器数据包放服务器世界，名称包放各客户端。",
   "designer.collection_reload.install_world_datapack": "重新进入世界，或启用该数据包后 /reload。客户端名称包自动启用；更新已有名称时按 F3+T 或重启。",
   "designer.collection_editing.install_world_datapack": "本机草稿仍能继续编辑。运行普通内容不需要创世，继续使用这个编辑器时需要创世；改好后重新安装，或另存工程备份。",
-  "designer.world_install_complete": "已写入标准世界数据包：%s。请重新进入世界或启用后 /reload；客户端名称包已启用。"
+  "designer.world_install_complete": "已写入标准世界数据包：%s。请重新进入世界或启用后 /reload；客户端名称包已启用。",
+  "productivebeesgenesis.config.title": "资源蜜蜂：创世配置",
+  "productivebeesgenesis.config.client": "客户端设置",
+  "productivebeesgenesis.config.common": "通用设置",
+  "productivebeesgenesis.config.gameplay": "玩法设置",
+  "productivebeesgenesis.config.machines": "机器设置",
+  "productivebeesgenesis.config.capacities": "容量矩阵",
+  "productivebeesgenesis.config.back": "返回",
+  "message.productivebeesgenesis.max_installer_blocked": "这台机器无法继续升至设定的最高等级。机器和安装器均未改变。",
+  "productivebeesgenesis.config.invalid_value": "请输入有效值，或取消本页修改。"
 }

@@ -88,6 +88,11 @@ final class ApiaryOutputPageControls {
 		register.accept(next);
 	}
 
+	/** 长语言的物品栏标签与上一页按钮之间至少留出 2px。 */
+	int inventoryLabelWidth(int labelX) {
+		return Math.max(1, previousX - labelX - 2);
+	}
+
 	/** 绘制 "当前页/总页数" 文本，水平居中于输出区 */
 	void renderPageText(GuiGraphics guiGraphics, Font font, IPagedOutputContainer paged) {
 		String pageText = (paged.getOutputPage() + 1) + "/" + paged.getOutputPageCount();

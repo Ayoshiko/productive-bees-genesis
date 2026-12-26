@@ -1,7 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
 import com.ayoshiko.productivebeesgenesis.config.BalancePreset;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
@@ -38,17 +37,15 @@ final class BalancePresetSelectionScreen extends Screen {
 
 	@Override
 	protected void init() {
+		int y = 35;
 		for (BalancePreset preset : presets) {
 			Component tooltipText = Component.empty()
 					.append(presetName(preset))
 					.append(Component.literal("\n\n"))
 					.append(Component.translatable(preset.getTooltipKey()));
 			Tooltip tooltip = Tooltip.create(tooltipText);
-			StringWidget label = new StringWidget(
-					Button.DEFAULT_WIDTH,
-					Button.DEFAULT_HEIGHT,
-					presetName(preset),
-					font).alignLeft();
+			StringWidget label = ForgeConfigEditor.rowLabel(width / 2 - 155, y,
+					Button.DEFAULT_WIDTH, presetName(preset), font);
 			label.setTooltip(tooltip);
 
 			Button selectButton = Button.builder(
@@ -59,8 +56,14 @@ final class BalancePresetSelectionScreen extends Screen {
 					.width(Button.DEFAULT_WIDTH)
 					.build();
 			selectButton.active = preset != current;
-			label.setX(width / 2 - 155); label.setY(35 + presets.indexOf(preset) * 25); addRenderableWidget(label); selectButton.setX(width / 2 + 5); selectButton.setY(label.getY()); addRenderableWidget(selectButton);
+			addRenderableWidget(label);
+			selectButton.setX(width / 2 + 5);
+			selectButton.setY(y);
+			addRenderableWidget(selectButton);
+			y += 25;
 		}
+		addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), b -> onClose())
+				.bounds(width / 2 - 75, height - 28, 150, 20).build());
 	}
 
 	@Override public void onClose() { minecraft.setScreen(parent); }

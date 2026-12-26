@@ -13,8 +13,8 @@ import java.util.function.*;
 
 /** Forge transport. Packet directions are enforced before handlers are dispatched. */
 public final class ForgeNetwork {
-    // The channel protocol changes with the editor's request and receipt format.
-    private static final String VERSION = "forge-2";
+    // v3 reserves every optional AE2 packet id and carries oversized filter snapshots in parts.
+    private static final String VERSION = "forge-3";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
         new ResourceLocation(ProductiveBeesGenesis.MOD_ID, "main"),
         () -> VERSION, VERSION::equals, VERSION::equals);
@@ -26,10 +26,13 @@ public final class ForgeNetwork {
         CHANNEL.messageBuilder(type, nextId++, direction).encoder(encoder).decoder(decoder)
             .consumerMainThread((packet, context) -> {
                 var ctx = context.get();
+                var connection = ctx.getNetworkManager();
                 var player = ctx.getDirection().getReceptionSide().isServer()
-                    ? ctx.getSender() : ForgeClientPacketContext.player();
-                if (player != null) {
-                    handler.accept(packet, new ForgePayloadContext(player, ctx.getNetworkManager()));
+                    ? ctx.getSender() : ForgeClientPacketContext.player(connection);
+                // Dispatch may be delayed until after disconnect, respawn or a switch to a different world.
+                if (connection.isConnected() && player != null && (!(player instanceof ServerPlayer sender)
+                        || sender.server.getPlayerList().getPlayer(sender.getUUID()) == sender)) {
+                    handler.accept(packet, new ForgePayloadContext(player, connection));
                 }
                 ctx.setPacketHandled(true);
             }).add();
@@ -47,6 +50,7 @@ public final class ForgeNetwork {
         else CHANNEL.send(PacketDistributor.ALL.noArg(), packet);
     }
     public static void sendToPlayersTrackingChunk(ServerLevel level, ChunkPos pos, Object packet) {
-        CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with(() -> level.getChunk(pos.x, pos.z)), packet);
+        var chunk = level.getChunkSource().getChunkNow(pos.x, pos.z);
+        if (chunk != null) CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with(() -> chunk), packet);
     }
 }

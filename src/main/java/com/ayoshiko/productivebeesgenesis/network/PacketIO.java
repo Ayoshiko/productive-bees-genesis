@@ -9,6 +9,11 @@ import java.util.function.*;
 /** Bounded collection serialization for the Forge 1.20.1 protocol. */
 final class PacketIO {
     private PacketIO() {}
+    static <T extends Enum<T>> T readEnum(FriendlyByteBuf buf, T[] values) {
+        int ordinal = buf.readVarInt();
+        if (ordinal < 0 || ordinal >= values.length) throw new DecoderException("Invalid operation: " + ordinal);
+        return values[ordinal];
+    }
     static <T> List<T> readList(FriendlyByteBuf buf, Supplier<T> reader, int maximum) {
         int count = buf.readVarInt();
         if (count < 0 || count > maximum) throw new DecoderException("Invalid collection size: " + count);

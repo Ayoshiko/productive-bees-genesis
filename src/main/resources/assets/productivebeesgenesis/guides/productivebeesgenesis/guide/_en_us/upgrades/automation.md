@@ -23,7 +23,7 @@ item_ids:
   <ItemIcon id="productivebeesgenesis:stability_upgrade" />
 </ItemGrid>
 
-Productivity increases output, Time shortens operations, Gene Sampler and Comb Block are apiary features, and Stability improves non-guaranteed centrifuge products. Balance profiles may restrict mixing different Productivity or Time tiers.
+Productivity increases output. Time and Time II shorten operations. Gene Sampler and Comb Block are apiary features. Stability improves the chance of non-guaranteed centrifuge products. Genesis supplies Time II and Stability on Forge. Balance profiles may restrict mixing different Productivity or Time tiers.
 
 ## Addon upgrades
 
@@ -95,3 +95,4 @@ Open this window with the **`I` (AE2 input config)** button in the machine's sid
 With Applied Flux, machines can draw FE stored in the ME network. Keep **Prefer Applied Flux** enabled for that behavior; disable **Native AE Energy Input** only when the machines must use Applied Flux FE exclusively.
 
 Large installations should increase parallelism before extreme speed, separate power and storage into understandable sections, and monitor server MSPT. Stop and empty loaded machines before moving them.
+  <ItemIcon id="productivebeesgenesis:time_2_upgrade" />

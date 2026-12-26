@@ -1,7 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.client.resource;
 
 import mekanism.client.gui.IGuiWrapper;
-import mekanism.client.gui.element.tab.window.GuiWindowCreatorTab;
+import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindowCreatorTab;
 import mekanism.client.gui.element.window.GuiWindow;
 import mekanism.common.inventory.container.SelectedWindowData;
 import mekanism.common.inventory.container.tile.MekanismTileContainer;
@@ -12,7 +12,7 @@ import net.minecraft.network.chat.Component;
 import java.util.function.Supplier;
 
 /** 复用 MEK 侧面 TAB、窗口关闭与重挂逻辑。 */
-public final class GuiResourceTab extends GuiWindowCreatorTab<MekanismTileContainer<?>, GuiResourceTab> {
+public final class GuiResourceTab extends PinnableGuiWindowCreatorTab<MekanismTileContainer<?>, GuiResourceTab> {
     private final AbstractContainerScreen<?> screen;
     private static final SelectedWindowData DATA = new SelectedWindowData(SelectedWindowData.WindowType.UNSPECIFIED);
     static {
@@ -32,9 +32,8 @@ public final class GuiResourceTab extends GuiWindowCreatorTab<MekanismTileContai
         ResourceGuiTextures.sprite(graphics, getButtonX() + (getButtonWidth() - 16) / 2,
                 getButtonY() + (getButtonHeight() - 16) / 2, 112, 0, 16, 16);
     }
-    protected SelectedWindowData getNextWindowData() { return DATA; }
-    @Override protected GuiWindow createWindow() {
-        SelectedWindowData data=getNextWindowData();
+    @Override protected SelectedWindowData getNextWindowData() { return DATA; }
+    @Override protected GuiWindow createWindow(SelectedWindowData data) {
         return new GuiResourceWindow(gui(), (getGuiWidth() - GuiResourceWindow.WIDTH) / 2,
                 (gui().getHeight() - GuiResourceWindow.HEIGHT) / 2, dataSource, screen, data);
     }

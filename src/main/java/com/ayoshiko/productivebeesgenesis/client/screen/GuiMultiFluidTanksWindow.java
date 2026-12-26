@@ -1,7 +1,5 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
-import com.ayoshiko.productivebeesgenesis.client.screen.GuiPinButton;
-import com.ayoshiko.productivebeesgenesis.client.screen.PinnableGuiWindow;
 import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiElementHolder;
@@ -104,7 +102,7 @@ public class GuiMultiFluidTanksWindow extends PinnableGuiWindow {
 
 	@Override
 	protected int getTitlePadStart() {
-		return 14 + 12;
+		return 14 + GuiPinButton.WIDTH;
 	}
 
 	@Override

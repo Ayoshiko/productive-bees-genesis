@@ -42,9 +42,7 @@ public class GuiFeederTab extends PinnableGuiWindowCreatorTab<TileEntityMekApiar
 	/**
 	 * 窗口数据 — 使用 UNSPECIFIED 类型（自定义窗口，不与 MEK 内置窗口冲突）
 	 * <p>
-	 * Task 10: 设置 customSaveName="window_feeder"，使位置和固定状态持久化到 PB 配置。
-	 * UNSPECIFIED 的 canPin=false，GuiWindow 父类不会自动添加 GuiPinButton，
-	 * 由 {@link GuiFeederWindow} 手动添加。
+	 * Task 10: 设置 customSaveName="window_feeder"，使窗口位置持久化到 PB 配置。
 	 */
 	private static final SelectedWindowData WINDOW_DATA = new SelectedWindowData(WindowType.UNSPECIFIED);
 

@@ -36,7 +36,7 @@
     {
       "type": "patchouli:text",
       "title": "Per-apiary treat restocking",
-      "text": "AE2 gene-treat restocking is saved per apiary and defaults to off. Put a sample in the dedicated treat slot and enable R below it. The online network supplies only the same item with identical components, including genes, values, purity and name. R is independent of balance presets, A output and centrifuge I input."
+      "text": "AE2 gene-treat restocking is saved per apiary and defaults to off. Put a sample in the dedicated treat slot and enable R below it. The online network supplies only the same item with identical NBT, including genes, values, purity and name. R is independent of balance presets, A output and centrifuge I input."
     },
     {
       "type": "patchouli:text",
@@ -56,8 +56,8 @@
     {
       "type": "patchouli:link",
       "url": "https://github.com/Ayoshiko/productive-bees-genesis/releases/download/resource-bee-examples-1.1.0/resource-bees-all.zip",
-      "link_text": "Download all examples",
-      "text": "For MC 1.21.1, PB 13.14 and Genesis 1.1.0. Includes runnable data, names, KubeJS and annotated files. Example bees are excluded from the mod JAR."
+      "link_text": "1.21.1 examples",
+      "text": "These examples target MC 1.21.1 and PB 13. Do not install them directly on Forge 1.20.1. Use them as a reference and export a pack from this version of Bee Designer. Example bees are excluded from the mod JAR."
     },
     {
       "type": "patchouli:text",
@@ -77,12 +77,12 @@
     {
       "type": "patchouli:text",
       "title": "Install data and names",
-      "text": "Put the datapack ZIP in the world's datapacks folder. Put the name pack in resourcepacks and enable it. Reopen for new bees; /reload updates recipes and F3+T reloads names. Missing optional mods disable their examples."
+      "text": "Put your 1.20.1 pack in the world's datapacks folder. Enable any separate name pack under resourcepacks. Reopen for new bees. Use /reload for recipe changes and F3+T for names."
     },
     {
       "type": "patchouli:text",
       "title": "Comments cannot run",
-      "text": "The reference-only .jsonc files contain // comments and cannot load as game JSON. Renaming them is not enough. Read them while editing the plain .json files in datapack."
+      "text": "The reference-only .jsonc files contain // comments and cannot load as game JSON. Edit exported .json files instead. Place recipes under data/example/recipes and use conditions for loading rules."
     },
     {
       "type": "patchouli:text",
@@ -92,12 +92,12 @@
     {
       "type": "patchouli:text",
       "title": "2. Breeding and conversion",
-      "text": "bee_breeding uses parent1, parent2 and offspring; feed each parent its own food. bee_conversion uses source, result, item and chance. Use the item on the source bee. Extended and ordinary bees share these formats."
+      "text": "bee_breeding uses parent1, parent2 and an offspring array in PB 12. Feed each parent its own food. bee_conversion uses source, result, item and chance. For a 50% conversion chance, use 50 in native PB 12 JSON or 0.5 in Bee Designer."
     },
     {
       "type": "patchouli:text",
       "title": "3. Nests and fishing",
-      "text": "bee_spawning uses a nest ingredient, bee results and biomes. bee_fishing uses bee, biomes and chance. Copper energy includes nest spawning; the water-container bee includes river fishing."
+      "text": "bee_spawning uses a nest ingredient and biomes. Each object in the results array specifies a bee field. bee_fishing uses bee, biomes and chance. Copper energy includes nest spawning; the water-container bee includes river fishing."
     },
     {
       "type": "patchouli:text",
@@ -117,7 +117,7 @@
     {
       "type": "patchouli:text",
       "title": "The comb route",
-      "text": "hydrogen uses iron ingots as flowers. Keep the bee definition, honeycomb and centrifuging recipes. createComb enables the comb appearance but still needs a hive recipe. Preserve the matching bee_type component."
+      "text": "hydrogen uses iron ingots as flowers. Keep the bee definition, honeycomb and centrifuging recipes. createComb enables the comb appearance but still needs a hive recipe. The comb’s EntityTag.type in NBT must match the bee ID."
     },
     {
       "type": "patchouli:text",
@@ -147,7 +147,7 @@
     {
       "type": "patchouli:text",
       "title": "KubeJS installation",
-      "text": "Copy the bundle's kubejs directory: data contains bees/tags, assets names, and the complete server_scripts file registers acquisition and outputs. Choose either the datapack or complete script to avoid duplicates."
+      "text": "Use this version of Bee Designer to export a KubeJS bundle. Merge its kubejs folder into your instance. It contains data, assets and server_scripts. Install each recipe only once."
     },
     {
       "type": "patchouli:text",
@@ -167,8 +167,8 @@
     {
       "type": "patchouli:link",
       "url": "https://github.com/Ayoshiko/productive-bees-genesis/blob/main-neo/1.21.1/README.md#extended-resource-bees",
-      "link_text": "Full registration tutorial",
-      "text": "The README provides copyable JSON, resource fields and file links. Annotated examples explain the editable settings."
+      "link_text": "1.21.1 tutorial",
+      "text": "Refer to the upstream README for resource fields. For Forge 1.20.1 paths, recipes and NBT, follow the files exported by this version."
     }
   ]
 }

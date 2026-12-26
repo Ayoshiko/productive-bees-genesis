@@ -36,7 +36,7 @@
     {
       "type": "patchouli:text",
       "title": "每台蜂箱的小食补货",
-      "text": "AE2 基因小食补货是每台蜂箱独立保存的开关，默认关闭。在独立小食槽放入样本，再开启槽下方“补”按钮；在线网络只提供物品和全部组件完全相同的小食。基因、数值、纯度、名称不同都不匹配。此开关与平衡预设、A 输出、离心机 I 拉取独立。"
+      "text": "AE2 基因小食补货是每台蜂箱独立保存的开关，默认关闭。在独立小食槽放入样本，再开启槽下方“补”按钮；在线网络只提供物品和 NBT 都与样本相同的小食。基因、数值、纯度、名称不同都不匹配。此开关与平衡预设、A 输出、离心机 I 拉取独立。"
     },
     {
       "type": "patchouli:text",
@@ -56,8 +56,8 @@
     {
       "type": "patchouli:link",
       "url": "https://github.com/Ayoshiko/productive-bees-genesis/releases/download/resource-bee-examples-1.1.0/resource-bees-all.zip",
-      "link_text": "下载全部示例 ZIP",
-      "text": "适用于 MC 1.21.1、PB 13.14、Genesis 1.1.0。包含可运行数据包、名称包、KubeJS 脚本和注释版。示例蜂不在模组 JAR 中。"
+      "link_text": "上游 1.21.1 示例",
+      "text": "合集面向 MC 1.21.1 和 PB 13，示例蜂不在模组 JAR 中。请勿在 Forge 1.20.1 直接安装这些文件。可参考示例，在本版蜜蜂设计器中建立蜂种并导出数据包。"
     },
     {
       "type": "patchouli:text",
@@ -77,12 +77,12 @@
     {
       "type": "patchouli:text",
       "title": "安装数据与名称",
-      "text": "数据包 ZIP 放进存档 datapacks；名称资源包 ZIP 放进 resourcepacks 并启用。增加蜂种后重新进入世界。修改已有配方用 /reload，修改名称用 F3+T。缺少可选模组时，对应例子不加载。"
+      "text": "将 1.20.1 数据包放进存档的 datapacks。单独的名称资源包放进 resourcepacks 并启用。新增蜂种后重进世界，修改已有配方用 /reload，修改名称用 F3+T。"
     },
     {
       "type": "patchouli:text",
       "title": "注释版不能运行",
-      "text": "reference-only 的 .jsonc 含 // 注释，只供阅读，不能直接作为游戏 JSON 加载。改后缀也不行。对照注释版修改 datapack 中的无注释 .json 最方便。"
+      "text": "reference-only 的 .jsonc 含 // 注释，只供阅读，不能直接作为游戏 JSON 加载。改后缀也不行。手改时以本版导出的 .json 为模板。配方放在 data/example/recipes，加载条件写在 conditions 中。"
     },
     {
       "type": "patchouli:text",
@@ -92,12 +92,12 @@
     {
       "type": "patchouli:text",
       "title": "2. 繁殖与转化",
-      "text": "bee_breeding 修改 parent1、parent2、offspring，分别喂亲本自己的繁殖食物。bee_conversion 修改 source、result、item、chance，用指定物品对源蜜蜂转化。普通蜂与扩展蜂用法相同。"
+      "text": "bee_breeding 修改 parent1、parent2 和 offspring。PB 12 的 offspring 必须是数组。分别喂亲本自己的繁殖食物。bee_conversion 设置 source、result、item 和 chance。50% 的转化概率在 PB 12 原生 JSON 中写 50，设计器中填 0.5。"
     },
     {
       "type": "patchouli:text",
       "title": "3. 巢穴与钓鱼",
-      "text": "bee_spawning 修改巢穴 ingredient、蜂种 results 和 biomes。bee_fishing 修改 bee、biomes、chance。扩展铜能量蜂有巢穴示例，水容器蜂有河流钓鱼示例。"
+      "text": "bee_spawning 修改巢穴 ingredient 和 biomes。results 数组中每项用 bee 指定蜂种。bee_fishing 修改 bee、biomes、chance。扩展铜能量蜂有巢穴示例，水容器蜂有河流钓鱼示例。"
     },
     {
       "type": "patchouli:text",
@@ -117,7 +117,7 @@
     {
       "type": "patchouli:text",
       "title": "蜜脾离心路线",
-      "text": "hydrogen 用铁锭采蜜，保留蜂种、honeycomb 和 centrifuging 三份文件。createComb 只启用专属蜜脾，还需蜂箱产物配方。蜜脾 bee_type 组件必须匹配蜂种。"
+      "text": "hydrogen 用铁锭采蜜，保留蜂种、honeycomb 和 centrifuging 三份文件。createComb 只启用专属蜜脾，还需蜂箱产物配方。可配置蜜脾的 NBT 中，EntityTag.type 必须与蜂种 ID 一致。"
     },
     {
       "type": "patchouli:text",
@@ -147,7 +147,7 @@
     {
       "type": "patchouli:text",
       "title": "KubeJS 安装方式",
-      "text": "复制合集中的 kubejs 目录：data 放蜂种与标签，assets 放名称，完整 server_scripts 脚本注册获取和产物配方。数据包与完整脚本选择一种，勿重复安装。"
+      "text": "在本版蜜蜂设计器中导出 KubeJS 包，将其中的 kubejs 目录合并进游戏实例。data 放蜂种和标签，assets 放名称，server_scripts 放配方脚本。相同配方只安装一份。"
     },
     {
       "type": "patchouli:text",
@@ -167,8 +167,8 @@
     {
       "type": "patchouli:link",
       "url": "https://github.com/Ayoshiko/productive-bees-genesis/blob/main-neo/1.21.1/README_zh.md#扩展资源蜜蜂",
-      "link_text": "打开完整注册教程",
-      "text": "README 提供可复制 JSON、所有资源类型的字段和文件链接。下载包的注释版逐项解释可修改内容。"
+      "link_text": "上游 1.21.1 教程",
+      "text": "上游 README 可用于查阅资源字段。Forge 1.20.1 的目录、配方和 NBT 写法请以本版导出文件为准。"
     }
   ]
 }

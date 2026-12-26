@@ -13,7 +13,7 @@ public final class GuiMultiFluidTanksLayoutHelper {
 	public static final int GRID_Y = 22;
 	public static final int HINT_HEIGHT = 14;
 
-	/** 即使暂时没有额外槽，也为关闭和固定按钮保留标题栏空间。 */
+	/** Keep a usable minimum width for the window title and close control. */
 	private static final int MIN_WINDOW_WIDTH = 80;
 
 	private GuiMultiFluidTanksLayoutHelper() {

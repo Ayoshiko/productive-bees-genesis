@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.client.resource;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.resource.emc.ProjectExpansionClasses;
 import net.minecraftforge.fml.ModList;
 
 import java.math.BigInteger;
@@ -17,7 +18,7 @@ final class ResourceEmcFormat {
 			resolved = true;
 			if (ModList.get().isLoaded("projectexpansion")) {
 				try {
-					formatter = Class.forName("cool.furry.mc.forge.projectexpansion.util.EMCFormat")
+					formatter = ProjectExpansionClasses.find("util.EMCFormat")
 							.getMethod("formatForceShort", BigInteger.class);
 				} catch (ReflectiveOperationException | LinkageError failure) {
 					ProductiveBeesGenesis.LOGGER.warn("Project Expansion EMC formatter unavailable", failure);

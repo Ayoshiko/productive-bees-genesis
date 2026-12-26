@@ -42,7 +42,7 @@ This section controls apiary and centrifuge processing, AE2 integration, upgrade
 
 AE2 input pulling has a server master switch, but each centrifuge still starts disabled until a player enables its AE2 Input window. This prevents a newly connected machine from draining the network unexpectedly.
 
-Apiary **gene treat restocking** has its own button below each machine's treat slot and starts disabled. Insert a template treat first; only items with identical components are extracted from the apiary's online ME network. Centrifuge input and apiary product-output toggles are independent. See [Mekanism Apiary](machines/apiary.md).
+Apiary **gene treat restocking** has its own button below each machine's treat slot and starts disabled. Insert a template treat first; only items with identical NBT are extracted from the apiary's online ME network. Centrifuge input and apiary product-output toggles are independent. See [Mekanism Apiary](machines/apiary.md).
 
 ### Capacity Matrices
 
@@ -74,15 +74,15 @@ Raw keys are needed only for pack distribution, scripted replacement, or migrati
 
 PB JSON defines colors, flowers, breeding food and acquisition. Genesis adds FE, chemicals, Source and other output recipes. **Extended bees also support PB breeding, conversion, nest spawning and fishing.**
 
-### Download and try
+### Using the examples on Forge 1.20.1
 
-Get the [complete example bundle](https://github.com/Ayoshiko/productive-bees-genesis/releases/download/resource-bee-examples-1.1.0/resource-bees-all.zip). It contains runnable files, a complete KubeJS script and annotated references. Example bees are excluded from the mod JAR.
+The [upstream examples](https://github.com/Ayoshiko/productive-bees-genesis/releases/download/resource-bee-examples-1.1.0/resource-bees-all.zip) target Minecraft 1.21.1 and PB 13. **Do not install those packs or scripts directly on Forge 1.20.1.** The mod JAR excludes example bees.
 
-1. Put resource-bees-datapack.zip in the world's datapacks folder.
-2. Put resource-bees-resourcepack.zip in resourcepacks and enable it.
+1. Use the examples as a reference. Create your bee and recipes in this version of Bee Designer and export a Forge 1.20.1 datapack.
+2. Put the exported pack in the world's `datapacks` folder. If you have a separate 1.20.1 name pack, put it in `resourcepacks` and enable it.
 3. Reopen the world and inspect eggs and bee uses in JEI.
 
-**Annotated .jsonc files are for reading and cannot run as game JSON.** Edit the plain datapack files. INSTALL.txt explains installation; EXAMPLES.json lists each bee's related files.
+**Annotated .jsonc files cannot run as game JSON.** Find each bee's files in EXAMPLES.json. For manual edits, start from the .json files exported by this version.
 
 ### Start with copper energy
 
@@ -95,17 +95,17 @@ All 32 examples have egg recipes. All 28 extended bees also have breeding and co
 ### What to customize
 
 - **Bee:** data/example/productivebees contains colors, flowerItem and breedingItem. selfbreed controls same-type breeding.
-- **Acquisition:** acquisition, bee_breeding, bee_conversion, bee_spawning and bee_fishing under data/example/recipe cover crafting, breeding, conversion, nests and fishing.
+- **Acquisition:** acquisition, bee_breeding, bee_conversion, bee_spawning and bee_fishing under `data/example/recipes` cover crafting, breeding, conversion, nests and fishing.
 - **Outputs:** resource_production produces resources directly; resource_centrifuging processes combs. amount is a quoted positive integer; chance is a number from 0 to 1.
 - **Names:** edit both languages in assets/productivebees/lang. example:copper_energy uses entity.productivebees.copper_energy_bee.
 
-Rename files, bee references, loading conditions and name keys together. Use singular recipe. Copy full JSON from the [README tutorial](https://github.com/Ayoshiko/productive-bees-genesis/blob/main-neo/1.21.1/README.md#extended-resource-bees).
+Rename files, bee references, loading conditions and name keys together. Forge 1.20.1 uses `recipes`, `tags/items`, `tags/blocks` and the `conditions` field. For field descriptions, see the [upstream 1.21.1 tutorial](https://github.com/Ayoshiko/productive-bees-genesis/blob/main-neo/1.21.1/README.md#extended-resource-bees).
 
 ### Breeding and conversion
 
-For breeding, edit parent1, parent2 and offspring. Feed each parent its own breeding food. For conversion, edit source, result, item and chance, then use that item on the source bee.
+For breeding, edit parent1, parent2 and offspring. PB 12 requires an `offspring` array even for one bee. Feed each parent its own breeding food. For conversion, edit source, result, item and chance. Native PB 12 `bee_conversion` JSON uses integer percentages. For a 50% chance, use `50` in JSON or `0.5` in Bee Designer. Use the item on the source bee.
 
-Copper energy has a nest example; the water-container bee has river fishing. They use ordinary PB recipe types with an extended bee as the result.
+Copper energy has a nest example; the water-container bee has river fishing. Each entry in the nest recipe’s `results` array names a bee, for example `{"bee":"example:copper_energy"}`.
 
 Include example parents and their acquisition files, or choose bees already in your pack. Update modid conditions when changing optional mods.
 
@@ -121,7 +121,7 @@ Ordinary PB examples include hive comb production and centrifuging into items or
 
 hydrogen uses an iron-ingot flower. Keep the bee definition, hydrogen_honeycomb and hydrogen_centrifuging: the apiary produces combs, and a Genesis centrifuge produces hydrogen.
 
-Customize kind, resource id, amount and processing_time. 20 ticks is about one second. The comb's productivebees:bee_type component must match the bee ID.
+Customize kind, resource id, amount and processing_time. 20 ticks is about one second. For configurable combs, `EntityTag.type` in the NBT must match the bee ID. Use a `forge:nbt` ingredient to match a specific bee.
 
 energy produces FE directly; energy_comb produces combs first. mixed combines items and FE. combined uses include_pb_outputs with a matching PB centrifuge recipe for both kinds of output.
 
@@ -132,7 +132,7 @@ energy produces FE directly; energy_comb produces combs first. mixed combines it
 - experience: Bottle o' Enchanting; lightning: Lightning Collapse Matrix.
 - ae_key: diamond, demonstrating a generic AE2 key output.
 
-Choose the examples you need. Bees and recipes for missing optional mods are skipped. Full fields are in the bundle and README.
+Adapt the examples you need and check that the corresponding mods are installed. The upstream bundle and README describe the resource fields.
 
 ### Filled containers as flowers
 
@@ -142,7 +142,7 @@ container_ae_key requires at least 16 diamonds in a real ME item storage cell. *
 
 ### KubeJS alternative
 
-Copy the bundle's kubejs folder: data holds bees and tags, assets holds names, and server_scripts/genesis_resource_bees.js registers every acquisition and output recipe.
+Export a KubeJS bundle from this version of Bee Designer. Merge its `kubejs` folder into your instance. The `data` folder holds bees and tags, `assets` holds names, and scripts in `server_scripts/bee_designer` register recipes.
 
 Choose either the datapack or complete script, not both. /reload updates existing recipes; reopen the world for new bees. Keep annotated references out of data.
 

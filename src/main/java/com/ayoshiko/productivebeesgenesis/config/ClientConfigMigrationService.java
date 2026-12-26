@@ -1,9 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.config;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
+import com.electronwill.nightconfig.core.io.ParsingMode;
+import com.electronwill.nightconfig.toml.TomlFormat;
 import com.electronwill.nightconfig.toml.TomlParser;
 import com.electronwill.nightconfig.toml.TomlWriter;
-import net.minecraftforge.common.ForgeConfigSpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,8 +20,10 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** 将旧窗口 saveName 迁移到带 window_ 前缀的新配置键。 */
 public final class ClientConfigMigrationService {
@@ -28,7 +31,7 @@ public final class ClientConfigMigrationService {
 	private static final Logger LOGGER = LoggerFactory.getLogger(
 			"ProductiveBeesGenesis/ClientConfigMigration");
 	private static final String WINDOW_PREFIX = "window_positions";
-	private static final String TEMP_SUFFIX = ".window-migration.tmp";
+	private static final AtomicReference<LegacySnapshot> BEFORE_CORRECTION = new AtomicReference<>();
 	private static final Duration CORRECTION_BACKUP_WINDOW = Duration.ofMinutes(5);
 	private static final List<WindowMapping> WINDOW_MAPPINGS = List.of(
 			new WindowMapping("pb_upgrade", "window_pb_upgrade"),
@@ -39,19 +42,39 @@ public final class ClientConfigMigrationService {
 	private ClientConfigMigrationService() {
 	}
 
+	/** Forge 47 初次载入会在 Loading 事件之前删除未注册的旧键，且不保证生成备份。 */
+	public static void captureBeforeCorrection(Path path) {
+		if (!Files.isRegularFile(path)) return;
+		try {
+			CommentedConfig original = parse(path);
+			if (containsLegacyWindowPositions(original)) {
+				BEFORE_CORRECTION.set(new LegacySnapshot(path.toAbsolutePath().normalize(), original));
+			}
+		} catch (IOException | RuntimeException error) {
+			LOGGER.warn("无法预读旧客户端窗口配置 {}", path, error);
+		}
+	}
+
 	/**
 	 * 在 CLIENT 配置加载后迁移旧窗口位置。
 	 * <p>
 	 * 新键逐字段仍为默认值时才复制旧值，已存在的新值始终优先。写回使用临时文件和原子替换，
 	 * 并保留旧 saveName，确保回退到旧版本时窗口位置仍可读取。
 	 */
-	public static synchronized void onConfigLoading(net.minecraftforge.fml.config.ModConfig config) {
+	public static void onConfigLoading(net.minecraftforge.fml.config.ModConfig config) {
 		if (config == null || config.getType() != net.minecraftforge.fml.config.ModConfig.Type.CLIENT
 				|| !ProductiveBeesGenesisConfigIds.MOD_ID.equals(config.getModId())
 				|| config.getSpec() != ModConfig.CLIENT_SPEC) {
 			return;
 		}
 
+		synchronized (ModConfig.CLIENT) {
+			ModConfig.CLIENT.bind(config.getConfigData());
+			migrate(config);
+		}
+	}
+
+	private static void migrate(net.minecraftforge.fml.config.ModConfig config) {
 		Path path;
 		try {
 			path = config.getFullPath();
@@ -64,11 +87,14 @@ public final class ClientConfigMigrationService {
 		try {
 			CommentedConfig disk = legacySource(path);
 			if (disk == null) return;
-			CommentedConfig loaded = config.getConfigData();
-			MigrationResult result = migrateWindowPositions(disk, loaded);
+			CommentedConfig snapshot = parse(path);
+			MigrationResult result = migrateWindowPositions(disk, snapshot);
 			if (result.copiedValues() == 0) return;
 
-			writeAtomically(path, loaded);
+			writeAtomically(path, snapshot);
+			// Avoid an autosave for every migrated x, y, pinned and legacy field.
+			CommentedConfig windows = config.getConfigData().get(WINDOW_PREFIX);
+			windows.putAll(snapshot.get(WINDOW_PREFIX));
 			ModConfig.CLIENT_SPEC.afterReload();
 			LOGGER.info("客户端窗口位置迁移完成：复制 {} 个字段，忽略 {} 个非法字段，文件 {}",
 					result.copiedValues(), result.invalidValues(), path);
@@ -78,17 +104,21 @@ public final class ClientConfigMigrationService {
 	}
 
 	/**
-	 * NeoForge 可能在纠正未知键后把旧文件保存为 numbered .toml.bak；优先读取当前文件，
-	 * 当前文件没有旧窗口键时再读取紧邻本次纠正的备份，避免使用历史备份覆盖用户新设置。
+	 * 优先读取当前文件，其次使用同一文件在 Forge 校正前的一次性快照。
+	 * 没有快照时只读取紧邻本次纠正的备份，避免使用历史备份覆盖用户新设置。
 	 */
-	private static CommentedConfig legacySource(Path currentPath) throws IOException {
+	static CommentedConfig legacySource(Path currentPath) throws IOException {
+		LegacySnapshot captured = BEFORE_CORRECTION.getAndSet(null);
 		CommentedConfig current = parse(currentPath);
 		if (containsLegacyWindowPositions(current)) return current;
+		if (captured != null && captured.path().equals(currentPath.toAbsolutePath().normalize())) {
+			return captured.original();
+		}
 		Path backup = recentCorrectionBackup(currentPath);
 		if (backup == null) return null;
 		CommentedConfig candidate = parse(backup);
 		if (!containsLegacyWindowPositions(candidate)) return null;
-		LOGGER.info("从 NeoForge 配置校正备份读取旧窗口位置：{}", backup);
+		LOGGER.info("从配置校正备份读取旧窗口位置：{}", backup);
 		return candidate;
 	}
 
@@ -195,14 +225,16 @@ public final class ClientConfigMigrationService {
 		return WINDOW_PREFIX + "." + windowName + "." + field;
 	}
 
-	private static CommentedConfig parse(Path path) throws IOException {
+	static CommentedConfig parse(Path path) throws IOException {
 		try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-			return new TomlParser().parse(reader);
+			CommentedConfig snapshot = TomlFormat.newConfig(LinkedHashMap::new);
+			new TomlParser().parse(reader, snapshot, ParsingMode.REPLACE);
+			return snapshot;
 		}
 	}
 
-	private static void writeAtomically(Path path, CommentedConfig config) throws IOException {
-		Path temporary = path.resolveSibling("." + path.getFileName() + TEMP_SUFFIX);
+	static void writeAtomically(Path path, CommentedConfig config) throws IOException {
+		Path temporary = Files.createTempFile(path.toAbsolutePath().getParent(), "." + path.getFileName(), ".tmp");
 		try {
 			try (Writer writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8,
 					StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
@@ -235,6 +267,9 @@ public final class ClientConfigMigrationService {
 	}
 
 	private record WindowMapping(String legacyName, String currentName) {
+	}
+
+	private record LegacySnapshot(Path path, CommentedConfig original) {
 	}
 
 	record MigrationResult(int copiedValues, int invalidValues) {
