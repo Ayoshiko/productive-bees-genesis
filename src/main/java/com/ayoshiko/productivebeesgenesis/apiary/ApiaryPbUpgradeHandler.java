@@ -312,7 +312,7 @@ public class ApiaryPbUpgradeHandler {
 			return;
 		}
 		PbUpgradeType type = PbUpgradeInventorySlot.getUpgradeType(input);
-		if (type == null) {
+		if (!tile.isPbUpgradeSupported(type)) {
 			pbUpgradeTicks = 0;
 			return;
 		}

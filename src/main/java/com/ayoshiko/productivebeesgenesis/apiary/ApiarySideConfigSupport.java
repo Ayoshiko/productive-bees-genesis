@@ -37,6 +37,7 @@ final class ApiarySideConfigSupport {
 		ResourceMekEnergyConfig.setup(tile, tile.configComponent,
 				tile.accessor().productivebeesgenesis$getEnergyContainer());
 		// 流体输出配置（右侧）
+		tile.configComponent.addSupported(TransmissionType.FLUID);
 		tile.configComponent.setupOutputConfig(TransmissionType.FLUID,
 				tile.slotManager().getFluidTank(), RelativeSide.RIGHT);
 		// 专用组件不修改 Mekanism 全局弹出器，原版及其它附属机器保持原行为。

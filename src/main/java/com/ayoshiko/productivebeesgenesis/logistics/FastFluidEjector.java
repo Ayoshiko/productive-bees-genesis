@@ -13,6 +13,7 @@ import mekanism.common.tile.component.config.DataType;
 import mekanism.common.tile.component.config.slot.FluidSlotInfo;
 import mekanism.common.tile.component.config.slot.ISlotInfo;
 import net.minecraft.core.Direction;
+import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.capability.IFluidHandler;
 import org.jetbrains.annotations.Nullable;
@@ -23,7 +24,7 @@ import java.util.List;
  * 本模组机器的整罐流体弹出通道。
  * <p>
  * 每真实游戏刻至多执行一轮，每个槽单次最多提供 {@link Integer#MAX_VALUE} mB；输出方向与
- * NeoForge 能力长期缓存。连续拒收时短退避，槽内容变化立即恢复，兼顾高倍加速吞吐与空转成本。
+ * 侧面配置跨刻复用。连续拒收时短退避，槽内容变化立即恢复，兼顾高倍加速吞吐与空转成本。
  */
 public final class FastFluidEjector {
 
@@ -140,21 +141,28 @@ public final class FastFluidEjector {
 			RelativeSide relativeSide = RelativeSide.fromDirections(tile.getDirection(), side);
 			if (fluidConfig.getDataType(relativeSide) != dataType) continue;
 			IFluidHandler target;
+			LazyOptional<IFluidHandler> capability;
 			try {
-				target = targets.handler(side);
+				capability = targets.capability(side);
+				target = capability.orElse(null);
 			} catch (RuntimeException | LinkageError error) {
 				LogThrottle.error("neighbor_fluid_capability", "相邻流体输出能力查询失败，pos={} side={}",
 						owner.getBlockPos(), side, error);
 				continue;
 			}
-			if (target != null) moved += transfer(tank, target, custody, tankIndex);
+			if (target != null) moved += transfer(tank, target, custody, tankIndex, capability);
 		}
 		return moved;
 	}
 
 	/** 先模拟目标接收量，再精确抽取；异常目标少收时把余量原样放回源槽。 */
 	static int transfer(IExtendedFluidTank source, IFluidHandler target, OutputCustody custody, int tankIndex) {
-		if (custody.externalOutputBlocked() || custody.localFluidBlocked(tankIndex)) return 0;
+		return transfer(source, target, custody, tankIndex, LazyOptional.of(() -> target));
+	}
+
+	private static int transfer(IExtendedFluidTank source, IFluidHandler target, OutputCustody custody, int tankIndex,
+			LazyOptional<IFluidHandler> capability) {
+		if (!capability.isPresent() || custody.externalOutputBlocked() || custody.localFluidBlocked(tankIndex)) return 0;
 		FluidStack available;
 		try {
 			available = source.extract(Integer.MAX_VALUE, Action.SIMULATE, AutomationType.EXTERNAL);
@@ -162,7 +170,7 @@ public final class FastFluidEjector {
 			LogThrottle.error("neighbor_fluid_source_prepare", "流体弹出源罐模拟抽取失败，tank={}，未扣源，待下次重试", tankIndex, error);
 			return 0;
 		}
-		if (available.isEmpty()) return 0;
+		if (available.isEmpty() || !capability.isPresent()) return 0;
 		int accepted;
 		try {
 			accepted = Math.max(0, Math.min(available.getAmount(), target.fill(available.copy(), IFluidHandler.FluidAction.SIMULATE)));
@@ -170,13 +178,14 @@ public final class FastFluidEjector {
 			LogThrottle.error("neighbor_fluid_simulation", "相邻流体输出模拟失败，tank={}，未扣源，待下次重试", tankIndex, error);
 			return 0;
 		}
-		if (accepted == 0) return 0;
+		if (accepted == 0 || !capability.isPresent() || custody.externalOutputBlocked()
+				|| custody.localFluidBlocked(tankIndex)) return 0;
 		FluidStack extracted = source.extract(accepted, Action.EXECUTE, AutomationType.EXTERNAL);
 		if (extracted.isEmpty()) return 0;
 		int handed;
 		try {
 			handed = (int) custody.handoffFluid(extracted, extracted.getAmount(), "neighbor-fluid",
-					() -> target.fill(extracted.copy(), IFluidHandler.FluidAction.EXECUTE));
+					() -> capability.isPresent() ? target.fill(extracted.copy(), IFluidHandler.FluidAction.EXECUTE) : 0);
 		} catch (RuntimeException | LinkageError failure) {
 			handed = 0;
 			LogThrottle.error("neighbor_fluid_handoff_preparation", "流体外送登记失败，尚未调用接收方；已取流体原样回填，tank={} amount={}",

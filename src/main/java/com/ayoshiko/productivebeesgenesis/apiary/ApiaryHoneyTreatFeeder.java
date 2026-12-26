@@ -1,7 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
-import cy.jdkdigital.productivebees.ProductiveBees;
+import cy.jdkdigital.productivebees.common.entity.bee.ProductiveBee;
 import cy.jdkdigital.productivebees.common.item.HoneyTreat;
 import mekanism.api.Action;
 import mekanism.common.inventory.slot.BasicInventorySlot;
@@ -43,8 +43,6 @@ public final class ApiaryHoneyTreatFeeder {
 
 	/**
 	 * 对临时蜜蜂实体执行的操作。
-	 *
-	 * @param <T> 额外上下文类型
 	 */
 	private interface BeeTreatAction {
 		/**
@@ -112,20 +110,19 @@ public final class ApiaryHoneyTreatFeeder {
 	/**
 	 * 按 PB 原版 {@code HoneyTreat.interactLivingEntity} 的语义施加小食，但<b>不依赖玩家</b>。
 	 * <br/>
-	 * 与原版逐项对齐（仅省略玩家相关副作用）：
+	 * PB 12 只允许 ProductiveBee 写入基因。手动喂食仍保留原版治疗普通蜂的行为，
+	 * 自动喂食旨在提升基因，必须在扣料前拒绝不支持的实体。
 	 * <ul>
 	 *   <li>清除愤怒计时 / 允许进巢 / 治疗满血 / 幼蜂成长 —— 与原版一致</li>
-	 *   <li>{@code getData(ATTRIBUTE_HANDLER)} 先初始化属性 —— 与 PB
-	 *       {@code AdvancedBeehiveBlockEntityAbstract} 装入蜜蜂时的做法一致，
-	 *       保证刷怪蛋直接放入的蜜蜂也能被喂食（否则 {@code hasData} 为 false 会白扣小食）</li>
 	 *   <li>{@code applyGenesToBee} —— 直接复用原版静态方法，概率与纯度语义完全一致</li>
 	 *   <li><b>省略</b>：{@code player.swing}（无玩家）、成就触发、粒子与音效
 	 *       （临时实体不在世界中，播放会指向错误位置）</li>
 	 * </ul>
 	 *
-	 * @return 恒为 true（施加过程无失败分支；基因是否命中由 PB 概率决定，未命中也应消耗小食，与原版一致）
+	 * @return 仅支持基因的蜜蜂返回 true。纯度判定未命中时也按 PB 原版消耗小食。
 	 */
 	private static boolean applyTreatWithoutPlayer(ServerLevel level, ItemStack singleTreat, Bee bee) {
+		if (!(bee instanceof ProductiveBee productiveBee)) return false;
 		// 停止攻击 + 允许进巢 + 治疗（与原版同序）
 		bee.setRemainingPersistentAngerTime(0);
 		bee.setStayOutOfHiveCountdown(0);
@@ -133,9 +130,7 @@ public final class ApiaryHoneyTreatFeeder {
 		if (bee.isBaby()) {
 			bee.ageUp((int) ((float) (-bee.getAge() / 20) * 0.1F), true);
 		}
-		// 先初始化属性附件，再施加基因（PB 装入蜜蜂时的同款做法）
-		// PB 12 stores genes on ProductiveBee, initialized by its constructor.
-		if (bee instanceof cy.jdkdigital.productivebees.common.entity.bee.ProductiveBee productiveBee) HoneyTreat.applyGenesToBee(level, singleTreat, productiveBee);
+		HoneyTreat.applyGenesToBee(level, singleTreat, productiveBee);
 		return true;
 	}
 
@@ -167,14 +162,15 @@ public final class ApiaryHoneyTreatFeeder {
 		try {
 			Entity entity = entityType.create(level);
 			if (!(entity instanceof Bee bee)) return false;
-			bee.load(beeData);
+			CompoundTag updatedBeeData = beeData.copy();
+			BeeNbtHelper.restoreImportedGenes(updatedBeeData);
+			bee.load(updatedBeeData);
 			BlockPos apiaryPos = apiary.getBlockPos();
 			bee.setPos(apiaryPos.getX() + 0.5D, apiaryPos.getY() + 0.5D, apiaryPos.getZ() + 0.5D);
 			if (!bee.isAlive()) return false;
 
 			if (!action.apply(level, bee)) return false;
 
-			CompoundTag updatedBeeData = beeData.copy();
 			bee.saveWithoutId(updatedBeeData);
 			slot.setBeeData(updatedBeeData);
 			apiary.setChanged();

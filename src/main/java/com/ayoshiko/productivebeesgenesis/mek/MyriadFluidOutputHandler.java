@@ -315,7 +315,7 @@ public class MyriadFluidOutputHandler {
 
 	public void saveAdditional(CompoundTag nbt) {
 		if (invalidPendingFluid != null) nbt.put(NBT_PENDING_FLUID, invalidPendingFluid.copy());
-		else nbt.putLongArray(NBT_PENDING_FLUID, pendingFluidAmounts);
+		else nbt.putLongArray(NBT_PENDING_FLUID, pendingFluidAmounts.clone());
 	}
 
 	public void loadAdditional(CompoundTag nbt) {

@@ -9,7 +9,13 @@ import net.minecraftforge.fluids.FluidStack;
 public final class PbRecipeOutputs {
     private PbRecipeOutputs() {}
 
+    /** PB 12's fluid pair cannot represent the Forge tags saved with paid work. */
+    public interface FrozenFluid {
+        FluidStack copyFrozenFluid();
+    }
+
     public static FluidStack fluid(CentrifugeRecipe recipe) {
+        if (recipe instanceof FrozenFluid frozen) return frozen.copyFrozenFluid();
         var result = recipe.getFluidOutputs();
         if (result != null && result.getFirst() != null && result.getFirst() != Fluids.EMPTY
                 && result.getSecond() > 0) {

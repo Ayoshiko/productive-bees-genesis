@@ -203,6 +203,10 @@ public class PbUpgradeInventorySlot extends BasicInventorySlot {
 		if (item == PbUpgradeItems.UPGRADE_GENE_SAMPLER.get()) {
 			return PbUpgradeType.GENE_SAMPLER;
 		}
+		// 让潜行右键安装入口识别并拒绝内置升级，避免 PB 12 回退后仍然扣掉物品。
+		if (item == PbUpgradeItems.UPGRADE_SIMULATOR.get()) {
+			return PbUpgradeType.SIMULATION;
+		}
 		if (item == ModItems.GENE_TYPE_ONLY_UPGRADE.get()) {
 			return PbUpgradeType.GENE_TYPE_ONLY;
 		}

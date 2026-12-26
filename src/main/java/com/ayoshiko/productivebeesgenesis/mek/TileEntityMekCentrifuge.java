@@ -132,6 +132,7 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 				accessor().productivebeesgenesis$getEnergySlot(), false);
 		ResourceMekEnergyConfig.setup(this, configComponent,
 				accessor().productivebeesgenesis$getEnergyContainer());
+		configComponent.addSupported(TransmissionType.FLUID);
 		configComponent.setupOutputConfig(TransmissionType.FLUID, slotManager.getFluidOutputTank(), RelativeSide.RIGHT);
 		ejectorComponent = GenesisTileComponentEjector.replace(this, ejectorComponent,
 				MekanismConfig.general.chemicalAutoEjectRate, () -> Integer.MAX_VALUE);

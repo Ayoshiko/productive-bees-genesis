@@ -8,11 +8,13 @@ import com.ayoshiko.productivebeesgenesis.resource.PbResourceCatalog;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
 import com.ayoshiko.productivebeesgenesis.util.BeeConversionQueries;
 import com.ayoshiko.productivebeesgenesis.util.ChancedOutput;
+import com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits;
 import com.ayoshiko.productivebeesgenesis.util.MultiFlowerBeeAdapter;
 import com.ayoshiko.productivebeesgenesis.util.PBConstants;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
+import mekanism.common.util.UnitDisplayUtils.EnergyUnit;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -21,7 +23,6 @@ import net.minecraft.world.level.Level;
 
 import java.util.Arrays;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
 	 * 蜜蜂槽位 tick 处理器 — 从 {@link ApiaryTickHandler} 拆分，负责蜜蜂槽位的服务端 tick 处理逻辑。
@@ -32,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 	 * 由 {@link ApiaryTickHandler} 在每服务端 tick 委托调用，蜂笼输入由 {@link CageTickProcessor}
 	 * 在本处理器之前执行，确保蜜蜂从蜂笼转移到蜂槽后再推进生产逻辑。
 	 * <p>
-	 * 线程安全：方块实体在服务端单线程执行，AtomicInteger 提供防御性原子计数。
+	 * 由服务端线程推进和结算，客户端只接收展示状态。
 	 *
 	 * @since 1.0.0
 	 */
@@ -76,19 +77,14 @@ class BeeSlotTickProcessor {
 	private final ApiaryConversionProcessor conversionProcessor;
 	private long conversionBatch;
 
-	/** O(1) 激活状态计数器 — 封装每槽位 CAS 守卫与 workingCount 增量维护 */
+	/** 本轮实际工作的蜂槽数，同时供机器状态与声音使用。 */
 	private final ApiaryBeeActivationCounter activationCounter;
 
 	/** 配置缓存 — basic 配置值（每 100 tick 刷新一次） */
 	private final ApiaryConfigCache configCache;
 
-	/**
-	 * 累积产出计数器（Task 16.2）
-	 * <br/>
-	 * 统计自上次批量刷新以来累积的产出次数（所有蜜蜂合计）。
-	 * 使用 AtomicInteger 提供防御性原子计数，便于跨线程状态查询。
-	 */
-	private final AtomicInteger accumulatedProgress = new AtomicInteger(0);
+	/** 上一轮结束时的已付周期总数，用于判断本轮是否提前结算。 */
+	private int accumulatedProgress;
 
 	/** 自上次批量刷新以来的 tick 计数（仅服务端 tick 线程访问） */
 	private int tickCounter = 0;
@@ -123,13 +119,7 @@ class BeeSlotTickProcessor {
 	/** 每只蜜蜂缓存的行为与天气耐受基因，仅在 beeData 引用变化后重新解析。 */
 	private final BeeWorkConditionEvaluator.WorkTraits[] cachedBeeWorkTraits;
 
-	/**
-	 * 主循环预算的蜜蜂类型键数组 — 供 flushPendingProductions 复用，避免重复调用 resolveBeeTypeKeyForSlot。
-	 * <br/>
-	 * 在 {@link #tick()} 主循环中每只非空蜜蜂写入一次（与 {@link #cachedBeeTypeKeys} 同步更新），
-	 * {@link #flushPendingProductions} 直接读取本数组，跳过 resolveBeeTypeKeyForSlot 的二次调用。
-	 * 仅服务端 tick 线程访问，无需同步。
-	 */
+	/** 资格检查与资源生产共用本轮解析的蜂种。已付周期从原蜂快照取蜂种。 */
 	private final ResourceLocation[] beeTypeKeyBySlot;
 
 	/** Reused eligibility snapshot for fair partial-batch energy allocation. */
@@ -142,6 +132,7 @@ class BeeSlotTickProcessor {
 	private ApiaryFailureLog flushFailure;
 	private final PbResourceCatalog.Spec[] resourceSpecs;
 	private final ApiaryResourceProduction.Prepared[] resourcePrepared;
+	private final boolean[] resourcePreparationEligible;
 
 	/** Reusable open-addressed groups for pending production slots. */
 	private final PendingProductionGroup[] pendingProductionGroups;
@@ -186,6 +177,7 @@ class BeeSlotTickProcessor {
 		this.retainedFailures = new ApiaryFailureLog[ApiaryRetainedCycles.MAX_GROUPS];
 		this.resourceSpecs = new PbResourceCatalog.Spec[slotManager.getBeeSlotCount()];
 		this.resourcePrepared = new ApiaryResourceProduction.Prepared[slotManager.getBeeSlotCount()];
+		this.resourcePreparationEligible = new boolean[slotManager.getBeeSlotCount()];
 		this.pendingProductionGroups = new PendingProductionGroup[slotManager.getBeeSlotCount()];
         retainedGroupIndices.reset(ApiaryRetainedCycles.MAX_GROUPS);
 		for (int i = 0; i < pendingProductionGroups.length; i++) {
@@ -226,7 +218,7 @@ class BeeSlotTickProcessor {
 		int tickMultiplier = this.tickMultiplier;
 		this.tickMultiplier = 1;
 
-		// 红石检查 — 关闭时所有蜜蜂失活（CAS 守卫保证幂等，已失活槽位为 no-op）
+		// 红石关闭时停止全部蜂槽。
 		if (!tile.canFunction()) {
 			activationCounter.deactivateAll();
 			return;
@@ -255,13 +247,11 @@ class BeeSlotTickProcessor {
 			return;
 		}
 		float timeMultiplier = upgradeHandler.getTimeMultiplier();
-		// CREATIVE 升级状态循环外读取一次（Spark 优化：原在 advance 内每 tick 每蜜蜂查询，
-		// 每次触发 ApiaryUpgradeCache 的 AtomicLong 自增；49 槽创造工厂每秒 980 次冗余原子操作）
 		boolean hasCreativeUpgrade = upgradeHandler.hasCreativeUpgrade();
 		// MachineEnergyContainer 已按 Mekanism 官方公式实时应用速度/能量升级，
 		// 直接读取可同时保留普通蜂箱配置和各工厂等级的基础能耗。
 		long beeEnergyCost = ApiaryEnergyMath.calculateBeeEnergyCost(
-				com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergyPerTick()), hasCreativeUpgrade);
+				EnergyUnit.FORGE_ENERGY.convertTo(energyContainer.getEnergyPerTick()), hasCreativeUpgrade);
 		// Task 1.2：STACK 升级产出次数倍率 — 循环外计算一次，所有蜜蜂共享
 		int stackProductionCount = upgradeHandler.getStackProductionCount();
 
@@ -270,8 +260,11 @@ class BeeSlotTickProcessor {
 		// tickMultiplier 次产出，固定 64 阈值会让提前 flush 每刻触发，把 flush 固定开销 ×10。
 		tickCounter++;
 		boolean shouldFlush = ApiaryFlushPolicy.shouldFlush(tickCounter, BATCH_FLUSH_INTERVAL,
-				accumulatedProgress.get(), tickMultiplier);
-		if (shouldFlush) { tickCounter = 0; conversionBatch++; }
+				accumulatedProgress, tickMultiplier);
+		if (shouldFlush) {
+			tickCounter = 0;
+			conversionBatch++;
+		}
 
 		BeeSlot[] beeSlots = slotManager.getBeeSlots();
 
@@ -287,11 +280,9 @@ class BeeSlotTickProcessor {
 		// 正是缓冲区积压消退过程）。产出直连（transferProducedStacks）从源头减少蜜脾占用输出槽，
 		// 降低触发本阻塞的概率，而非移除阻塞本身。
 		boolean outputFull = slotManager.isOutputFull();
-		// Commit any fluid suffix from the previous batch before advancing bee progress.
-		// Keeping production blocked while it remains pending prevents an unbounded long buffer.
-		boolean pendingFluidBlocked = !produceProcessor.flushPendingFluid();
+		boolean invalidFluid = tile.hasInvalidFluidData();
+		BeeState pendingFluidState = invalidFluid || produceProcessor.flushPendingFluid() ? null : produceProcessor.outputWaitState();
         ApiaryProductionState production = produceProcessor.production;
-        ApiaryBatchUpgradeSnapshot batchUpgrades = ApiaryBatchUpgradeSnapshot.capture(tile, upgradeHandler);
 		try {
 			if (production.recoverLocal(beeSlots, level.registryAccess())) {
 				ApiaryFailureLog.recovered(tile.getBlockPos(), localRecoveryFailure);
@@ -301,21 +292,21 @@ class BeeSlotTickProcessor {
 			localRecoveryFailure = ApiaryFailureLog.record(tile.getBlockPos(), localRecoveryFailure, production.request(), "local-recovery", -1, error);
 		}
         production.detachReplaced(beeSlots);
-        BeeState sharedBlockingState = null;
+		ApiaryBatchUpgradeSnapshot batchUpgrades = production.hasFrozen() || shouldFlush || invalidFluid
+				? ApiaryBatchUpgradeSnapshot.capture(tile, upgradeHandler) : null;
+		BeeState sharedBlockingState = null;
 		if (production.hasInvalidData()) {
             sharedBlockingState = BeeState.PRODUCTION_SUSPENDED;
 		} else if (OutputCustody.of(tile).localOutputBlocked()) {
             sharedBlockingState = BeeState.OUTPUT_SUSPENDED;
         } else if (production.hasFrozen() && !produceProcessor.flushFrozen(batchUpgrades)) {
-			sharedBlockingState = produceProcessor.frozenRoutingFailed()
-					? BeeState.OUTPUT_PREPARATION_FAILED : BeeState.WAITING_FROZEN_OUTPUT;
+			sharedBlockingState = produceProcessor.outputWaitState();
         } else if (tile.getOutputBuffer().hasInvalidData()) {
             sharedBlockingState = BeeState.OUTPUT_DATA_INVALID;
         } else if (tile.getOutputBuffer().productionBlocked()) {
             sharedBlockingState = BeeState.WAITING_OUTPUT_BUFFER;
         }
         boolean productionBlocked = sharedBlockingState != null;
-        accumulatedProgress.set(production.total());
 
 		// 花朵有效性缓存：使用 BeeSlot 内部 volatile 字段直接缓存 — 比 per-tick HashMap 更便宜：
 		//   - cache hit: 2 次 volatile 读（cachedFlowerValidTick、cachedFlowerValid）≈ 10ns
@@ -380,9 +371,17 @@ class BeeSlotTickProcessor {
 			}
 			var resourceSpec = resourceCatalog == null ? null : resourceCatalog.get(beeTypeKey);
 			resourceSpecs[i] = resourceSpec;
-			resourcePrepared[i] = resourceSpec == null || resourceReloadBlocked ? null
-					: ApiaryResourceProduction.prepare(tile, resourceSpec, upgradeHandler, slot, i, beeTypeKey, resourcePrepared[i], batchUpgrades, flowerCacheVersion);
-			boolean resourceBlocked = resourceSpec != null && resourcePrepared[i] == null;
+			if (resourceSpec == null || resourceReloadBlocked) {
+				resourcePrepared[i] = null;
+				resourcePreparationEligible[i] = false;
+			} else {
+				if (batchUpgrades == null) {
+					batchUpgrades = ApiaryBatchUpgradeSnapshot.capture(tile, upgradeHandler);
+				}
+				resourcePrepared[i] = ApiaryResourceProduction.prepare(tile, resourceSpec, upgradeHandler, slot, i,
+						beeTypeKey, resourcePrepared[i], resourcePreparationEligible, i, batchUpgrades, flowerCacheVersion);
+			}
+			boolean resourceBlocked = resourceSpec != null && (resourceReloadBlocked || !resourcePreparationEligible[i]);
 			BeeState blockingState = sharedBlockingState;
 			if (blockingState == null && production.slotSuspended(i)) {
 				blockingState = BeeState.PRODUCTION_SUSPENDED;
@@ -402,10 +401,21 @@ class BeeSlotTickProcessor {
 					blockingState = slot.getState();
 				}
 			}
+			if (blockingState == null && invalidFluid) {
+				if (resourceSpec == null) {
+					boolean multiFlower = MultiFlowerBeeAdapter.isMultiFlowerBee(beeTypeKey);
+					boolean hasItems = !multiFlower && !produceProcessor.getCachedProduce(beeTypeKey, level, feederManager).isEmpty();
+					if (!BeeProductionGenerator.fluidOutput(beeTypeKey, level, hasItems, multiFlower,
+							batchUpgrades.discardUselessByproducts()).isEmpty()) {
+						blockingState = BeeState.FLUID_DATA_INVALID;
+					}
+				} else if (resourcePrepared[i].mixed() != null && resourcePrepared[i].mixed().hasFluidOutput()) {
+					blockingState = BeeState.FLUID_DATA_INVALID;
+				}
+			}
 			if (blockingState == null && resourceSpec == null) {
-				if (pendingFluidBlocked) {
-					blockingState = produceProcessor.frozenRoutingFailed()
-							? BeeState.OUTPUT_PREPARATION_FAILED : BeeState.WAITING_FLUID;
+				if (pendingFluidState != null) {
+					blockingState = pendingFluidState;
 				} else if (outputFull) {
 					blockingState = BeeState.WAITING_OUTPUT;
 				}
@@ -429,7 +439,7 @@ class BeeSlotTickProcessor {
 		}
 
 		ApiaryEnergyMath.BeeTickAllocation energyAllocation = ApiaryEnergyMath.allocateBeeTicks(
-				com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.toFe(energyContainer.getEnergy()), beeEnergyCost, runnableBeeCount, tickMultiplier);
+				ForgeEnergyUnits.toFe(energyContainer.getEnergy()), beeEnergyCost, runnableBeeCount, tickMultiplier);
 		int extraTickBeesRemaining = energyAllocation.beesWithExtraTick();
 		long pendingEnergyCost = 0L;
 
@@ -466,13 +476,11 @@ class BeeSlotTickProcessor {
 
 			try {
 			production.prepareBeeSnapshot(i, slot);
-			// 推进计时 — 委托 ApiaryProgressAdvancer（纯代码移动：计算完成周期、更新进度、累积待产出次数）
 			pendingEnergyCost = SaturatingMath.saturatingAdd(pendingEnergyCost,
 					ApiaryProgressAdvancer.advance(slot, i, allocatedTicks, currentTick,
 					timeMultiplier, hasCreativeUpgrade, beeEnergyCost, stackProductionCount, configCache.getProcessingTime(),
-					upgradeHandler, pendingProductions, accumulatedProgress));
+					upgradeHandler, pendingProductions));
 			production.capture(i, slot);
-			// 设置工作状态 — CAS 守卫仅在工作状态转换 0→1 时递增计数器
 			slot.setState(BeeState.WORKING);
 			activationCounter.onBeeActivated(i);
 			ApiaryFailureLog.recovered(tile.getBlockPos(), liveFailures[i]);
@@ -485,11 +493,12 @@ class BeeSlotTickProcessor {
 			}
 		}
 
-		// 批量刷新累积产出（Task 16.1 + 16.2 核心优化）
-		if (shouldFlush && accumulatedProgress.get() > 0 && !productionBlocked) {
+		// 每轮按权威数组收一次总数，包含换蜂前保留的周期。结算后只重算一次余量。
+		accumulatedProgress = production.total();
+		if (shouldFlush && accumulatedProgress > 0 && !productionBlocked) {
 			try {
-				flushPendingProductions(beeSlots, level);
-				if (production.total() == 0 && !production.hasFrozen()) {
+				flushPendingProductions(beeSlots, level, batchUpgrades);
+				if (accumulatedProgress == 0 && !production.hasFrozen()) {
 					ApiaryFailureLog.recovered(tile.getBlockPos(), flushFailure);
 					flushFailure = null;
 				}
@@ -504,7 +513,7 @@ class BeeSlotTickProcessor {
 		} finally {
 		// 统一提取能量 — 减少 IO 调用次数（v9-P3：finally 确保异常时也扣除已累积能量）
 		if (pendingEnergyCost > 0) {
-			com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.extractFe(energyContainer, pendingEnergyCost, Action.EXECUTE, AutomationType.INTERNAL);
+			ForgeEnergyUnits.extractFe(energyContainer, pendingEnergyCost, Action.EXECUTE, AutomationType.INTERNAL);
 		}
 		if (beeSlots.length > 0) {
 			beeSlotRotationIndex = (slotStart + 1) % beeSlots.length;
@@ -512,24 +521,8 @@ class BeeSlotTickProcessor {
 		}
 	}
 
-	/**
-	 * 刷新累积产出 — 按 EntityType 分组批量处理（Task 16.1 + 16.2）
-	 * <br/>
-	 * 分组原理：同类型蜜蜂（相同 EntityType）共享一次配方查询结果，
-	 * 避免每只蜜蜂重复查询配方缓存。组内所有蜜蜂的累积产出合并后一次性分发。
-	 * <p>
-	 * 流程：
-	 * <ol>
-	 *   <li>遍历蜜蜂槽，将 pendingProductions[i] > 0 的槽位按 EntityType 分组</li>
-	 *   <li>对每个 EntityType 组：查询一次配方（缓存命中 O(1)）</li>
-	 *   <li>调用 {@link BeeProduceProcessor#processBatchProduce} 批量产出</li>
-	 *   <li>清空 pendingProductions 与 accumulatedProgress</li>
-	 * </ol>
-	 *
-	 * @param beeSlots 蜜蜂槽数组
-	 * @param level    世界实例（配方查询用）
-	 */
-	private void flushPendingProductions(BeeSlot[] beeSlots, Level level) {
+	/** 用已付时的蜂种与转换阶段分组，同一轮的出货和资源生产共用升级快照。 */
+	private void flushPendingProductions(BeeSlot[] beeSlots, Level level, ApiaryBatchUpgradeSnapshot upgrades) {
 		if (level == null) {
 			// 世界暂不可用时保留已付周期。
 			return;
@@ -539,7 +532,6 @@ class BeeSlotTickProcessor {
 		// 使用 beeTypeKey 而非 EntityType，确保 ConfigurableBee 按具体类型（如 productivebees:iron）分组
 		// 仅服务器 tick 线程访问，无需并发容器
 		// 固定容量开放寻址分组，避免每次 flush 重建 HashMap 节点和装箱槽位索引。
-		// Task 5：复用主循环预算的 beeTypeKeyBySlot[i]，避免重复调用 resolveBeeTypeKeyForSlot
 		resetPendingProductionGroups();
 		for (int i = 0; i < beeSlots.length && i < pendingProductions.length; i++) {
 			if (paidFailures[i] != null && paidFailures[i].source() != produceProcessor.production.bees[i].getBeeData()) paidFailures[i] = null;
@@ -571,12 +563,6 @@ class BeeSlotTickProcessor {
 			// 输出已满，保留 pendingProductions 待下次刷新（不丢失累积产出）
 			return;
 		}
-
-		// 机器级升级/per-tile 状态一轮采集一次，供所有蜂种分组共享。
-		// 混养场景（每个蜜蜂格子一种蜜蜂）下分组数 = 槽位数，逐组查询会把
-		// ApiaryUpgradeCache 的 AtomicLong 刷新计数与 PB 升级查询放大 N 倍。
-		// 采集点必须在输出空间检查之后：无需 flush 时不做任何采集。
-		ApiaryBatchUpgradeSnapshot upgrades = ApiaryBatchUpgradeSnapshot.capture(tile, upgradeHandler);
 
 		ApiaryProductionState production = produceProcessor.production;
         for (int groupIndex = 0; groupIndex < activePendingProductionGroupCount; groupIndex++) {
@@ -624,7 +610,7 @@ class BeeSlotTickProcessor {
                         true, level, upgrades);
             }
         }
-        accumulatedProgress.set(production.total());
+		accumulatedProgress = production.total();
         tile.setChanged();
     }
 
@@ -646,6 +632,11 @@ class BeeSlotTickProcessor {
                 : produceProcessor.getCachedProduce(type, level, feederManager);
         if (produceList.isEmpty() && !feederDependentProduce && !PBConstants.WANNA_TYPE.equals(type)
                 && upgrades.geneSamplerCount() <= 0) {
+            return;
+        }
+        // 在任何花源转化之前保留原蜂身份和已付周期，仍可结算其它不产蜜的组。
+        if (tile.hasInvalidFluidData() && !BeeProductionGenerator.fluidOutput(type, level,
+                !produceList.isEmpty(), feederDependentProduce, upgrades.discardUselessByproducts()).isEmpty()) {
             return;
         }
         if (tile.isFeederConversionEnabled() && tile.getOutputBuffer().freeGroups() < indices.size()) {
@@ -730,16 +721,6 @@ class BeeSlotTickProcessor {
 	}
 
 	/**
-	 * 清空所有累积产出计数（防御性清理）
-	 */
-	private void clearPendingProductions() {
-		for (int i = 0; i < pendingProductions.length; i++) {
-			pendingProductions[i] = 0;
-		}
-		accumulatedProgress.set(0);
-	}
-
-	/**
 	 * 解析指定蜜蜂槽的类型键，使用引用相等缓存避免每 tick 重复解析 NBT 字符串。
 	 * <br/>
 	 * {@link BeeSlot} 仅在蜜蜂实质变化时更新 {@code beeData} 引用，因此引用相等可安全作为缓存键。
@@ -778,6 +759,7 @@ class BeeSlotTickProcessor {
 	private void clearBeeDataCache(int index) {
 		produceProcessor.production.releaseEmptyBee(index);
 		resourcePrepared[index] = null;
+		resourcePreparationEligible[index] = false;
 		preparationFailed[index] = false;
 		liveFailures[index] = null;
 		lastCheckedBeeData[index] = null;

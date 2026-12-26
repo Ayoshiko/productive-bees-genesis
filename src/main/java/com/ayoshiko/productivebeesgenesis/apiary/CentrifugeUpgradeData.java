@@ -126,32 +126,12 @@ public class CentrifugeUpgradeData extends MachineUpgradeData {
 	/** per-tile 产物直通（相邻容器）开关；旧升级数据缺省为 true，保持既有直通行为。 */
 	public final boolean directContainerOutputEnabled;
 
-	/**
-	 * Task 5: 多流体槽 NBT — 等级升级时持久化 MultiFluidTankHolder 内容
-	 * <br/>
-	 * <b>设计原理：</b>等级升级（原版版↔ME↔EME）应与扳手拆卸/区块存档一样保留流体槽数据。
-	 * buildUpgradeData 时若 holder 是 {@link com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder},
-	 * 调用 writeToNBT 序列化所有非空槽位；applyUpgradeData 时若新 holder 仍是 MultiFluidTankHolder,
-	 * 调用 readFromNBT 恢复。null 表示无多流体槽数据（SINGLE 模式或未启用多槽）。
-	 * <p>
-	 * <b>容量丢失警告：</b>readFromNBT 内部会检查 insert 返回值,容量不足时记录 DevLog.warn,
-	 * 避免静默丢弃（降级时容量减小触发）。
-	 */
+	/** 升级时保存完整流体布局，目标无法解析或容纳时由 unresolvedFluidState 保管原始数据。 */
 	public final CompoundTag multiFluidTanksNbt;
 
-	// ===== 模块 3 Bug 2: 输出槽/输入槽/能量槽深拷贝（独立于父类引用列表） =====
-
 	/**
-	 * 输出槽物品深拷贝列表 — 独立于父类 {@code outputSlots}（{@code List<IInventorySlot>} 引用列表）
-	 * <br/>
-	 * 模块 3 Bug 2：用 ItemTierInstaller 升级机器时，{@code getUpgradeData} 通过父类
-	 * {@code outputSlots} 保存槽位引用，{@code setRemoved} 清空槽位后引用指向空栈，
-	 * {@code applyUpgradeData} 恢复时拿到空栈导致输出槽物品丢失。本字段通过 {@code ItemStack.copy()}
-	 * 在 buildUpgradeData 时深拷贝槽位内容，applyUpgradeData 优先从此字段恢复。
-	 * <p>
-	 * 顺序与 {@code outputSlots} 一致（基础机：[主输出, 副输出1, 副输出2]；工厂：[main_0, sec_0, main_1, sec_1, ...]）。
-	 * <p>
-	 * 向后兼容：null 表示旧升级数据（无深拷贝），applyUpgradeData 回退到 {@code outputSlots} 引用路径。
+	 * 在源机清槽前复制所有输出。前半按车道交错保存主、副输出，末尾按车道追加第三输出。
+	 * 父类只处理固定索引的主、副槽；无快照的旧升级数据仍保留原有槽引用列表。
 	 */
 	@Nullable
 	public final List<ItemStack> outputItems;
@@ -308,7 +288,7 @@ public class CentrifugeUpgradeData extends MachineUpgradeData {
 			@Nullable CompoundTag aeInputFilterNbt,
 			@Nullable CompoundTag aeTagFilterNbt) {
 		super(redstone, controlType, energyContainer, progress, energySlot,
-				inputSlots, outputSlots, sorting, components);
+				inputSlots, standardOutputs(inputSlots.size(), outputSlots, outputItems), sorting, components);
 		this.pbUpgrades = pbUpgrades;
 		this.pbUpgradeInputNbt = pbUpgradeInputNbt;
 		this.pbUpgradeOutputNbt = pbUpgradeOutputNbt;
@@ -330,5 +310,12 @@ public class CentrifugeUpgradeData extends MachineUpgradeData {
 		this.outputItems = outputItems;
 		this.inputItems = inputItems;
 		this.energyItem = energyItem;
+	}
+
+	private static List<IInventorySlot> standardOutputs(int lanes, List<IInventorySlot> slots,
+			@Nullable List<ItemStack> snapshot) {
+		// 父类按旧索引写入，扩容后该位置已经是新车道。第三槽只由快照按车道恢复。
+		if (snapshot != null && slots.size() == 3 * lanes) return slots.subList(0, 2 * lanes);
+		return slots;
 	}
 }

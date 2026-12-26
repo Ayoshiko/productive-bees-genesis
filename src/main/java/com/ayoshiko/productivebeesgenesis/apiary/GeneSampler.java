@@ -31,12 +31,12 @@ public class GeneSampler {
 	private static final int COUNTS_PER_ATTRIBUTE = VALUE_COUNT * PURITY_COUNT;
 
 	static long maximumStackCount(long cycles, boolean typeOnly, boolean fullPurity) {
-		int attributes = typeOnly ? 1 : ATTRIBUTES.length * PURITY_COUNT;
+		int attributes = typeOnly ? 1 : ATTRIBUTES.length * VALUE_COUNT;
 		int identities = attributes * (fullPurity ? 1 : PURITY_COUNT);
 		return cycles / Integer.MAX_VALUE + Math.min(cycles, identities);
 	}
 
-	/** 固定域计数器替代每次命中新建 Map key；最大仅 6×19×4 个 long。 */
+	/** PB 12 每项属性最多四档，计数器覆盖 6×4×4 种组合。 */
 	private final long[] sampledCounts = new long[ATTRIBUTES.length * COUNTS_PER_ATTRIBUTE];
 	private final int[] touchedIndices = new int[sampledCounts.length];
 	private int touchedCount;
@@ -111,10 +111,12 @@ public class GeneSampler {
 				|| samplerCount <= 0 || level == null) return;
 
 		double chance = resolveChance(samplerCount, level);
-        generateGeneSamplesInto(output,sources,beeTypeKey,chance,level.getRandom(),typeOnly,fullPurity);
-    }
-	private void generateGeneSamplesInto(List<ItemStack> output,SampleBatch sources,ResourceLocation beeTypeKey,double chance,RandomSource random,boolean typeOnly,boolean fullPurity){
-        if(chance<=0)return;
+		generateGeneSamplesInto(output, sources, beeTypeKey, chance, level.getRandom(), typeOnly, fullPurity);
+	}
+
+	private void generateGeneSamplesInto(List<ItemStack> output, SampleBatch sources,
+			ResourceLocation beeTypeKey, double chance, RandomSource random, boolean typeOnly, boolean fullPurity) {
+		if (chance <= 0) return;
 		try {
 			if (sources.totalProduceCount <= MAX_EXACT_EVENTS) {
 				generateExactSamples(sources, chance, random, typeOnly, fullPurity);
@@ -156,7 +158,7 @@ public class GeneSampler {
 				if (typeOnly && attribute != GeneAttribute.TYPE) continue;
 				int value = attribute == GeneAttribute.TYPE ? 0 : profile.value(attribute);
 				for (int purity = 1; purity <= (fullPurity ? 1 : PURITY_COUNT); purity++) {
-					candidates.add(attribute == GeneAttribute.TYPE ? Gene.getStack(type.toString(),0,1,fullPurity?100:purity) : Gene.getStack(attribute.beeAttribute,value,1,fullPurity?100:purity));
+					candidates.add(sampleStack(attribute, type.toString(), value, 1, fullPurity ? 100 : purity));
 				}
 			}
 			possible = List.copyOf(candidates);
@@ -284,12 +286,15 @@ public class GeneSampler {
 
 			while (count > 0L) {
 				int stackCount = (int) Math.min(count, Integer.MAX_VALUE);
-				output.add(attribute == GeneAttribute.TYPE
-                            ? Gene.getStack(beeType, 0, stackCount, purity)
-                            : Gene.getStack(attribute.beeAttribute, valueIndex, stackCount, purity));
+				output.add(sampleStack(attribute, beeType, valueIndex, stackCount, purity));
 				count -= stackCount;
 			}
 		}
+	}
+
+	private static ItemStack sampleStack(GeneAttribute attribute, String beeType, int value, int count, int purity) {
+		return attribute == GeneAttribute.TYPE ? Gene.getStack(beeType, 0, count, purity)
+				: Gene.getStack(attribute.beeAttribute, value, count, purity);
 	}
 
 	private void clearAccumulator() {

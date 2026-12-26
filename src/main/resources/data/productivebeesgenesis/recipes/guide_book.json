@@ -6,6 +6,7 @@
       "item": "minecraft:book"
     },
     {
+      "type": "productivebeesgenesis:empty_bee_cage",
       "item": "productivebees:bee_cage"
     },
     {

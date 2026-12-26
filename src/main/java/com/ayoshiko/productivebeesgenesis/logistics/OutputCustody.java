@@ -264,19 +264,21 @@ public final class OutputCustody {
         recoverLocal(offered.getCount(), () -> observedItemAcceptance(current.get()), () -> insert.applyAsInt(offered));
     }
 
-    public void recoverLocalFluid(Supplier<FluidStack> current, ToIntFunction<FluidStack> insert) {
-        if (executing || invalid != null || sourceDebitPending > 0 || sourceDebitUnknown || fluid.isEmpty()) return;
-        if (!resolved) {
-            if (!localEvidence) return;
-            long accepted;
-            try {
-                accepted = observedFluidAcceptance(current.get());
-            } catch (RuntimeException | LinkageError unreadable) {
-                // 首次异常和库存前值已经保管；目标仍不可读时不执行或改动原请求。
-                return;
-            }
-            settleObservedLocal(accepted);
+    /** 迁移罐位前只核对原罐的实际增量。未写入的余量由原记录继续持有。 */
+    public void verifyLocalFluidReceipt(Supplier<FluidStack> current) {
+        if (!localEvidence || resolved || localOutputBlocked() || fluid.isEmpty()) return;
+        long accepted;
+        try {
+            accepted = observedFluidAcceptance(current.get());
+        } catch (RuntimeException | LinkageError unreadable) {
+            // 首次异常和库存前值已经保管；目标仍不可读时不执行或改动原请求。
+            return;
         }
+        settleObservedLocal(accepted);
+    }
+
+    public void recoverLocalFluid(Supplier<FluidStack> current, ToIntFunction<FluidStack> insert) {
+        verifyLocalFluidReceipt(current);
         FluidStack offered = recoveredFluid();
         if (offered.isEmpty()) return;
         FluidStack before;
@@ -599,10 +601,8 @@ public final class OutputCustody {
     }
 
     public FluidStack recoveredFluid() {
-        return invalid == null && sourceDebitPending == 0 && !sourceDebitUnknown && resolved && !fluid.isEmpty()
-                ? com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks.copyWithAmount(
-                        fluid, (int) Math.min(Integer.MAX_VALUE, amount))
-                : FluidStack.EMPTY;
+        return !localOutputBlocked() && resolved && !fluid.isEmpty()
+                ? ForgeFluidStacks.copyWithAmount(fluid, (int) Math.min(Integer.MAX_VALUE, amount)) : FluidStack.EMPTY;
     }
 
     /** 已知余量尝试回到本机；回填执行抛错后同样转为未知，不反复补偿。 */

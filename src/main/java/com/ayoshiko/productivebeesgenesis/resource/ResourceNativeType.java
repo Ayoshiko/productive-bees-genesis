@@ -21,7 +21,10 @@ public enum ResourceNativeType {
         this.key = key;
     }
     public String id() { return id; }
-    public boolean available() { return ModList.get().isLoaded(mod); }
+    public boolean available() {
+        // 侧面设置按枚举序号存档。Forge 1.20.1 保留经验槽位，准入与配方使用同一条件。
+        return this == EXPERIENCE ? ResourceTypes.available(key) : ModList.get().isLoaded(mod);
+    }
     public ResourceKey displayKey() { return key; }
     public static ResourceNativeType of(ResourceKey key) {
         if (ResourceTypes.chemicalId(key) != null) return CHEMICAL;

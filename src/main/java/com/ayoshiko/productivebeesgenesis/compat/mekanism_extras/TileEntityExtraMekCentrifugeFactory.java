@@ -28,7 +28,6 @@ import com.ayoshiko.productivebeesgenesis.mek.ZeroTickCoalesceState;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputStateHolder;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.MekAe2LifecycleHandler;
-import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.TileEntityExtraFactoryAccessor;
 import com.ayoshiko.productivebeesgenesis.util.InputOutputCompatibilityCache;
 import com.ayoshiko.productivebeesgenesis.util.InputValidationCache;
@@ -396,12 +395,10 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 		Level level = getLevel();
 		TickBatchSkipState skipState = productivebeesgenesis$getTickBatchSkipState();
 		TickBatchSkipState.TickAction action = skipState.decideAction(tracker, level);
-		if (action == TickBatchSkipState.TickAction.ALREADY_HANDLED) {
-			// 同 gameTick 已由 JDTE flush（基类完整 tick）处理：完全跳过，避免双跑
+		if (action != TickBatchSkipState.TickAction.PROCESS) {
 			return false;
 		}
-		boolean skipPb = action == TickBatchSkipState.TickAction.SKIP;
-		return productivebeesgenesis$runTick(skipPb, skipState.getBatchMultiplier());
+		return productivebeesgenesis$runTick(skipState.getBatchMultiplier());
 	}
 
 	/** JDTE coalesced path: credit virtual ticks without entering the expensive factory ticker. */
@@ -427,16 +424,13 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 			return;
 		}
 		int batchMultiplier = skipState.takeSharedBatchMultiplier(tracker, gameTick);
-		productivebeesgenesis$runTick(false, batchMultiplier);
+		productivebeesgenesis$runTick(batchMultiplier);
 	}
 
-	private boolean productivebeesgenesis$runTick(boolean skipPb, int batchMultiplier) {
-
+	private boolean productivebeesgenesis$runTick(int batchMultiplier) {
 		productivebeesgenesis$ae2LifecycleHandler.tryConnectNode(this);
-		if (!skipPb) {
-			pbUpgradeDelegate.processPbUpgradeInput();
-			delegate.resetSortingMark();
-		}
+		pbUpgradeDelegate.processPbUpgradeInput();
+		delegate.resetSortingMark();
 		productivebeesgenesis$injectAe2Energy(batchMultiplier);
 		TileEntityExtraFactoryAccessor accessor = (TileEntityExtraFactoryAccessor) this;
 		pbProcessor.reconcileInputWork();
@@ -445,23 +439,13 @@ public class TileEntityExtraMekCentrifugeFactory extends TileEntityExtraItemStac
 				? productivebeesgenesis$runSmeltingBatch(batchMultiplier)
 				: portSuperOnUpdateServer();
 
-		boolean result;
-		if (!skipPb) {
-			// 执行 PB：设置批量倍率（虚拟 tick 银行取款）
-			pbProcessor.setTickMultiplier(batchMultiplier);
-			result = MekCentrifugeFactoryHelper.processPbRecipesAndUpdate(
-					sendUpdatePacket, energyBeforeSuper, energyContainer, tier.processes,
-					inputSlots, pbProcessor, this, getActive(), this::setActive,
-					v -> accessor.productivebeesgenesis$setLastUsage(com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.fromFe(v)));
-			// 同步流体槽位数到客户端 — 仅执行 PB 时同步,跳过 255 次冗余赋值
-			getOrCreateDelegate().setFluidOutputTankCount(getOrCreateDelegate().getFluidOutputHolder()
-					instanceof MultiFluidTankHolder h ? h.getTankCount() : 1);
-			// AE I/O 与 PB 批处理共用真实游戏刻门控，避免 256x 子 tick 重复进入短路链。
-			CentrifugeFactoryCommonLogic.pushAe2OutputsAndPullInputs(this, batchMultiplier);
-		} else {
-			// 跳过 PB：本 gameTick 后续调用,仅保留 super 返回值
-			result = sendUpdatePacket;
-		}
+		getOrCreateDelegate().beginServerProcessingPass();
+		pbProcessor.setTickMultiplier(batchMultiplier);
+		boolean result = MekCentrifugeFactoryHelper.processPbRecipesAndUpdate(
+				sendUpdatePacket, energyBeforeSuper, energyContainer, tier.processes,
+				inputSlots, pbProcessor, this, getActive(), this::setActive,
+				v -> accessor.productivebeesgenesis$setLastUsage(com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.fromFe(v)));
+		CentrifugeFactoryCommonLogic.pushAe2OutputsAndPullInputs(this, batchMultiplier);
 
 		// 消耗后补回当前批次容量且不缩容，兼容 AE2 直供与普通 FE 电缆跨 tick 充能。
 		productivebeesgenesis$refillAe2EnergyAfterBatch();

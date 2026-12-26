@@ -197,19 +197,13 @@ public final class RandomHoneycombSelector {
 	// ========== 聚合生成 ==========
 
 	/**
-	 * 将总数聚合为少量堆叠（每种类型 1~2 个 stack，单个不超过 64）
+	 * 将总数均分给抽中的有效模板，按各自的堆叠上限拆分。
 	 * <p>
-	 * 用于蜂箱高倍加速场景：先随机选取最多 9 种不同 bee_type，再把 totalCount
-	 * 按 {@link #allocateEvenly} 均匀分配，避免生成大量 count=1 的 ItemStack。
-	 * <p>
-	 * 性能优化：优先使用 {@code templateByType} Map 做 O(1) 模板查找，避免对大模板数组
-	 * 的 O(N) 线性扫描。Spark 显示 findTemplate 是 5.13ms 热点。
+	 * 最多选取 9 个蜂种。单个蜂种缺失模板时，其份额仍由其余有效模板保留。
 	 *
 	 * @param totalCount        总数量
-	 * @param baseItem          物品类型（蜜脾/蜜脾块）
-	 * @param cachedBeeTypes    蜜蜂类型缓存
-	 * @param templates         预构建模板数组（fallback 用，Map 缺失时回退）
-	 * @param templateByType    模板 Map（ResourceLocation → ItemStack），不可变快照
+	 * @param snapshot          同一代蜂种和产物模板
+	 * @param blocks            是否生成蜜脾块
 	 * @param random            随机源
 	 * @return 聚合后的 ItemStack 列表
 	 */
@@ -229,18 +223,27 @@ public final class RandomHoneycombSelector {
 		}
 
 		Map<ResourceLocation, ItemStack> templateByType = snapshot.selectTemplates(selectedTypes, blocks, random);
-		List<ItemStack> result = new ArrayList<>(selectedTypes.size() * 2);
-		int typeCount = selectedTypes.size();
+		List<ItemStack> validTemplates = new ArrayList<>(selectedTypes.size());
+		for (ResourceLocation type : selectedTypes) {
+			ItemStack template = templateByType.get(type);
+			if (template != null && !template.isEmpty()) {
+				validTemplates.add(template);
+			}
+		}
+		if (validTemplates.isEmpty()) {
+			return List.of();
+		}
+
+		List<ItemStack> result = new ArrayList<>(validTemplates.size() * 2);
+		int typeCount = validTemplates.size();
 		int baseAllocation = totalCount / typeCount;
 		int allocationRemainder = totalCount % typeCount;
 		for (int typeIndex = 0; typeIndex < typeCount; typeIndex++) {
-			ResourceLocation type = selectedTypes.get(typeIndex);
-			int count = baseAllocation + (typeIndex < allocationRemainder ? 1 : 0);
-			int remaining = count;
-			ItemStack template = templateByType.get(type);
-			if (template == null || template.isEmpty()) return List.of();
+			ItemStack template = validTemplates.get(typeIndex);
+			int remaining = baseAllocation + (typeIndex < allocationRemainder ? 1 : 0);
+			int maxStackSize = Math.max(1, template.getMaxStackSize());
 			while (remaining > 0) {
-				int stackSize = Math.min(Math.max(1, template.getMaxStackSize()), remaining);
+				int stackSize = Math.min(maxStackSize, remaining);
 				result.add(template.copyWithCount(stackSize));
 				remaining -= stackSize;
 			}

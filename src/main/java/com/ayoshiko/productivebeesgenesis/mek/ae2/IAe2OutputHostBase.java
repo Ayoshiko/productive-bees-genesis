@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.mek.ae2;
 
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.logistics.LoadedBlockEntities;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeEnergyScaling;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import com.ayoshiko.productivebeesgenesis.mek.TickAccelTracker;
@@ -120,10 +121,8 @@ public interface IAe2OutputHostBase extends PbRecipeContext {
 	/** 标记宿主 AE2 事务状态需要写入区块存档。 */
 	default void productivebeesgenesis$markAe2StateChanged() {
 		Level level = productivebeesgenesis$getAe2Level();
-		if (level == null) return;
-		net.minecraft.world.level.block.entity.BlockEntity blockEntity =
-				level.getBlockEntity(productivebeesgenesis$getAe2BlockPos());
-		if (blockEntity != null) blockEntity.setChanged();
+		var blockEntity = LoadedBlockEntities.get(level, productivebeesgenesis$getAe2BlockPos());
+		if (blockEntity == this) blockEntity.setChanged();
 	}
 
 	/**

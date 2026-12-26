@@ -3,10 +3,11 @@ package com.ayoshiko.productivebeesgenesis.mek;
 import com.ayoshiko.productivebeesgenesis.apiary.CentrifugeUpgradeData;
 import com.ayoshiko.productivebeesgenesis.apiary.CentrifugeUpgradeDataHelper;
 import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
-import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
+import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankNbtCodec;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
+import mekanism.api.NBTConstants;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
@@ -63,6 +64,7 @@ class MekCentrifugeSaveHandler {
 	/** AE2处理器 — 提供网格节点和 per-tile 状态的 NBT 保存/加载 */
 	private final MekCentrifugeAe2Handler ae2Handler;
 	private Tag unresolvedFluidState;
+	private Tag unresolvedNativeTanks;
 
 	MekCentrifugeSaveHandler(PbRecipeProcessor pbProcessor, TileEntityMekCentrifuge tile,
 			MekCentrifugePbUpgradeHandler pbUpgradeHandler, MekCentrifugeAe2Handler ae2Handler) {
@@ -122,8 +124,8 @@ class MekCentrifugeSaveHandler {
 		ae2Handler.savePerTileState(nbt);
 		ae2Handler.getStateHolder().savePendingItems(nbt);
 		// 规范流体由 Mekanism 保存，旧字段保留尚未迁移的内容。
-		if (unresolvedFluidState != null) nbt.put(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID, unresolvedFluidState.copy());
-		else nbt.remove(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID);
+		nbt.remove(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID);
+		writeHeldFluid(nbt);
 	}
 
 	/**
@@ -140,7 +142,7 @@ class MekCentrifugeSaveHandler {
 		ae2Handler.loadPerTileState(nbt);
 		ae2Handler.getStateHolder().loadPendingItems(nbt);
 		// 修复 v14：反序列化基础离心机单流体槽（DRY：复用 deserializeFluidTank）
-		deserializeFluidTank(provider, nbt);
+		deserializeFluidTank(nbt);
 		// 模块 3 Bug 1：反序列化输出槽/输入槽/能量槽（冗余备份，向后兼容：旧存档无此键时跳过）
 		deserializeDropSlots(nbt, provider);
 		load(nbt, provider);
@@ -164,10 +166,10 @@ class MekCentrifugeSaveHandler {
 		ae2Handler.getStateHolder().savePendingItems(nbt);
 		// 修复 v14：序列化基础离心机单流体槽（DRY：复用 serializeFluidTank）
 		CompoundTag fluidNbt = serializeFluidTank(provider);
-		if (fluidNbt != null) {
+		if (fluidNbt != null && !hasUnresolvedFluidState()) {
 			nbt.put(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID, fluidNbt);
 		}
-		if (unresolvedFluidState != null) nbt.put(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID, unresolvedFluidState.copy());
+		writeHeldFluid(nbt);
 		// 模块 3 Bug 1：序列化输出槽/输入槽/能量槽到自定义 NBT 键（冗余备份）
 		serializeDropSlots(nbt, provider);
 		BlockEntity.addEntityType(nbt, tile.getType());
@@ -264,41 +266,45 @@ class MekCentrifugeSaveHandler {
 		FluidStack fluid = tile.fluidOutputTank().getFluid();
 		if (fluid.isEmpty()) return null;
 		CompoundTag fluidNbt = new CompoundTag();
-		fluidNbt.put("Fluid", fluid.writeToNBT(new CompoundTag()));
+		fluidNbt.put("Fluid", fluid.writeToNBT(new CompoundTag()).copy());
 		return fluidNbt;
 	}
 
-	/**
-	 * 反序列化基础离心机单流体槽内容
-	 * <br/>
-	 * 修复 v14：从 NBT 读取流体内容并插入到流体槽。
-	 * 使用 {@code insert(..., AutomationType.INTERNAL)} 尊重当前罐容量，
-	 * 与 {@code ApiaryNbtSerializer.loadApiaryState} 的流体恢复逻辑一致（DRY）。
-	 * 向后兼容：旧存档无此字段时跳过。
-	 *
-	 * @param provider 注册表访问器
-	 * @param nbt      包含流体内容的 NBT
-	 */
-	private void deserializeFluidTank(@NotNull HolderLookup.Provider provider, @NotNull CompoundTag nbt) {
+	private void writeHeldFluid(CompoundTag nbt) {
+		if (unresolvedNativeTanks != null) nbt.put(NBTConstants.FLUID_TANKS, unresolvedNativeTanks.copy());
+		if (unresolvedFluidState != null) nbt.put(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID, unresolvedFluidState.copy());
+	}
+
+	/** 父类已读过原生罐。旧记录只在无原生字段时独立迁移，冲突时保留原始两份证据。 */
+	private void deserializeFluidTank(@NotNull CompoundTag nbt) {
 		unresolvedFluidState = null;
+		unresolvedNativeTanks = null;
 		Tag raw = nbt.get(MekCentrifugeNbtKeys.NBT_KEY_CENTRIFUGE_FLUID);
-		if (raw == null) return;
+		Tag physical = nbt.get(NBTConstants.FLUID_TANKS);
+		var tank = tile.fluidOutputTank();
 		try {
+			if (!MultiFluidTankNbtCodec.matchesNativeInventory(physical, List.of(tank))) {
+				throw new IllegalArgumentException("Invalid native centrifuge tank");
+			}
+			if (raw == null) return;
 			if (!(raw instanceof CompoundTag legacy) || !java.util.Set.of("Fluid").containsAll(legacy.getAllKeys())
 					|| !legacy.contains("Fluid", Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Invalid legacy fluid");
-			FluidStack fluid = ForgeNbt.readFluid(legacy.getCompound("Fluid")).orElseThrow();
-			// 父类已恢复规范库存；旧副本只用于缺失规范字段的旧物品／存档。
-			if (nbt.contains(mekanism.api.NBTConstants.FLUID_TANKS, Tag.TAG_LIST)) return;
-			if (fluid.getAmount() > tile.fluidOutputTank().getCapacity())
+			FluidStack fluid = MultiFluidTankNbtCodec.decodeFluid(legacy.get("Fluid"));
+			if (physical != null) {
+				if (!fluid.isFluidStackIdentical(tank.getFluid())) throw new IllegalArgumentException("Conflicting legacy fluid");
+				return;
+			}
+			if (fluid.getAmount() > tank.getCapacity())
 				throw new IllegalArgumentException("Legacy fluid exceeds capacity");
-			tile.fluidOutputTank().setStack(fluid);
+			tank.setStack(fluid);
 		} catch (RuntimeException invalid) {
-			unresolvedFluidState = raw.copy();
+			if (raw != null) unresolvedFluidState = raw.copy();
+			if (physical != null) unresolvedNativeTanks = physical.copy();
 		}
 	}
 
 	boolean hasUnresolvedFluidState() {
-		return unresolvedFluidState != null;
+		return unresolvedFluidState != null || unresolvedNativeTanks != null;
 	}
 
 	// ===== 容器同步器总入口 =====

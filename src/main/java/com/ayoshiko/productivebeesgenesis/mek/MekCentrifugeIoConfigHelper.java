@@ -118,8 +118,10 @@ final class MekCentrifugeIoConfigHelper {
 		int capacity = SaturatingMath.saturatingToInt(
 				SaturatingMath.saturatingMultiply(baseCapacity, processes, multiplier));
 		IExtendedFluidTank tank = new OutputFluidTank(capacity,
-				(stack, automation) -> !OutputCustody.of(factory).localOutputBlocked() && !OutputCustody.of(factory).localFluidBlocked(0),
-				(stack, automation) -> automation == AutomationType.INTERNAL,
+				(stack, automation) -> !(factory instanceof IMultiFluidTankHost host && host.getOrphanedMultiFluidTanksNbt() != null)
+						&& !OutputCustody.of(factory).localOutputBlocked() && !OutputCustody.of(factory).localFluidBlocked(0),
+				(stack, automation) -> automation == AutomationType.INTERNAL
+						&& !(factory instanceof IMultiFluidTankHost host && host.getOrphanedMultiFluidTanksNbt() != null),
 				stack -> true, listener);
 		tankSetter.accept(tank);
 		helper.addTank(tank);
@@ -198,6 +200,7 @@ final class MekCentrifugeIoConfigHelper {
 		//   语义等价于 "Ejector 通过 IFluidTankHolder.getTanks(side) 动态获取槽列表"
 		//   直接调用 config.addSlotInfo 绕过 createInfo 的 List 强转(因为 MultiFluidTankHolder 不是 List)
 		// SINGLE 模式：传入单个槽,通过 setupOutputConfig 走原版路径
+		configComponent.addSupported(TransmissionType.FLUID);
 		setupFluidOutputConfig(configComponent, fluidOutputHolder, primaryFluidOutputTank);
 		// 重写 ejectorComponent 添加 FLUID 弹出（父类 TileEntityFactory 只配置 ITEM）。
 		// 快速路径只存在于本模组专用实例，不注入 Mekanism 全局弹出器类。
@@ -238,6 +241,8 @@ final class MekCentrifugeIoConfigHelper {
 			ConfigInfo fluidConfig = configComponent.getConfig(TransmissionType.FLUID);
 			if (fluidConfig != null) {
 				fluidConfig.addSlotInfo(DataType.OUTPUT, fluidProxy);
+				fluidConfig.setDataType(DataType.OUTPUT, RelativeSide.RIGHT);
+				fluidConfig.setEjecting(true);
 			}
 			return;
 		}

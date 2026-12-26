@@ -107,12 +107,12 @@ public final class MultiFluidTankHostHelper {
 	/**
 	 * 返回适合插入指定流体的输出槽(PbRecipeContext.fluidOutputTankForInsert)
 	 * <br/>
-	 * MULTI_PER_FLUID 模式按流体类型路由到独立槽;SINGLE 模式或路由失败返回 primary。
+	 * MULTI_PER_FLUID 模式只能使用该类型的槽；SINGLE 模式使用主槽。
 	 *
 	 * @param holder  流体槽持有者(可为 null)
-	 * @param primary 主槽(fallback 使用,可为 null)
+	 * @param primary 主槽(SINGLE 模式使用,可为 null)
 	 * @param stack   待插入流体(仅取类型信息)
-	 * @return 目标槽;MULTI 模式无匹配槽且达上限时返回 primary
+	 * @return 目标槽；MULTI 模式无匹配槽且达上限时返回 null
 	 */
 	public static IExtendedFluidTank fluidOutputTankForInsert(
 		IFluidTankHolder holder,
@@ -120,10 +120,7 @@ public final class MultiFluidTankHostHelper {
 		FluidStack stack
 	) {
 		if (holder instanceof MultiFluidTankHolder multiHolder) {
-			IExtendedFluidTank tank = multiHolder.getTankForInsert(stack);
-			if (tank != null) {
-				return tank;
-			}
+			return multiHolder.getTankForInsert(stack);
 		}
 		return primary;
 	}

@@ -9,16 +9,18 @@ import mekanism.common.tile.interfaces.ISideConfiguration;
 import mekanism.api.RelativeSide;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraft.core.Direction;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.common.util.LazyOptional;
+import net.minecraftforge.common.util.NonNullConsumer;
 import net.minecraftforge.items.IItemHandler;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * 输出面相邻容器目标解析与缓存（每台机器一份）。
@@ -30,8 +32,7 @@ import java.util.Map;
  * <ul>
  *   <li>方向列表按「朝向 + 侧面配置」缓存，只有玩家转动机器或改侧面配置时才重建
  *       （侧面配置变更由 {@link TileComponentConfig#addConfigChangeListener} 主动通知）。</li>
-	 *   <li>能力从已加载的相邻方块实体获取，遵循 Forge LazyOptional 的生命周期，
-	 *       不跨 tick 持有失效或被替换的容器。</li>
+ *   <li>从已加载的邻居获取能力。能力失效时，同步撤销该方向的预算、拒收记录和进行中的调用。</li>
  * </ul>
  * <p>
  * 线程安全：仅服务端 tick 线程访问。
@@ -42,6 +43,8 @@ public final class NeighborItemTargets {
 
 	/** 所属机器 */
 	private final TileEntityMekanism tile;
+	private final Consumer<Direction> onInvalidated;
+	private final Map<Direction, Watch> watches = new EnumMap<>(Direction.class);
 
 	/** 当前输出方向列表（按侧面配置解析） */
 	private final List<Direction> outputSides = new ArrayList<>(6);
@@ -57,12 +60,20 @@ public final class NeighborItemTargets {
 	 * @param tile 所属机器（需实现 Mekanism 的侧面配置接口）
 	 */
 	public NeighborItemTargets(TileEntityMekanism tile) {
+		this(tile, ignored -> {});
+	}
+
+	NeighborItemTargets(TileEntityMekanism tile, Consumer<Direction> onInvalidated) {
 		this.tile = tile;
+		this.onInvalidated = onInvalidated;
 	}
 
 	/** 侧面配置或朝向变化时调用，下次访问重新解析方向集合。 */
 	public void invalidate() {
 		sidesValid = false;
+		for (Watch watch : watches.values()) watch.detach();
+		watches.clear();
+		for (Direction side : Direction.values()) onInvalidated.accept(side);
 	}
 
 	/**
@@ -87,13 +98,47 @@ public final class NeighborItemTargets {
 	 */
 	@Nullable
 	public IItemHandler handler(Direction side) {
-		Level level = tile.getLevel();
-		if (!(level instanceof ServerLevel serverLevel)) return null;
-		var neighborPos = tile.getBlockPos().relative(side);
-		if (!serverLevel.hasChunkAt(neighborPos)) return null;
-		BlockEntity neighbor = serverLevel.getBlockEntity(neighborPos);
-		return neighbor == null ? null : neighbor.getCapability(
-				ForgeCapabilities.ITEM_HANDLER, side.getOpposite()).orElse(null);
+		BlockEntity neighbor = tile.isRemoved() ? null
+				: LoadedBlockEntities.get(tile.getLevel(), tile.getBlockPos().relative(side));
+		var capability = neighbor == null ? LazyOptional.<IItemHandler>empty()
+				: neighbor.getCapability(ForgeCapabilities.ITEM_HANDLER, side.getOpposite());
+		var previous = watches.get(side);
+		if (previous != null && previous.capability != capability) {
+			previous.detach();
+			watches.remove(side);
+			if (!capability.isPresent()) onInvalidated.accept(side);
+		}
+		if (!capability.isPresent()) return null;
+		if (previous == null || previous.capability != capability) {
+			var watch = new Watch(this, side, capability);
+			watches.put(side, watch);
+			capability.addListener(watch);
+		}
+		var handler = capability.orElse(null);
+		return capability.isPresent() ? handler : null;
+	}
+
+	/** 邻居可能比源机器活得久，监听器不得反向保活源区块。 */
+	private static final class Watch implements NonNullConsumer<LazyOptional<IItemHandler>> {
+		private final WeakReference<NeighborItemTargets> owner;
+		private final Direction side;
+		private final LazyOptional<IItemHandler> capability;
+
+		private Watch(NeighborItemTargets owner, Direction side, LazyOptional<IItemHandler> capability) {
+			this.owner = new WeakReference<>(owner);
+			this.side = side;
+			this.capability = capability;
+		}
+
+		private void detach() {
+			if (capability.isPresent()) capability.removeListener(this);
+		}
+
+		@Override
+		public void accept(LazyOptional<IItemHandler> invalidated) {
+			var targets = owner.get();
+			if (targets != null && targets.watches.remove(side, this)) targets.onInvalidated.accept(side);
+		}
 	}
 
 	/** 是否存在任何输出方向（快速短路用）。 */
@@ -102,6 +147,7 @@ public final class NeighborItemTargets {
 	}
 
 	private void rebuild(@Nullable ConfigInfo itemConfig, Direction facing) {
+		if (cachedFacing != null && cachedFacing != facing) invalidate();
 		outputSides.clear();
 		cachedFacing = facing;
 		sidesValid = true;

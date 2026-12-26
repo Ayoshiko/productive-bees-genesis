@@ -11,8 +11,6 @@ import net.minecraft.network.Connection;
 import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.fml.config.ModConfig.Type;
 
-import java.util.HashSet;
-import java.util.Set;
 import java.util.concurrent.Executor;
 
 /** 世界或远端连接持有配置代际；配置回调不写入共享蜜蜂 NBT 或运行缓存。 */
@@ -24,9 +22,14 @@ public final class ServerConfigRuntime {
 	}
 
 	public static void beginServer(MinecraftServer server) {
+		Session session = new Session(server, server::execute, true);
 		synchronized (LOCK) {
-			current = new Session(server, server::execute, true);
+			current = session;
 			resetPublished();
+		}
+		// Forge 在 ServerAboutToStartEvent 前已加载 world/serverconfig；这些 ModConfigEvent 已早于会话创建。
+		if (ModConfig.areServerSpecsLoaded()) {
+			refreshSessionSnapshot(session, null, false, false);
 		}
 	}
 
@@ -35,14 +38,18 @@ public final class ServerConfigRuntime {
 		if (connection.isMemoryConnection()) {
 			return false;
 		}
+		Session session = new Session(connection, executor, false);
 		synchronized (LOCK) {
 			if (current != null && current.owner == connection) {
 				return false;
 			}
-			current = new Session(connection, executor, false);
+			current = session;
 			resetPublished();
-			return true;
 		}
+		if (ModConfig.areServerSpecsLoaded()) {
+			refreshSessionSnapshot(session, null, false, false);
+		}
+		return true;
 	}
 
 	/** 正常 FML 加载及启动监听器全部成功返回后，才发布首份配置。 */
@@ -97,29 +104,65 @@ public final class ServerConfigRuntime {
 			return;
 		}
 		Session session = current;
-		if (session == null || (!session.server && (!reloading || isFileConfig(config)))) {
+		if (session == null || (!session.server && isFileConfig(config))) {
 			return;
 		}
-		long revision;
 		BalanceConfig.Update previous;
 		synchronized (LOCK) {
 			if (current != session) {
 				return;
 			}
-			if (session.server && reloading && !session.received.contains(config.getSpec())) {
+			previous = session.prepared;
+		}
+		refreshSessionSnapshot(session, previous, reloading, false);
+	}
+
+	/**
+	 * 在单人世界中应用配置界面刚保存的服务端配置。
+	 * 配置界面直接调用 {@code ForgeConfigSpec.save()}，不会经过 ModConfigEvent，
+	 * 所以必须显式重新准备快照并交给世界主线程发布。
+	 *
+	 * <pre>{@code
+	 * ServerConfigRuntime.refreshSavedConfig(minecraft.getSingleplayerServer());
+	 * }</pre>
+	 *
+	 * @param server 当前单人世界的服务端；不匹配活动会话或配置未加载时不执行
+	 */
+	public static void refreshSavedConfig(MinecraftServer server) {
+		if (server == null) {
+			return;
+		}
+		server.execute(() -> refreshSavedConfigOnServer(server));
+	}
+
+	private static void refreshSavedConfigOnServer(MinecraftServer server) {
+		Session session;
+		BalanceConfig.Update previous;
+		synchronized (LOCK) {
+			session = current;
+			if (session == null || session.owner != server || !session.server
+					|| !ModConfig.areServerSpecsLoaded()) {
 				return;
 			}
-			session.received.add(config.getSpec());
-			if (session.received.size() != 3 || !ModConfig.areServerSpecsLoaded()) {
+			previous = session.prepared;
+		}
+		refreshSessionSnapshot(session, previous, true, true);
+	}
+
+	private static void refreshSessionSnapshot(
+			Session session, BalanceConfig.Update previous, boolean inheritNamedPreset,
+			boolean refreshCapacity) {
+		long revision;
+		synchronized (LOCK) {
+			if (current != session || !ModConfig.areServerSpecsLoaded()) {
 				return;
 			}
 			revision = ++session.revision;
-			previous = session.prepared;
 		}
 
-		// FML 已持有配置锁。自身 TOML 校正及保存留在回调，不能带会话锁调用 save。
+		// 初始加载早于会话创建；收到生命周期事件后统一读取完整配置并准备快照。
 		boolean changed = session.server && ModConfig.validateAndFixCrossFields();
-		BalanceConfig.Update balance = BalanceConfig.prepare(previous, reloading, session.server);
+		BalanceConfig.Update balance = BalanceConfig.prepare(previous, inheritNamedPreset, session.server);
 		changed |= balance.changed();
 		FactoryTierConfigSnapshot capacity = FactoryTierConfigSnapshot.from(ModConfig.SERVER);
 		BeeConfigApplier.Snapshot bees = BeeConfigApplier.captureOverrides();
@@ -131,7 +174,7 @@ public final class ServerConfigRuntime {
 				return;
 			}
 			session.prepared = balance;
-			if (session.capacity == null) {
+			if (session.capacity == null || refreshCapacity) {
 				session.capacity = capacity;
 			}
 			session.pending = new Snapshot(balance, session.capacity, bees, enabled, smelting);
@@ -141,7 +184,7 @@ public final class ServerConfigRuntime {
 		if (enqueue) {
 			session.executor.execute(() -> publish(session));
 		}
-		if (changed && current == session) {
+		if (changed && session.server && current == session) {
 			ModConfig.saveServerSpecs();
 		}
 	}
@@ -206,7 +249,6 @@ public final class ServerConfigRuntime {
 		private final Object owner;
 		private final Executor executor;
 		private final boolean server;
-		private final Set<Object> received = new HashSet<>();
 		private long revision;
 		private boolean scheduled;
 		private boolean ready;

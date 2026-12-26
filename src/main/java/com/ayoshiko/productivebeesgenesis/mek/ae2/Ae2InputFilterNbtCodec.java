@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.mek.ae2;
 
+import com.ayoshiko.productivebeesgenesis.network.NetworkSecurityConstants;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -43,12 +44,18 @@ final class Ae2InputFilterNbtCodec {
 		}
 		if (!(tag.get("entries") instanceof ListTag entries) || entries.isEmpty()) return true;
 		if (entries.size() > Ae2InputFilter.getMaxFilterSlots()) return false;
-		if (entries.getElementType() == Tag.TAG_STRING) return true;
+		if (entries.getElementType() == Tag.TAG_STRING) {
+			for (Tag entry : entries) {
+				if (entry.getAsString().length() > NetworkSecurityConstants.MAX_FILTER_ENTRY_LENGTH) return false;
+			}
+			return true;
+		}
 		if (entries.getElementType() != Tag.TAG_COMPOUND) return false;
 		boolean[] occupied = new boolean[Ae2InputFilter.getMaxFilterSlots()];
 		for (Tag raw : entries) {
 			CompoundTag entry = (CompoundTag) raw;
 			if (!hasInteger(entry, "i") || !entry.contains("v", Tag.TAG_STRING)
+					|| entry.getString("v").length() > NetworkSecurityConstants.MAX_FILTER_ENTRY_LENGTH
 					|| !optionalInteger(entry, "a", 0, Long.MAX_VALUE)
 					|| !optionalInteger(entry, "r", 0, Long.MAX_VALUE)
 					|| !optionalInteger(entry, "u", 0, 1) || !optionalInteger(entry, "n", 0, 1)) return false;

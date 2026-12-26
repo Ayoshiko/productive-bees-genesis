@@ -28,6 +28,8 @@ import org.jetbrains.annotations.Nullable;
 	 */
 public final class BeeNbtHelper {
 	private static final String ATTRIBUTE_TRANSLATION_PREFIX = "productivebees.information.attribute.";
+	private static final String ATTACHMENTS = "neoforge:attachments";
+	private static final String ATTRIBUTE_HANDLER = "productivebees:attributes_handler";
 
 	/** 工具类禁止实例化 */
 	private BeeNbtHelper() {
@@ -37,13 +39,43 @@ public final class BeeNbtHelper {
 	public static String geneName(@Nullable CompoundTag bee, String gene) {
 		if (bee == null) return "";
 		String key = "bee_" + gene;
-		if (bee.contains(key, Tag.TAG_INT)) {
+		if (bee.contains(key, Tag.TAG_ANY_NUMERIC)) {
 			var values = BeeAttributes.keyMap.get(BeeAttributes.getAttributeByName(gene));
 			String translation = values == null ? "" : values.getOrDefault(bee.getInt(key), "");
 			return translation.startsWith(ATTRIBUTE_TRANSLATION_PREFIX)
 					? translation.substring(ATTRIBUTE_TRANSLATION_PREFIX.length()) : translation;
 		}
-		return bee.getCompound("neoforge:attachments").getCompound("productivebees:attributes_handler").getString(key);
+		if (!bee.contains(ATTACHMENTS, Tag.TAG_COMPOUND)) return "";
+		return bee.getCompound(ATTACHMENTS).getCompound(ATTRIBUTE_HANDLER).getString(key);
+	}
+
+	/** 采样和自动喂食都按 PB 12 注册的属性取值解析。原生数值优先于导入的属性名。 */
+	static int geneValue(CompoundTag bee, GeneAttribute attribute) {
+		String key = "bee_" + attribute.key;
+		if (bee.contains(key, Tag.TAG_ANY_NUMERIC)) {
+			int value = bee.getInt(key);
+			return value >= 0 && value <= attribute.maxValue ? value : attribute.defaultValue;
+		}
+		if (!bee.contains(ATTACHMENTS, Tag.TAG_COMPOUND)) return attribute.defaultValue;
+		String name = bee.getCompound(ATTACHMENTS).getCompound(ATTRIBUTE_HANDLER).getString(key);
+		if (name.isEmpty()) return attribute.defaultValue;
+		String translation = ATTRIBUTE_TRANSLATION_PREFIX + name;
+		var values = BeeAttributes.keyMap.get(attribute.beeAttribute);
+		for (int value = 0; value <= attribute.maxValue; value++) {
+			if (translation.equals(values.get(value))) return value;
+		}
+		return attribute.defaultValue;
+	}
+
+	/** PB 12 加载实体时只读根数值，缺少 bee_productivity 会重置整组属性。只在私有副本上补齐。 */
+	static void restoreImportedGenes(CompoundTag copy) {
+		if (!copy.contains(ATTACHMENTS, Tag.TAG_COMPOUND)
+				|| copy.getCompound(ATTACHMENTS).getCompound(ATTRIBUTE_HANDLER).isEmpty()) return;
+		for (GeneAttribute attribute : GeneAttribute.values()) {
+			if (attribute == GeneAttribute.TYPE) continue;
+			String key = "bee_" + attribute.key;
+			if (!copy.contains(key, Tag.TAG_ANY_NUMERIC)) copy.putInt(key, geneValue(copy, attribute));
+		}
 	}
 
 	/**

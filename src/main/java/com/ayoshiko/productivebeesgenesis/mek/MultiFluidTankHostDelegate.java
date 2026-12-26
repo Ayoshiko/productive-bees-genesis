@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
+import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
 import net.minecraft.nbt.Tag;
@@ -63,6 +64,16 @@ public final class MultiFluidTankHostDelegate {
 	public IExtendedFluidTank getFluidOutputTank() { return fluidOutputTank; }
 	public IFluidTankHolder getFluidOutputHolder() { return fluidOutputHolder; }
 	public int getFluidOutputTankCount() { return fluidOutputTankCount; }
+
+	/** 在活跃配方预留前统一释放已抽空的旧映射。 */
+	public void beginServerProcessingPass() {
+		if (!(fluidOutputHolder instanceof MultiFluidTankHolder holder)) {
+			fluidOutputTankCount = 1;
+			return;
+		}
+		fluidOutputTankCount = holder.getTankCount();
+		holder.beginServerProcessingPass();
+	}
 
 	/** @return 是否为客户端(level 为 null 时按服务端处理) */
 	private boolean isClientSide() {

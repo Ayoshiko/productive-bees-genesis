@@ -1,8 +1,9 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.Tag;
 import org.jetbrains.annotations.Nullable;
+
+import static com.ayoshiko.productivebeesgenesis.apiary.BeeNbtHelper.geneValue;
 
 /** Immutable snapshot of the integer attributes saved by ProductiveBee. */
 record GeneSampleProfile(int productivity, int endurance, int temper, int behavior, int weatherTolerance) {
@@ -10,9 +11,9 @@ record GeneSampleProfile(int productivity, int endurance, int temper, int behavi
 
     static GeneSampleProfile fromBeeData(@Nullable CompoundTag beeData) {
         if (beeData == null) return DEFAULT;
-        return new GeneSampleProfile(read(beeData, GeneAttribute.PRODUCTIVITY),
-                read(beeData, GeneAttribute.ENDURANCE), read(beeData, GeneAttribute.TEMPER),
-                read(beeData, GeneAttribute.BEHAVIOR), read(beeData, GeneAttribute.WEATHER_TOLERANCE));
+        return new GeneSampleProfile(geneValue(beeData, GeneAttribute.PRODUCTIVITY),
+                geneValue(beeData, GeneAttribute.ENDURANCE), geneValue(beeData, GeneAttribute.TEMPER),
+                geneValue(beeData, GeneAttribute.BEHAVIOR), geneValue(beeData, GeneAttribute.WEATHER_TOLERANCE));
     }
 
     int value(GeneAttribute attribute) {
@@ -24,12 +25,5 @@ record GeneSampleProfile(int productivity, int endurance, int temper, int behavi
             case WEATHER_TOLERANCE -> weatherTolerance;
             case TYPE -> throw new IllegalArgumentException("TYPE is represented by the bee registry key");
         };
-    }
-
-    private static int read(CompoundTag data, GeneAttribute attribute) {
-        String key = "bee_" + attribute.key;
-        if (!data.contains(key, Tag.TAG_ANY_NUMERIC)) return attribute.defaultValue;
-        int value = data.getInt(key);
-        return value >= 0 && value <= attribute.maxValue ? value : attribute.defaultValue;
     }
 }

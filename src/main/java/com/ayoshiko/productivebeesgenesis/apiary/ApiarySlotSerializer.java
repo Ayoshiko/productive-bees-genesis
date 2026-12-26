@@ -1,7 +1,5 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
-import net.minecraft.world.item.ItemStack;
-
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
 import mekanism.common.inventory.container.MekanismContainer;
 import mekanism.common.inventory.container.sync.SyncableBoolean;
@@ -11,14 +9,13 @@ import mekanism.common.inventory.container.sync.SyncableFloat;
 import mekanism.common.inventory.container.sync.SyncableInt;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.NbtAccounter;
-import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.Tag;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
 	 * 蜜蜂槽序列化器
@@ -27,32 +24,21 @@ import java.util.Set;
 	 * <ul>
 	 *   <li>{@link #saveBeeSlots} / {@link #loadBeeSlots} — 存档序列化/反序列化</li>
 	 *   <li>{@link #addContainerTrackers} — 容器追踪器同步蜜蜂状态到客户端</li>
-	 *   <li>{@link #serializeBeeData} / {@link #deserializeBeeData} — beeData 字节数组编解码（网络同步用）</li>
 	 * </ul>
 	 * <p>
 	 * 通过组合关系持有 {@link ApiarySlotManager} 引用，访问蜜蜂槽数组。
 	 * 无法完整解码的原标签由本实例保管，恢复前不写入新蜜蜂。
 	 * <p>
-	 * 线程安全：序列化在服务端主线程执行；网络同步的 dirty 检查基于数组 hashCode，
-	 * SyncableByteArray 内部保证同步线程安全。
+	 * 每个打开的菜单独立保管用于 Mekanism 数据同步的蜜蜂快照。
 	 */
 public class ApiarySlotSerializer {
 
 	/** NBT key — 蜜蜂槽数组（带模组前缀避免冲突） */
 	public static final String NBT_KEY_BEE_SLOTS = "productivebeesgenesis_apiary_bee_slots";
 
-	/** 空槽位共享的空字节数组 — 不可变语义，客户端据此判断槽位为空 */
-	private static final byte[] EMPTY_BEE_DATA = new byte[0];
-
 	/** 所属槽位管理器 — 访问蜜蜂槽数组与数量 */
 	private final ApiarySlotManager manager;
 	private Tag invalidBeeSlots;
-
-	/** per-slot 序列化缓存 — beeData 引用未变时复用字节数组，避免每 gameTick 重复 NBT 压缩（v1.0.2） */
-	private byte[][] serializedBeeDataCache;
-
-	/** per-slot 缓存对应的 beeData 引用 — 引用相等即缓存命中 */
-	private CompoundTag[] serializedSourceCache;
 
 	/**
 	 * 构造蜜蜂槽序列化器
@@ -89,8 +75,9 @@ public class ApiarySlotSerializer {
 			// 保存绝对槽位索引：列表会跳过空槽压缩存储，加载时按索引还原
 			// 修复：selectedBeeSlot 等绝对索引在压缩/还原后不再错位
 			slotNbt.putInt("slot_index", i);
-			if (slot.getBeeData() != null) {
-				slotNbt.put("entity_data", slot.getBeeData());
+			CompoundTag beeData = slot.getBeeData();
+			if (beeData != null) {
+				slotNbt.put("entity_data", beeData.copy());
 			}
 			slotNbt.putInt("ticks_in_hive", slot.getTicksInHive());
 			slotNbt.putInt("min_occupation_ticks", slot.getMinOccupationTicks());
@@ -224,27 +211,20 @@ public class ApiarySlotSerializer {
 	 *   <li>state（枚举 ordinal）— 状态灯渲染</li>
 	 *   <li>progress（float）— 进度条渲染</li>
 	 *   <li>hasNectar（boolean）— 状态灯渲染</li>
-	 *   <li>beeDataBytes（byte[]）— 蜜蜂完整 NBT，供客户端渲染蜜蜂实体、名称、tooltip</li>
+	 *   <li>beeData（ItemStack 标签）— 蜜蜂完整 NBT，供客户端渲染蜜蜂实体、名称、tooltip</li>
 	 *   <li>ticksInHive（int）— tooltip 进度显示</li>
 	 *   <li>minOccupationTicks（int）— tooltip 进度显示</li>
 	 * </ul>
 	 * <p>
-	 * beeData 通过 SyncableByteArray 同步其 NBT 字节数组形式，
-	 * dirty 检查基于数组 hashCode，仅在蜜蜂装入/取出时触发同步。
+	 * Mekanism 10.4 使用 SyncableItemStack 传输标签。只有蜂槽变化时才复制完整 NBT。
 	 *
 	 * @param container 待注册追踪器的容器
 	 */
 	void addContainerTrackers(MekanismContainer container) {
 		BeeSlot[] beeSlots = manager.getBeeSlots();
 		int beeSlotCount = manager.getBeeSlotCount();
-		// 惰性初始化 per-slot 序列化缓存（tracker 注册仅在 GUI 打开时执行）
-		if (serializedBeeDataCache == null || serializedBeeDataCache.length != beeSlotCount) {
-			serializedBeeDataCache = new byte[beeSlotCount][];
-			serializedSourceCache = new CompoundTag[beeSlotCount];
-		}
 		for (int i = 0; i < beeSlotCount; i++) {
 			final BeeSlot slot = beeSlots[i];
-			final int slotIndex = i;
 			BeeProgressSyncState progressSync = new BeeProgressSyncState(slot,
 					() -> manager.getLevel() == null ? 0L : manager.getLevel().getGameTime());
 			// 状态枚举 — 通过 ordinal 同步
@@ -264,21 +244,7 @@ public class ApiarySlotSerializer {
 					slot::hasNectar,
 					slot::setHasNectar
 			));
-			// 蜜蜂完整 NBT（字节数组形式）— 供客户端渲染蜜蜂实体、名称、tooltip
-			// v1.0.2：SyncableByteArray 的 dirty 检查每 gameTick 调用 getter，
-			// 原实现每 tick 每 slot 执行一次 NbtIo.writeCompressed（49 槽工厂蜂箱
-			// = 每 gameTick 49 次 NBT 压缩序列化 + 全数组 hashCode）。
-			// BeeSlot 仅在蜜蜂实质变化时更新 beeData 引用，引用相等即复用缓存，
-			// 序列化次数从 每 tick×N 降为 仅蜜蜂变化时。
-			container.track(SyncableItemStack.create(
-					() -> {
-						ItemStack sync = new ItemStack(net.minecraft.world.item.Items.PAPER);
-						CompoundTag data = slot.getBeeData();
-						sync.setTag(data == null ? null : data.copy());
-						return sync;
-					},
-					stack -> slot.setBeeData(stack.getTag() == null ? null : stack.getTag().copy())
-			));
+			container.track(beeDataTracker(slot));
 			// 已居住 tick 数 — tooltip 进度显示
 			container.track(SyncableInt.create(
 					progressSync::ticks,
@@ -293,82 +259,29 @@ public class ApiarySlotSerializer {
 	}
 
 	/**
-	 * 带引用缓存的 beeData 序列化（网络同步 getter 专用，v1.0.2）
-	 * <br/>
-	 * {@code BeeSlot.setBeeData} 仅在蜜蜂实质变化（装入/取出/NBT 修改）时更新引用，
-	 * 因此引用相等即可安全复用上次序列化结果。空槽位返回共享的 {@link #EMPTY_BEE_DATA}。
-	 *
-	 * @param slotIndex 槽位索引（缓存数组下标）
-	 * @param slot      蜜蜂槽
-	 * @return 压缩后的字节数组（缓存实例，调用方不得修改）
+	 * 载体沿用现有的纸物品格式，空槽位也要发送无标签的纸，以便清空客户端上次查看的蜜蜂。
+	 * 普通变更由 setBeeData 替换引用，重载时的蜂种迁移则只替换原标签中的 type。
 	 */
-	private byte[] serializeBeeDataCached(int slotIndex, BeeSlot slot) {
-		CompoundTag beeData = slot.getBeeData();
-		if (beeData == null) {
-			serializedSourceCache[slotIndex] = null;
-			serializedBeeDataCache[slotIndex] = null;
-			return EMPTY_BEE_DATA;
-		}
-		if (beeData == serializedSourceCache[slotIndex]) {
-			return serializedBeeDataCache[slotIndex];
-		}
-		byte[] serialized = serializeBeeData(beeData);
-		serializedSourceCache[slotIndex] = beeData;
-		serializedBeeDataCache[slotIndex] = serialized;
-		return serialized;
-	}
+	static SyncableItemStack beeDataTracker(BeeSlot slot) {
+		return SyncableItemStack.create(new Supplier<>() {
+			private CompoundTag source;
+			private Tag sourceType;
+			private ItemStack snapshot;
 
-	/**
-	 * 将 beeData 序列化为字节数组（用于网络同步）
-	 * <br/>
-	 * 使用 NbtIo 压缩写入，空数据返回共享空数组（长度为0），客户端据此判断槽位为空。
-	 *
-	 * @param beeData 蜜蜂 NBT 数据
-	 * @return 压缩后的字节数组，空数据返回共享空数组（不可变语义）
-	 */
-	private static byte[] serializeBeeData(CompoundTag beeData) {
-		if (beeData == null) return EMPTY_BEE_DATA;
-		try {
-			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-			NbtIo.writeCompressed(beeData, baos);
-			return baos.toByteArray();
-		} catch (Exception e) {
-			// DevLog 节流日志便于排查（网络同步路径，避免刷屏）
-			DevLog.warn("nbt_serialize", "序列化 beeData 失败: {}", e.toString());
-			return EMPTY_BEE_DATA;
-		}
-	}
-
-	/**
-	 * 从字节数组反序列化 beeData（用于网络同步）
-	 * <br/>
-	 * 使用 NbtIo 压缩读取，空数组返回 null（表示空槽位）。
-	 * <p>
-	 * 安全限制：使用 {@link NbtAccounter#create(long)} 设置 64KB 堆上限，
-	 * 防止恶意或损坏的网络数据包构造超大 NBT 导致 OOM。
-	 * 超出上限时抛出 RuntimeException，由 catch 块统一处理。
-	 *
-	 * @param bytes 压缩字节数组
-	 * @return 蜜蜂 NBT 数据，空数组返回 null
-	 */
-	private static CompoundTag deserializeBeeData(byte[] bytes) {
-		if (bytes == null || bytes.length == 0) return null;
-		try {
-			ByteArrayInputStream bais = new ByteArrayInputStream(bytes);
-			// 限制 NBT 解压堆内存为 64KB，防止恶意数据导致 OOM
-			try (java.io.DataInputStream input = new java.io.DataInputStream(new java.util.zip.GZIPInputStream(bais))) {
-                return NbtIo.read(input, new NbtAccounter(65536L));
-            }
-		} catch (RuntimeException e) {
-			// 捕获 NbtAccounter 超限及反序列化异常，记录 WARN 并返回 null 避免崩溃
-			// DevLog 节流日志便于排查（网络同步路径，避免恶意客户端刷屏）
-			DevLog.warn("nbt_serialize", "反序列化 beeData 失败（可能超过 64KB 上限）: {}", e.toString());
-			return null;
-		} catch (Exception e) {
-			// DevLog 节流日志便于排查（网络同步路径，避免恶意客户端刷屏）
-			DevLog.warn("nbt_serialize", "反序列化 beeData 失败: {}", e.toString());
-			return null;
-		}
+			@Override
+			public ItemStack get() {
+				CompoundTag data = slot.getBeeData();
+				Tag type = data == null ? null : data.get("type");
+				if (snapshot == null || source != data || sourceType != type) {
+					ItemStack next = new ItemStack(Items.PAPER);
+					if (data != null) next.setTag(data.copy());
+					snapshot = next;
+					source = data;
+					sourceType = type;
+				}
+				return snapshot;
+			}
+		}, stack -> slot.setBeeData(stack.getTag() == null ? null : stack.getTag().copy()));
 	}
 
 	/**

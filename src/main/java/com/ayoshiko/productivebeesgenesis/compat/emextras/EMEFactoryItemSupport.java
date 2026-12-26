@@ -1,12 +1,13 @@
 package com.ayoshiko.productivebeesgenesis.compat.emextras;
 
-import io.github.masyumero.emextras.common.block.attribute.EMExtraAttributeFactoryType;
 import io.github.masyumero.emextras.common.block.attribute.EMExtraAttributeTier;
+import io.github.masyumero.emextras.common.content.blocktype.EMExtraMachine;
 import io.github.masyumero.emextras.common.tier.EMExtraFactoryTier;
 import mekanism.api.text.EnumColor;
 import mekanism.api.text.TextComponentUtil;
 import mekanism.common.MekanismLang;
 import mekanism.common.block.attribute.Attribute;
+import mekanism.common.block.attribute.AttributeFactoryType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.world.level.block.Block;
@@ -21,7 +22,8 @@ public final class EMEFactoryItemSupport {
 	}
 
 	public static boolean hasFactoryType(Block block) {
-		return Attribute.has(block, EMExtraAttributeFactoryType.class);
+		return Attribute.has(block, EMExtraAttributeTier.class)
+				&& Attribute.has(block, AttributeFactoryType.class);
 	}
 
 	@Nullable
@@ -33,7 +35,8 @@ public final class EMEFactoryItemSupport {
 	}
 
 	public static boolean appendFactoryType(Block block, List<Component> tooltip) {
-		EMExtraAttributeFactoryType factoryType = Attribute.get(block, EMExtraAttributeFactoryType.class);
+		if (!Attribute.has(block, EMExtraAttributeTier.class)) return false;
+		AttributeFactoryType factoryType = Attribute.get(block, AttributeFactoryType.class);
 		if (factoryType == null) return false;
 		tooltip.add(MekanismLang.FACTORY_TYPE.translateColored(
 				EnumColor.INDIGO, EnumColor.GRAY, factoryType.getFactoryType()));

@@ -9,18 +9,15 @@ import mekanism.common.tile.component.config.ConfigInfo;
 import mekanism.common.tile.component.config.DataType;
 import mekanism.common.tile.interfaces.ISideConfiguration;
 import net.minecraft.core.Direction;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.fluids.capability.IFluidHandler;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
-import java.util.Map;
 
-/** 缓存流体输出方向与相邻能力，避免原版弹出器每刻重建映射和目标列表。 */
+/** 缓存流体输出方向，交接期间使用邻居提供的 Forge 能力凭据判断失效。 */
 public final class NeighborFluidTargets {
 
 	private final TileEntityMekanism tile;
@@ -46,13 +43,14 @@ public final class NeighborFluidTargets {
 
 	@Nullable
 	public IFluidHandler handler(Direction side) {
-		Level level = tile.getLevel();
-		if (!(level instanceof ServerLevel serverLevel)) return null;
-		var neighborPos = tile.getBlockPos().relative(side);
-		if (!serverLevel.hasChunkAt(neighborPos)) return null;
-		BlockEntity neighbor = serverLevel.getBlockEntity(neighborPos);
-		return neighbor == null ? null : neighbor.getCapability(
-				ForgeCapabilities.FLUID_HANDLER, side.getOpposite()).orElse(null);
+		return capability(side).orElse(null);
+	}
+
+	LazyOptional<IFluidHandler> capability(Direction side) {
+		if (tile.isRemoved()) return LazyOptional.empty();
+		BlockEntity neighbor = LoadedBlockEntities.get(tile.getLevel(), tile.getBlockPos().relative(side));
+		return neighbor == null ? LazyOptional.empty() : neighbor.getCapability(
+				ForgeCapabilities.FLUID_HANDLER, side.getOpposite());
 	}
 
 	private void rebuild(@Nullable ConfigInfo fluidConfig, Direction facing) {

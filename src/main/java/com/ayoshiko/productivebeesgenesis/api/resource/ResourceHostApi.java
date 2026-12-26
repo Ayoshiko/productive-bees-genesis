@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.api.resource;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.logistics.LoadedBlockEntities;
 import com.ayoshiko.productivebeesgenesis.resource.*;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
@@ -298,9 +299,8 @@ public final class ResourceHostApi {
 
 	private static ServerLevel checkEntity(BlockEntity host) {
 		Objects.requireNonNull(host);
-		if (!(host.getLevel() instanceof ServerLevel level) || !level.getServer().isSameThread()
-				|| host.isRemoved() || !level.getChunkSource().hasChunk(host.getBlockPos().getX() >> 4, host.getBlockPos().getZ() >> 4)
-				|| level.getBlockEntity(host.getBlockPos()) != host || !ResourceHiveHost.supports(host)) {
+		if (!(host.getLevel() instanceof ServerLevel level) || LoadedBlockEntities.get(level, host.getBlockPos()) != host
+				|| !ResourceHiveHost.supports(host)) {
 			throw new IllegalStateException("Resource host is not the current server entity");
 		}
 		return level;

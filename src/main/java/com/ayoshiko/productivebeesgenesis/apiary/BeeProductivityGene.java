@@ -6,7 +6,7 @@ import org.jetbrains.annotations.Nullable;
 /**
  * Productive Bees 生产力基因的 NBT 解析与产量换算。
  * <p>
- * PB 将生产力序列化为 {@code bee_productivity=productivity.*}，等级值依次为 0 到 3。
+ * PB 12 将生产力序列化为根标签 {@code bee_productivity}，等级值依次为 0 到 3。
  * 原版高级蜂箱在每个配方产物栈生成后应用基因加成，因此该公式按单个原始产物栈计算。
  */
 public final class BeeProductivityGene {
@@ -31,7 +31,7 @@ public final class BeeProductivityGene {
 	}
 
 	/**
-	 * 将 PB 序列化名称转换为 {@code GeneValue#getValue()} 对应的等级。
+	 * 将 PB 属性名称转换为生产力等级，兼容使用字符串名称的导入快照。
 	 *
 	 * @param serializedName PB 生产力基因序列化名称
 	 * @return 生产力等级 0 到 3；未知值返回 0

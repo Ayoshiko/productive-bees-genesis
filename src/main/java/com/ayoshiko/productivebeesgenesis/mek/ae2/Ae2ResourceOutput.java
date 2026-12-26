@@ -8,6 +8,7 @@ import appeng.api.storage.MEStorage;
 import appeng.capabilities.Capabilities;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.api.resource.ResourceHostApi;
+import com.ayoshiko.productivebeesgenesis.logistics.LoadedBlockEntities;
 import com.ayoshiko.productivebeesgenesis.port.RegisterCapabilitiesEvent;
 import com.ayoshiko.productivebeesgenesis.resource.*;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
@@ -95,8 +96,7 @@ public final class Ae2ResourceOutput implements IInWorldGridNodeHost {
 
 	private BlockEntity sourceHost() {
 		if (machineHost == null) return port.sourceHost();
-		return machineHost.getLevel() instanceof ServerLevel level && !machineHost.isRemoved()
-				&& level.getBlockEntity(machineHost.getBlockPos()) == machineHost ? machineHost : null;
+		return LoadedBlockEntities.get(machineHost.getLevel(), machineHost.getBlockPos()) == machineHost ? machineHost : null;
 	}
 
 	private boolean enabled(ResourceHiveHost state) {

@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.resource;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredInputSlot;
+import com.ayoshiko.productivebeesgenesis.logistics.LoadedBlockEntities;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import cy.jdkdigital.productivebees.common.block.entity.AdvancedBeehiveBlockEntity;
 import cy.jdkdigital.productivebees.common.block.entity.AdvancedBeehiveBlockEntityAbstract;
@@ -184,8 +185,7 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 	/** 只在实际资源配方命中后调用；沿用机器安全拥有者，不要求额外放置接口。 */
 	public static ResourceHiveHost ensureMechanical(BlockEntity host) {
 		if (!(host instanceof TileEntityMekApiary || isMekCentrifuge(host))
-				|| !(host.getLevel() instanceof ServerLevel level) || !level.getServer().isSameThread()
-				|| host.isRemoved() || level.getBlockEntity(host.getBlockPos()) != host) return null;
+				|| !(host.getLevel() instanceof ServerLevel level) || !isLoadedHost(level, host)) return null;
 		var state = com.ayoshiko.productivebeesgenesis.port.ForgeResourceHostState.get(host);
 		if (state.preservedInvalid != null) return state;
 		if (state.reference != null) {
@@ -297,8 +297,7 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 
 	/** 受信任的服务器入口绑定；玩家身份、权限和距离须由实际交互入口先验证。 */
 	public static ResourceAccount.Reference bind(BlockEntity host, UUID owner, long capacity) {
-		if (capacity < 1 || !(host.getLevel() instanceof ServerLevel level) || host.isRemoved()
-				|| level.getBlockEntity(host.getBlockPos()) != host
+		if (capacity < 1 || !(host.getLevel() instanceof ServerLevel level) || !isLoadedHost(level, host)
 				|| !ready(host)) {
 			throw new IllegalStateException("PB resource host is not ready");
 		}
@@ -319,8 +318,7 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 	/** 把托管账户认领到实际蜂箱；仅引用迁移，不在方块或物品中复制资源。 */
 	public static ResourceAccount.Reference claim(BlockEntity host, UUID owner,
 			ResourceAccount.Reference source) {
-		if (!(host.getLevel() instanceof ServerLevel level) || host.isRemoved()
-				|| level.getBlockEntity(host.getBlockPos()) != host
+		if (!(host.getLevel() instanceof ServerLevel level) || !isLoadedHost(level, host)
 				|| !ready(host)) {
 			throw new IllegalStateException("PB resource host is not ready");
 		}
@@ -388,8 +386,7 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 					|| previous == target || !previous.isRemoved()
 					|| previous.getLevel() != target.getLevel()
 					|| !previous.getBlockPos().equals(target.getBlockPos())
-					|| !(target.getLevel() instanceof ServerLevel level) || target.isRemoved()
-					|| level.getBlockEntity(target.getBlockPos()) != target) {
+					|| !(target.getLevel() instanceof ServerLevel level) || !isLoadedHost(level, target)) {
 				throw new IllegalStateException("Invalid or already used resource upgrade");
 			}
             if (original == null) {
@@ -430,8 +427,7 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 		if (state == null) return true;
 		if (state.preservedInvalid != null) return false;
 		if (state.reference == null) return true;
-		if (!(host.getLevel() instanceof ServerLevel level) || host.isRemoved()
-				|| level.getBlockEntity(host.getBlockPos()) != host) return false;
+		if (!(host.getLevel() instanceof ServerLevel level) || !isLoadedHost(level, host)) return false;
 		var account = ResourceRuntime.accounts(level.getServer()).accounts().find(state.reference.sourceId());
 		return account != null && account.reference().equals(state.reference)
 				&& java.util.Objects.equals(account.binding(), binding(host)) && account.canRelocate(state.reference);
@@ -492,10 +488,15 @@ public final class ResourceHiveHost implements INBTSerializable<CompoundTag> {
 		}
 	}
 
+	/** 服务器端输出轮询不得通过 Level.getBlockEntity 为即将卸载的区块续加 UNKNOWN 票据。 */
+	static boolean isLoadedHost(ServerLevel level, BlockEntity host) {
+		return !host.isRemoved() && LoadedBlockEntities.get(level, host.getBlockPos()) == host;
+	}
+
 	/** 按真实方块实体与代际验证引用；卸载旧对象不再可用。 */
 	public ResourceAccount account(BlockEntity host) {
 		if (preservedInvalid != null || reference == null || !(host.getLevel() instanceof ServerLevel level)
-				|| host.isRemoved() || level.getBlockEntity(host.getBlockPos()) != host) {
+				|| !isLoadedHost(level, host)) {
 			throw new IllegalStateException("Invalid PB resource host reference");
 		}
 		var dimension = level.dimension().location();

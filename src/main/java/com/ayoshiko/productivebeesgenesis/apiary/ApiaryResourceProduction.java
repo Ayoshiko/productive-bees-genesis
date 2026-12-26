@@ -35,13 +35,24 @@ final class ApiaryResourceProduction {
 
     static Prepared prepare(TileEntityMekApiary tile, PbResourceCatalog.Spec spec,
             ApiaryUpgradeHandler upgrades, BeeSlot slot, int index, ResourceLocation type, Prepared previous) {
-        return prepare(tile, spec, upgrades, slot, index, type, previous, ApiaryBatchUpgradeSnapshot.capture(tile, upgrades),
-                tile.getFeederSlotManager().getFlowerCacheVersion());
+        boolean[] eligible = new boolean[1];
+        Prepared prepared = prepare(tile, spec, upgrades, slot, index, type, previous, eligible, 0,
+                ApiaryBatchUpgradeSnapshot.capture(tile, upgrades), tile.getFeederSlotManager().getFlowerCacheVersion());
+        return eligible[0] ? prepared : null;
     }
 
     static Prepared prepare(TileEntityMekApiary tile, PbResourceCatalog.Spec spec,
             ApiaryUpgradeHandler upgrades, BeeSlot slot, int index, ResourceLocation type, Prepared previous,
             ApiaryBatchUpgradeSnapshot snapshot, int flowerVersion) {
+		boolean[] eligible = new boolean[1];
+		Prepared prepared = prepare(tile, spec, upgrades, slot, index, type, previous, eligible, 0, snapshot, flowerVersion);
+		return eligible[0] ? prepared : null;
+	}
+
+	static Prepared prepare(TileEntityMekApiary tile, PbResourceCatalog.Spec spec,
+			ApiaryUpgradeHandler upgrades, BeeSlot slot, int index, ResourceLocation type, Prepared previous,
+			boolean[] eligible, int eligibilityIndex, ApiaryBatchUpgradeSnapshot snapshot, int flowerVersion) {
+		eligible[eligibilityIndex] = false;
 		if (!spec.validForMechanical() || slot.getBeeData() == null) {
 			slot.setState(BeeState.WAITING_RESOURCE);
 			return null;
@@ -53,25 +64,25 @@ final class ApiaryResourceProduction {
 			slot.setState(BeeState.WAITING_RESOURCE);
 			return null;
 		}
+		Prepared prepared = reuse ? previous : null;
 		ResourceHiveHost host = null;
         try {
 			host = ResourceHiveHost.ensureMechanical(tile);
 			if (host == null) {
 				slot.setState(BeeState.WAITING_RESOURCE);
-				return null;
+				return prepared;
 			}
 			host.productionMonitor().observe(index, spec.outputs(), ResourceProductionSnapshot.State.WAITING_RESOURCE,
 					tile.getLevel().getGameTime());
             var account = host.account(tile);
 			if (!account.canExtract(host.reference()) || account.laneSuspended(index)) {
 				slot.setState(BeeState.WAITING_RESOURCE);
-				return null;
+				return prepared;
 			}
-            Prepared prepared = previous;
             if (!reuse) {
-                var plan = new ResourceRollPlan(spec.outputs(), upgrades.getProductivityMultiplier(), slot.getProductivityLevel(), 0);
-                var mixed = (spec.mixed() || spec.conversions() || spec.dynamic() || upgrades.getGeneSamplerCount() > 0) && tile.getLevel() instanceof ServerLevel level
-                        ? new ApiaryMixedProduction(tile, level, type, spec, upgrades, slot) : null;
+                var plan = new ResourceRollPlan(spec.outputs(), snapshot.productivityMultiplier(), slot.getProductivityLevel(), 0);
+                var mixed = (spec.mixed() || spec.conversions() || spec.dynamic() || snapshot.geneSamplerCount() > 0) && tile.getLevel() instanceof ServerLevel level
+                        ? new ApiaryMixedProduction(tile, level, type, spec, snapshot, slot) : null;
                 prepared = new Prepared(plan, mixed, slot.getBeeData(), snapshot,
                         flowerVersion, ProductiveBeesGenesis.RECIPE_VERSION.get());
             }
@@ -81,18 +92,19 @@ final class ApiaryResourceProduction {
 				slot.setState(BeeState.WAITING_OUTPUT);
 				host.productionMonitor().observe(index, spec.outputs(), ResourceProductionSnapshot.State.WAITING_OUTPUT,
 						tile.getLevel().getGameTime());
-				return null;
+				return prepared;
 			}
 			if (!singleCycle.isEmpty() && !host.fitsExact(account, singleCycle)) {
 				slot.setState(BeeState.WAITING_RESOURCE);
-				return null;
+				return prepared;
 			}
             host.productionMonitor().observe(index, spec.outputs(), ResourceProductionSnapshot.State.WAITING_WORK,
                     tile.getLevel().getGameTime());
+			eligible[eligibilityIndex] = true;
             return prepared;
 		} catch (RuntimeException | LinkageError failure) {
 			preparationFailure(tile, host, slot, index, type, spec, failure);
-			return null;
+			return reuse ? previous : null;
 		}
     }
 
@@ -115,8 +127,9 @@ final class ApiaryResourceProduction {
 		try {
 			account = host.account(tile);
 			if (!account.canExtract(host.reference()) || account.laneSuspended(index)) return BeeState.WAITING_RESOURCE;
-			if (tile.getProduceProcessor().production.hasInvalidData()) return BeeState.PRODUCTION_SUSPENDED;
-			if (tile.getProduceProcessor().production.hasFrozen()) return BeeState.WAITING_FROZEN_OUTPUT;
+			var processor = tile.getProduceProcessor();
+			if (processor.production.hasInvalidData()) return BeeState.PRODUCTION_SUSPENDED;
+			if (processor.production.hasFrozen()) return processor.outputWaitState();
 			int stack = upgrades.getStackProductionCount();
 			if (stack < 1) throw new IllegalArgumentException("Invalid STACK multiplier");
 			if (prepared == null || !prepared.valid(snapshot, tile.getFeederSlotManager().getFlowerCacheVersion(), slot))
@@ -154,7 +167,7 @@ final class ApiaryResourceProduction {
 			if (progress.advancedTicks() == 0 && progress.completedCycles() == 0) return BeeState.WAITING_ENERGY;
 			long cost = Math.multiplyExact(energyPerTick, progress.advancedTicks());
 			if (cost < 0 || cost > Math.max(0, ForgeEnergyUnits.toFe(energy.getEnergy()) - legacyEnergyReserved)
-					|| com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits.extractFe(energy,cost,Action.SIMULATE,AutomationType.INTERNAL) != cost) {
+					|| ForgeEnergyUnits.extractFe(energy, cost, Action.SIMULATE, AutomationType.INTERNAL) != cost) {
 				return BeeState.WAITING_ENERGY;
 			}
 			long count = Math.multiplyExact(progress.completedCycles(), stack);
@@ -164,7 +177,7 @@ final class ApiaryResourceProduction {
 				if (flower.occupiesCycle()) count--;
 			}
 			var maximum = count == 0 ? perCycle : plan.maximumExact(count);
-			var sampled = plan.sampleWithRolls(count, seed);
+			var sampled = plan.samplePrepared(count, seed, maximum);
 			var result = sampled.exactAmounts();
 			var local = mixed == null ? null : mixed.sample(count, sampled.rolls(), level.getRandom().nextLong(),
 					flower == null ? java.util.List.of() : flower.output());

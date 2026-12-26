@@ -1,2 +1,2 @@
-/** Industrial Foregoing Souls 的可选原生能力；所有入口均由核心 loader 守卫隔离。 */
+/** Forge 1.20.1 的 Industrial Foregoing Souls 基座和管网输出。 */
 package com.ayoshiko.productivebeesgenesis.resource.souls;

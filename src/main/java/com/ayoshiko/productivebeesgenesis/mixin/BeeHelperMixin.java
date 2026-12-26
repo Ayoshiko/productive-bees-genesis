@@ -3,13 +3,19 @@ package com.ayoshiko.productivebeesgenesis.mixin;
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.apiary.ItemStackMergeHelper;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerLifecycle;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
+import cy.jdkdigital.productivebees.common.recipe.BeeBreedingRecipe;
 import cy.jdkdigital.productivebees.common.recipe.BlockConversionRecipe;
 import cy.jdkdigital.productivebees.common.recipe.ItemConversionRecipe;
 import cy.jdkdigital.productivebees.util.BeeHelper;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.animal.Bee;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -153,11 +159,36 @@ public abstract class BeeHelperMixin {
 		return ItemStackMergeHelper.mergeStacks(source);
 	}
 
+	/** PB12 繁育室传入原始 ID，且同种繁殖配方在 matches 之后单独生成，需在两者之前检查父母。 */
+	@WrapMethod(method = "getBreedingRecipes(Lcy/jdkdigital/productivebees/util/BeeHelper$IdentifierInventory;"
+			+ "Lnet/minecraft/server/level/ServerLevel;)Ljava/util/List;", require = 1)
+	private static List<BeeBreedingRecipe> productivebeesgenesis$checkParents(BeeHelper.IdentifierInventory parents,
+			ServerLevel level, Operation<List<BeeBreedingRecipe>> original) {
+		String first = BeeDesignerIdentity.migrate(parents.getIdentifier(0));
+		String second = BeeDesignerIdentity.migrate(parents.getIdentifier(1));
+		if (productivebeesgenesis$breedingDisabled(first) || productivebeesgenesis$breedingDisabled(second)) {
+			return new ArrayList<>();
+		}
+		if (!first.equals(parents.getIdentifier(0)) || !second.equals(parents.getIdentifier(1))) {
+			parents = new BeeHelper.IdentifierInventory(first, second);
+		}
+		return original.call(parents, level);
+	}
+
+	@Unique
+	private static boolean productivebeesgenesis$breedingDisabled(String type) {
+		if (type == null || BeeDesignerIdentity.failure(type) != null) return true;
+		ResourceLocation bee = ResourceLocation.tryParse(type);
+		return bee == null || BeeDesignerLifecycle.deleted(bee) || MyriadCreationsEventHandler.isMyriadCreationsDisabled(bee);
+	}
+
 	@Inject(method = "getBeeProduce", at = @At("HEAD"), cancellable = true, remap = false)
-	private static void productivebeesgenesis$disabledMyriadProduce(Level level, Bee bee,
+	private static void productivebeesgenesis$holdDisabledProduce(Level level, Bee bee,
 			boolean hasCombBlockUpgrade, double modifier, CallbackInfoReturnable<List<ItemStack>> result) {
-		if (bee instanceof ConfigurableBee configurable
-				&& MyriadCreationsEventHandler.isMyriadCreationsDisabled(ResourceLocation.tryParse(configurable.getBeeType()))) {
+		if (!(bee instanceof ConfigurableBee configurable)) return;
+		String type = configurable.getBeeType();
+		if (BeeDesignerIdentity.failure(type) != null
+				|| MyriadCreationsEventHandler.isMyriadCreationsDisabled(ResourceLocation.tryParse(type))) {
 			result.setReturnValue(new ArrayList<>());
 		}
 	}

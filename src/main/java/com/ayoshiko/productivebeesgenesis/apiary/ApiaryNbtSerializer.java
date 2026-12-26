@@ -1,8 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
 import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
+import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
 import mekanism.common.inventory.slot.BasicInventorySlot;
 import mekanism.common.tile.component.ITileComponent;
 import mekanism.common.upgrade.IUpgradeData;
@@ -17,6 +19,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
 	 * 蜂箱 NBT 序列化器
@@ -135,26 +138,34 @@ class ApiaryNbtSerializer {
 		nbt.putBoolean(NBT_KEY_DIRECT_CONTAINER_OUTPUT, tile.isDirectContainerOutputEnabled());
 		nbt.putBoolean(NBT_KEY_FEEDER_CONVERSION, tile.isFeederConversionEnabled());
 		nbt.put(GeneTreatRestockState.NBT_KEY, tile.getGeneTreatRestock().save(provider));
-		// 修复 v14：序列化流体罐内容（非空时写入，避免空标签）
-		FluidStack fluid = tile.getFluidTank().getFluid();
-		FluidStack pendingTemplate = tile.getPendingHoneyFluidTemplate();
-		long pendingAmount = tile.getPendingHoneyFluidAmount();
 		if (invalidFluidData != null) {
 			nbt.put(NBT_KEY_APIARY_FLUID, invalidFluidData.copy());
-		} else if (!fluid.isEmpty() || pendingAmount > 0 && pendingTemplate != null && !pendingTemplate.isEmpty()) {
-			CompoundTag fluidNbt = new CompoundTag();
-			if (!fluid.isEmpty()) fluidNbt.put("Fluid", fluid.writeToNBT(new CompoundTag()));
-			if (pendingAmount > 0 && pendingTemplate != null && !pendingTemplate.isEmpty()) {
-				fluidNbt.putLong(NBT_KEY_PENDING_FLUID_AMOUNT, pendingAmount);
-				fluidNbt.put(NBT_KEY_PENDING_FLUID, pendingTemplate.writeToNBT(new CompoundTag()));
-			}
-			nbt.put(NBT_KEY_APIARY_FLUID, fluidNbt);
+		} else {
+			CompoundTag fluidNbt = saveFluidData();
+			if (!fluidNbt.isEmpty()) nbt.put(NBT_KEY_APIARY_FLUID, fluidNbt);
 		}
 		// F4: 序列化产物溢出缓冲区（非空时写入，向后兼容旧存档）
 		CompoundTag bufferTag = tile.getOutputBuffer().save(provider);
 		if (!bufferTag.isEmpty()) {
 			nbt.put(ApiaryOutputBuffer.nbtKey(), bufferTag);
 		}
+	}
+
+	private CompoundTag saveFluidData() {
+		CompoundTag data = new CompoundTag();
+		FluidStack fluid = tile.getFluidTank().getFluid();
+		// Forge 的 writeToNBT 会复用栈内部 Tag，罐的可变标签不能随快照流转。
+		if (!fluid.isEmpty()) data.put("Fluid", fluid.copy().writeToNBT(new CompoundTag()));
+		long pending = tile.getPendingHoneyFluidAmount();
+		if (pending > 0) {
+			// 这个 getter 已返回独立的单毫桶模板。
+			FluidStack template = tile.getPendingHoneyFluidTemplate();
+			if (template != null && !template.isEmpty()) {
+				data.putLong(NBT_KEY_PENDING_FLUID_AMOUNT, pending);
+				data.put(NBT_KEY_PENDING_FLUID, template.writeToNBT(new CompoundTag()));
+			}
+		}
+		return data;
 	}
 
 	/**
@@ -201,64 +212,118 @@ class ApiaryNbtSerializer {
 		if (nbt.contains(NBT_KEY_FEEDER_CONVERSION, Tag.TAG_BYTE)) {
 			tile.setFeederConversionEnabled(nbt.getBoolean(NBT_KEY_FEEDER_CONVERSION));
 		}
-		loadFluidData(nbt.get(NBT_KEY_APIARY_FLUID), provider);
-		// F4: 反序列化产物溢出缓冲区（向后兼容：旧存档无此字段时跳过）
-		if (nbt.contains(ApiaryOutputBuffer.nbtKey())) {
-			tile.getOutputBuffer().loadRaw(provider, nbt.get(ApiaryOutputBuffer.nbtKey()));
-		}
+		loadFluidData(nbt.get(NBT_KEY_APIARY_FLUID));
+		// 完整快照缺少积压字段也要重置恢复进度，避免沿用同一实例上一次核验的结果。
+		tile.getOutputBuffer().loadRaw(provider, nbt.get(ApiaryOutputBuffer.nbtKey()));
 		// 模块 3 Bug 1：反序列化镐子破坏/扳手拆卸冗余保存的槽位（向后兼容：旧存档无此键时跳过）
 		// 这些键仅由 saveCustomData 写入，存档加载时通常不存在，由 MEK ITEM_CONTAINER 接管恢复
 		loadDropSlotsFromNbt(nbt, provider);
 	}
 
-	private void loadFluidData(Tag raw, HolderLookup.Provider provider) {
+	private void loadFluidData(Tag raw) {
 		invalidFluidData = null;
 		tile.setPendingHoneyFluid(0L, null);
 		if (raw == null) return;
 		try {
+			// 放置物品时 Mekanism 也会恢复储罐。等加载结束后再拆分同一份超容量库存。
+			if (!restoreFluidData(raw, false)) invalidFluidData = raw.copy();
+		} catch (RuntimeException | LinkageError failure) {
+			invalidFluidData = raw.copy();
+			DevLog.warn("nbt_serialize", "蜂箱 {} 流体原始数据已保管，停止覆盖: {}", tile.getBlockPos(), failure.getMessage());
+		}
+	}
+
+	private boolean restoreFluidData(Tag raw, boolean afterLoad) {
+		var tank = tile.getFluidTank();
+		FluidStack stored = tank.getFluid();
+		long pending = 0;
+		FluidStack template = FluidStack.EMPTY;
+		if (raw == null) {
+			// 只有 Mekanism 原生库存的旧存档，或物品放置后才写入的储罐。
+			pending = tile.getPendingHoneyFluidAmount();
+			if (pending > 0) template = tile.getPendingHoneyFluidTemplate();
+		} else {
 			if (!(raw instanceof CompoundTag data)
-					|| !java.util.Set.of("Fluid", NBT_KEY_PENDING_FLUID_AMOUNT, NBT_KEY_PENDING_FLUID)
-							.containsAll(data.getAllKeys())) {
+					|| !Set.of("Fluid", NBT_KEY_PENDING_FLUID_AMOUNT, NBT_KEY_PENDING_FLUID).containsAll(data.getAllKeys())) {
 				throw new IllegalArgumentException("Invalid apiary fluid data");
 			}
-			FluidStack stored = FluidStack.EMPTY;
 			if (data.contains("Fluid")) {
-				if (!data.contains("Fluid", Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Invalid fluid stack");
-				stored = ForgeNbt.readFluid(data.getCompound("Fluid")).orElse(FluidStack.EMPTY);
-				if (stored.isEmpty() || stored.getAmount() > tile.getFluidTank().getCapacity()) {
-					throw new IllegalArgumentException("Unreadable or over-capacity fluid");
+				stored = readHoney(data, "Fluid");
+				if (!tank.isEmpty() && !ForgeFluidStacks.matches(tank.getFluid(), stored)) {
+					throw new IllegalStateException("Conflicting apiary tank snapshots");
 				}
 			}
-			long pending = 0;
-			FluidStack template = FluidStack.EMPTY;
 			if (data.contains(NBT_KEY_PENDING_FLUID_AMOUNT) || data.contains(NBT_KEY_PENDING_FLUID)) {
 				if (!data.contains(NBT_KEY_PENDING_FLUID_AMOUNT, Tag.TAG_LONG)
-						|| !data.contains(NBT_KEY_PENDING_FLUID, Tag.TAG_COMPOUND)
 						|| data.getLong(NBT_KEY_PENDING_FLUID_AMOUNT) <= 0) {
 					throw new IllegalArgumentException("Invalid pending fluid");
 				}
 				pending = data.getLong(NBT_KEY_PENDING_FLUID_AMOUNT);
-				template = FluidStack.loadFluidStackFromNBT(data.getCompound(NBT_KEY_PENDING_FLUID));
-				if (template.isEmpty()) throw new IllegalArgumentException("Unreadable pending fluid");
+				template = readHoney(data, NBT_KEY_PENDING_FLUID);
 			}
-			// 本字段是已有库存的兼容快照；全部成功后才恢复，不追加第二份。
-			if (!stored.isEmpty()) tile.getFluidTank().setStack(stored);
-			tile.setPendingHoneyFluid(pending, template);
-		} catch (RuntimeException e) {
-			invalidFluidData = raw.copy();
-			DevLog.warn("nbt_serialize", "蜂箱流体原始数据已保管，停止覆盖: {}", e.getMessage());
+		}
+		int excess = stored.getAmount() - tank.getCapacity();
+		if (excess > 0) {
+			if (!tank.isFluidValid(stored) || pending > 0 && !ForgeFluidStacks.isSameFluid(stored, template)) {
+				throw new IllegalArgumentException("Conflicting pending honey tags");
+			}
+			long combined = Math.addExact(pending, excess);
+			if (!afterLoad) {
+				if (tank.isEmpty()) return false;
+				// 物品可能在放置前取过液，首次服务端更新只拆分最终的罐内余量。
+				tile.setPendingHoneyFluid(pending, template);
+				return true;
+			}
+			verifyTankReceipt(stored);
+			pending = combined;
+			template = stored;
+			stored = ForgeFluidStacks.copyWithAmount(stored, tank.getCapacity());
+		}
+		// 本字段是已有库存的兼容快照；全部成功后才恢复，不追加第二份。
+		if (!stored.isEmpty() && !ForgeFluidStacks.matches(tank.getFluid(), stored)) tank.setStack(stored);
+		tile.setPendingHoneyFluid(pending, template);
+		return true;
+	}
+
+	private void verifyTankReceipt(FluidStack stored) {
+		OutputCustody custody = OutputCustody.of(tile);
+		if (custody.localOutputBlocked() || custody.localFluidBlocked(0)) {
+			custody.retryDecode(tile.getLevel().registryAccess());
+		}
+		if (!custody.localOutputBlocked() && custody.localFluidBlocked(0)) {
+			// 必须按拆分前的数量核验，未进入罐的余量仍归原记录。
+			custody.localFluid(0).verifyLocalFluidReceipt(() -> stored);
+		}
+		if (custody.localOutputBlocked() || custody.localFluidBlocked(0)) {
+			throw new IllegalStateException("Apiary fluid handoff is unresolved");
 		}
 	}
 
-	boolean hasInvalidFluidData() {
-		return invalidFluidData != null;
+	private FluidStack readHoney(CompoundTag data, String key) {
+		if (!(data.get(key) instanceof CompoundTag encoded) || !encoded.contains("FluidName", Tag.TAG_STRING)
+				|| !encoded.contains("Amount", Tag.TAG_INT) || encoded.contains("Tag") && !encoded.contains("Tag", Tag.TAG_COMPOUND)
+				|| !Set.of("FluidName", "Amount", "Tag").containsAll(encoded.getAllKeys())) {
+			throw new IllegalArgumentException("Invalid apiary fluid stack: " + key);
+		}
+		FluidStack stack = ForgeNbt.readFluid(encoded).orElseThrow();
+		if (!tile.getFluidTank().isFluidValid(stack)) throw new IllegalArgumentException("Invalid apiary honey: " + key);
+		return stack;
 	}
 
-	boolean retryInvalidFluidData(HolderLookup.Provider provider) {
-		if (invalidFluidData == null) return false;
-		Tag original = invalidFluidData.copy();
-		loadFluidData(original, provider);
-		if (invalidFluidData != null) return false;
+	boolean hasInvalidFluidData() {
+		var tank = tile.getFluidTank();
+		return invalidFluidData != null || tank.getFluidAmount() > tank.getCapacity();
+	}
+
+	boolean retryInvalidFluidData() {
+		if (!hasInvalidFluidData()) return false;
+		try {
+			restoreFluidData(invalidFluidData, true);
+		} catch (RuntimeException | LinkageError failure) {
+			DevLog.warn("nbt_serialize", "蜂箱 {} 流体恢复未完成，保留原始数据: {}", tile.getBlockPos(), failure.getMessage());
+			return false;
+		}
+		invalidFluidData = null;
 		tile.setChanged();
 		return true;
 	}
@@ -409,15 +474,7 @@ class ApiaryNbtSerializer {
 		CompoundTag pbUpgradeInputNbt = tile.getPbUpgradeInputSlot().serializeNBT();
 		CompoundTag pbUpgradeOutputNbt = tile.getPbUpgradeOutputSlot().serializeNBT();
 
-		CompoundTag fluidNbt = new CompoundTag();
-		FluidStack fluid = tile.getFluidTank().getFluid();
-		if (!fluid.isEmpty()) fluidNbt.put("Fluid", fluid.writeToNBT(new CompoundTag()));
-		FluidStack pendingTemplate = tile.getPendingHoneyFluidTemplate();
-		long pendingAmount = tile.getPendingHoneyFluidAmount();
-		if (pendingAmount > 0 && pendingTemplate != null && !pendingTemplate.isEmpty()) {
-			fluidNbt.putLong(NBT_KEY_PENDING_FLUID_AMOUNT, pendingAmount);
-			fluidNbt.put(NBT_KEY_PENDING_FLUID, pendingTemplate.writeToNBT(new CompoundTag()));
-		}
+		CompoundTag fluidNbt = saveFluidData();
 
 		// 蜂笼输出槽序列化（独立于产物输出槽）
 		CompoundTag cageOutSlotNbt = tile.getCageOutSlot().serializeNBT();
@@ -542,8 +599,8 @@ class ApiaryNbtSerializer {
 				tile.getOutputBuffer().load(provider, data.outputBufferNbt);
 			}
 			upgradeRecovery.stage("fluid");
-			loadFluidData(data.fluidNbt, provider);
-			if (data.invalidFluidData != null) loadFluidData(data.invalidFluidData, provider);
+			loadFluidData(data.fluidNbt);
+			if (data.invalidFluidData != null) loadFluidData(data.invalidFluidData);
 			upgradeRecovery.stage("cage_and_restock");
 			// 恢复蜂笼输出槽
 			tile.getCageOutSlot().deserializeNBT(data.cageOutSlotNbt);

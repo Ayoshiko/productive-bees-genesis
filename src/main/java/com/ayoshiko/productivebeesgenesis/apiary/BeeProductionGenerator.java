@@ -29,6 +29,15 @@ final class BeeProductionGenerator {
 	private final long[] reusableSingleFlowerCycleCounts = new long[BeeProductivityGene.VERY_HIGH + 1];
 	private int[] reusablePaidCounts = new int[0];
 
+	/** 预检和实际结算沿用同一流体规则，纯采样不触发默认蜂蜜。 */
+	static FluidStack fluidOutput(ResourceLocation type, Level level, boolean hasRecipeItems,
+			boolean multiFlower, boolean discard) {
+		if (discard || type == null || level == null) return FluidStack.EMPTY;
+		boolean hasProducts = hasRecipeItems || multiFlower || PBConstants.MYRIADCREATIONS_TYPE.equals(type)
+				|| level instanceof ServerLevel && PBConstants.WANNA_TYPE.equals(type);
+		return hasProducts ? BeeFluidOutputResolver.resolveFluidOutput(type, level) : FluidStack.EMPTY;
+	}
+
 	int[] generatedPaidCounts() {
 		return reusablePaidCounts;
 	}
@@ -196,9 +205,7 @@ final class BeeProductionGenerator {
 		// 基因采样批次复用固定数组，避免高等级工厂每个蜂种组创建 List/record/NBT 引用。
 		GeneSampler.SampleBatch geneSampleBatch = reusableGeneSampleBatch;
 		geneSampleBatch.clear();
-		// 机器级状态一律取自本轮 flush 共享快照（详见 ApiaryBatchUpgradeSnapshot）：
-		// 这些取值与蜂种分组无关，逐组查询会把 ApiaryUpgradeCache 的 AtomicLong
-		// 刷新计数放大 N 倍（N = 本轮分组数，混养时 N 可达槽位数）。
+		// 同轮混养的各蜂种共用升级快照。
 		int geneSamplerCount = upgrades.geneSamplerCount();
 		long[] productivityCounts = reusableProductivityCounts;
 		Arrays.fill(productivityCounts, 0L);
@@ -213,9 +220,8 @@ final class BeeProductionGenerator {
 		// BeeFluidOutputResolver 从离心配方推断流体类型：蜂蜜返回 FluidStack(honey, 250)，
 		// 非蜂蜜流体（如时间流体）返回 EMPTY，无配方返回蜂蜜（向后兼容）
 		// 仅基因采样不属于普通生产，不能触发无离心配方时的蜂蜜兜底。
-		boolean hasNativeProducts = !produceList.isEmpty() || multiFlowerBee || wannaBeeLevel != null || isMyriad;
-		FluidStack fluidTemplate = (nativeProduction && hasNativeProducts && !discardUselessByproducts && beeTypeKey != null && level != null)
-				? BeeFluidOutputResolver.resolveFluidOutput(beeTypeKey, level)
+		FluidStack fluidTemplate = nativeProduction
+				? fluidOutput(beeTypeKey, level, !produceList.isEmpty(), multiFlowerBee, discardUselessByproducts)
 				: FluidStack.EMPTY;
 
 		// Bug 3: 仅遍历当前组的槽位索引，避免混养时其他组槽位被错误处理

@@ -5,6 +5,7 @@ import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.IContentsListener;
 import mekanism.common.capabilities.fluid.BasicFluidTank;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraftforge.fluids.FluidStack;
 
 import java.util.function.BiPredicate;
@@ -22,6 +23,13 @@ public final class OutputFluidTank extends BasicFluidTank {
     }
 
     @Override
+    public CompoundTag serializeNBT() {
+        // Mekanism 10.4 直接写入 Forge 流体栈的可变 Tag，快照必须与活动库存隔离。
+        CompoundTag snapshot = super.serializeNBT();
+        return stored.getTag() == null ? snapshot : snapshot.copy();
+    }
+
+    @Override
     public FluidStack extract(int amount, Action action, AutomationType automationType) {
         externalExtraction = action.execute() && automationType == AutomationType.EXTERNAL;
         try {
@@ -29,6 +37,16 @@ public final class OutputFluidTank extends BasicFluidTank {
         } finally {
             externalExtraction = false;
         }
+    }
+
+    /** ME 汇总和模拟提取也须遵守当前罐的保管条件。 */
+    public boolean canExtractExternally() {
+        return canExtract.test(stored, AutomationType.EXTERNAL);
+    }
+
+    /** 仅在本机允许写入时使用罐内存量核对回执并回填余量。 */
+    public boolean canRecoverLocally() {
+        return canInsert.test(stored, AutomationType.INTERNAL);
     }
 
     /** ME 存储桥已核对身份与可提取位置；保留原来的无分配精确扣量。 */

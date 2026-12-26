@@ -30,18 +30,23 @@ public final class Ae2CapabilityRegistrar {
     private static final class Provider implements ICapabilityProvider {
         private final BlockEntity tile;
         private final IAe2OutputHostBase host;
-        private final LazyOptional<IInWorldGridNodeHost> grid;
+        private final IInWorldGridNodeHost gridHost;
+        private LazyOptional<IInWorldGridNodeHost> grid;
         private final EnumMap<Direction, LazyOptional<MEStorage>> storage = new EnumMap<>(Direction.class);
-        private boolean valid = true;
         Provider(BlockEntity tile, IAe2OutputHostBase host, IInWorldGridNodeHost gridHost) {
             this.tile = tile;
             this.host = host;
-            this.grid = LazyOptional.of(() -> gridHost);
+            this.gridHost = gridHost;
         }
         @Override
         public <T> @NotNull LazyOptional<T> getCapability(@NotNull Capability<T> capability, @Nullable Direction side) {
-            if (!valid) return LazyOptional.empty();
-            if (capability == Capabilities.IN_WORLD_GRID_NODE_HOST) return grid.cast();
+            // Forge gates queries while invalid. reviveCaps() reuses this same dispatcher, so a
+            // later query must build new optionals without ever reactivating the previous ones.
+            if (tile.isRemoved()) return LazyOptional.empty();
+            if (capability == Capabilities.IN_WORLD_GRID_NODE_HOST) {
+                if (grid == null) grid = LazyOptional.of(() -> gridHost);
+                return grid.cast();
+            }
             if (capability == Capabilities.STORAGE && side != null && tile instanceof IMekCentrifugeTile centrifuge
                     && tile instanceof ISideConfiguration configuration) {
                 return storage.computeIfAbsent(side, direction -> LazyOptional.of(() ->
@@ -50,8 +55,12 @@ public final class Ae2CapabilityRegistrar {
             return LazyOptional.empty();
         }
         void invalidate() {
-            valid = false;
-            grid.invalidate();
+            // Consumers can keep the unwrapped storage after their LazyOptional expires.
+            if (!storage.isEmpty()) host.productivebeesgenesis$getAe2StateHolder().setCentrifugeExternalStorageCache(null);
+            if (grid != null) {
+                grid.invalidate();
+                grid = null;
+            }
             storage.values().forEach(LazyOptional::invalidate);
             storage.clear();
         }

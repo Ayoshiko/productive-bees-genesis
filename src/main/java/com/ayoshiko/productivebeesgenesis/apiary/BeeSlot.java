@@ -185,8 +185,12 @@ public class BeeSlot {
 
 	/** 已付快照沿用原蜜蜂的派生值；data 必须是该蜜蜂的封闭 NBT 副本。 */
 	void setProductionSnapshot(CompoundTag data, BeeSlot source) {
+		ResourceLocation beeTypeKey = source.getBeeTypeKey();
+		long generation = BeeDesignerIdentity.generation();
 		setBeeData(data);
-		cachedBeeTypeKey = source.getBeeTypeKey();
+		BeeDesignerIdentity.migrateBeeData(data);
+		identityGeneration = generation;
+		cachedBeeTypeKey = beeTypeKey;
 		cachedBeeTypeResolved = true;
 		cachedProductivityLevel = source.getProductivityLevel();
 		cachedGeneSampleProfile = source.getGeneSampleProfile();

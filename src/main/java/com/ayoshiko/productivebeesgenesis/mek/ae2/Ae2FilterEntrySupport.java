@@ -49,12 +49,13 @@ final class Ae2FilterEntrySupport {
 		return Ae2FilterEntryMatcher.matches(configured, candidateBeeType.toString(), candidateBlock, precise);
 	}
 
-	static boolean matchesDirectEntry(String entry, AEItemKey configured,
+	static boolean matchesDirectEntry(Ae2InputFilter.FilterMode mode, String entry, AEItemKey configured,
 			AEItemKey candidate, ResourceLocation candidateBeeType, boolean candidateBlock,
 			boolean ignoreNbt, boolean precise) {
 		if (configured == null) {
-			// 仅未解析的旧格式条目才需要切出指纹串；已解析路径不做这次字符串分配。
-			return Ae2ItemFingerprint.matchesLegacy(candidate,
+			// An ambiguous old name can still exclude its variants. It cannot select one for
+			// input, grant an unlimited quota or bind a stock counter to an arbitrary key.
+			return mode == Ae2InputFilter.FilterMode.BLACKLIST && Ae2ItemFingerprint.matchesLegacy(candidate,
 					entry.substring(Ae2InputFilter.DIRECT_ENTRY_PREFIX.length()));
 		}
 		// Exact AE keys satisfy every direct-entry mode. Avoid resolving bee type,

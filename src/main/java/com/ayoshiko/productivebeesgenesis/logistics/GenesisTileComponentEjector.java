@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.logistics;
 
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
+import com.ayoshiko.productivebeesgenesis.inventory.OutputFluidTank;
 import com.ayoshiko.productivebeesgenesis.mek.IMekApiaryTile;
 import com.ayoshiko.productivebeesgenesis.mek.IMekCentrifugeTile;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
@@ -145,18 +146,24 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
 			if (slot != null) record.recoverLocalItem(slot::getStack, stack -> ItemPushHelper.accepted(stack,
 					slot.insertItem(stack.copy(), mekanism.api.Action.EXECUTE, mekanism.api.AutomationType.INTERNAL)));
 		} else {
-			IExtendedFluidTank tank;
-			if (tile instanceof TileEntityMekApiary apiary) {
-				if (key != -1) throw new IllegalStateException("Apiary has no recorded local tank");
-				tank = apiary.getFluidTank();
-			} else if (tile instanceof PbRecipeContext context) {
-				tank = context.fluidOutputTank(-key - 1);
-			} else {
-				return;
-			}
+			var tank = recoveryTank(-key - 1);
 			if (tank != null) record.recoverLocalFluid(tank::getFluid, stack -> stack.getAmount()
 					- tank.insert(stack.copy(), mekanism.api.Action.EXECUTE, mekanism.api.AutomationType.INTERNAL).getAmount());
 		}
+	}
+
+	@Nullable
+	private OutputFluidTank recoveryTank(int index) {
+		IExtendedFluidTank tank;
+		if (tile instanceof TileEntityMekApiary apiary && index == 0) {
+			tank = apiary.getFluidTank();
+		} else if (tile instanceof PbRecipeContext context && index >= 0 && index < context.fluidOutputTankCount()) {
+			// 配方查询越界时会回退主罐，原罐的回执不能用主罐的增量核销。
+			tank = context.fluidOutputTank(index);
+		} else {
+			return null;
+		}
+		return tank instanceof OutputFluidTank output && output.canRecoverLocally() ? output : null;
 	}
 
 	private void recoverKnownExternalRemainder() {
@@ -205,10 +212,7 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
 					}
 				});
 			} else {
-				IExtendedFluidTank tank;
-				if (tile instanceof TileEntityMekApiary apiary) tank = apiary.getFluidTank();
-				else if (tile instanceof PbRecipeContext context) tank = context.fluidOutputTank(-key - 1);
-				else return;
+				var tank = recoveryTank(-key - 1);
 				if (tank == null) return;
 				var before = tank.getFluid();
 				custody.recoverFluid(stack -> {

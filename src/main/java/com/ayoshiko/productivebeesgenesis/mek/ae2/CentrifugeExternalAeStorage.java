@@ -19,7 +19,6 @@ import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.RelativeSide;
-import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.lib.transmitter.TransmissionType;
 import mekanism.common.tile.component.TileComponentConfig;
@@ -30,6 +29,7 @@ import mekanism.common.tile.interfaces.ISideConfiguration;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.fluids.FluidStack;
 
 import java.util.Set;
@@ -146,12 +146,10 @@ final class CentrifugeExternalAeStorage implements MEStorage {
 		}
 		if (allows(TransmissionType.FLUID, true)) {
 			int tankCount = Math.max(0, shared.host.fluidOutputTankCount());
-			var custody = OutputCustody.of(shared.sideConfiguration);
 			for (int i = 0; i < tankCount; i++) {
-				if (custody.localFluidBlocked(i)) continue;
 				try {
-					IExtendedFluidTank tank = shared.host.fluidOutputTank(i);
-					if (tank == null || tank.isEmpty()) continue;
+					if (!(shared.host.fluidOutputTank(i) instanceof OutputFluidTank tank)
+							|| tank.isEmpty() || !tank.canExtractExternally()) continue;
 					FluidStack stack = tank.getFluid();
 					if (stack.isEmpty() || stack.getAmount() <= 0) continue;
 					AEFluidKey key = getCachedFluidKey(i, stack);
@@ -252,15 +250,14 @@ final class CentrifugeExternalAeStorage implements MEStorage {
 		int start = Math.floorMod(shared.fluidExtractCursor, tankCount);
 		long extracted = 0L;
 		int lastUsed = -1;
-		var custody = OutputCustody.of(shared.sideConfiguration);
 		for (int offset = 0; offset < tankCount && extracted < amount; offset++) {
 			int index = (start + offset) % tankCount;
-			if (custody.localFluidBlocked(index)) continue;
-			IExtendedFluidTank tank;
+			OutputFluidTank tank;
 			FluidStack stack;
 			try {
-				tank = shared.host.fluidOutputTank(index);
-				if (tank == null || tank.isEmpty()) continue;
+				if (!(shared.host.fluidOutputTank(index) instanceof OutputFluidTank output)
+						|| output.isEmpty() || !output.canExtractExternally()) continue;
+				tank = output;
 				stack = tank.getFluid();
 				if (stack.isEmpty() || !key.matches(stack)) continue;
 			} catch (RuntimeException | LinkageError failure) {
@@ -274,7 +271,7 @@ final class CentrifugeExternalAeStorage implements MEStorage {
 			if (mode.isSimulate()) {
 				extractedNow = requested;
 			} else {
-				extractedNow = ((OutputFluidTank) tank).extractAmount(requested);
+				extractedNow = tank.extractAmount(requested);
 			}
 			if (extractedNow > 0) {
 				extracted = SaturatingMath.saturatingAdd(extracted, extractedNow);
@@ -367,6 +364,9 @@ final class CentrifugeExternalAeStorage implements MEStorage {
 	}
 
 	private boolean allows(TransmissionType transmission, boolean output) {
+		// 卸载时 holder 退役整代侧面视图，调用方缓存的原始 MEStorage 引用也必须同时失效。
+		if (!(shared.host.productivebeesgenesis$getAe2StateHolder().getCentrifugeExternalStorageCache() instanceof Cache current)
+				|| current.shared != shared || shared.host instanceof BlockEntity tile && tile.isRemoved()) return false;
 		if (output && (OutputCustody.of(shared.sideConfiguration).externalOutputBlocked()
 				|| shared.host.productivebeesgenesis$getAe2StateHolder().getOutputLedger().hasInvalidData())) {
 			return false;

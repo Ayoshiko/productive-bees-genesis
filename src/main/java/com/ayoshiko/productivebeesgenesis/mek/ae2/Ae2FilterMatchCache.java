@@ -113,7 +113,7 @@ final class Ae2FilterMatchCache {
 			boolean matches;
 			if (Ae2InputFilter.isDirectFingerprint(slots[i])) {
 				AEItemKey configured = keys != null && i < keys.length ? keys[i] : null;
-				matches = Ae2FilterEntrySupport.matchesDirectEntry(slots[i], configured, candidate,
+				matches = Ae2FilterEntrySupport.matchesDirectEntry(mode, slots[i], configured, candidate,
 						beeType, block, ignoreNbt, precise);
 			} else {
 				matches = Ae2InputFilterQuerySupport.matchesFuzzyEntry(fuzzyEntries[i], beeType, block, precise);

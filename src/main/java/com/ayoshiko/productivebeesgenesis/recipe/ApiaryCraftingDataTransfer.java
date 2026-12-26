@@ -350,6 +350,18 @@ final class ApiaryCraftingDataTransfer {
 				|| nbt.contains("productivebeesgenesis_ae_energy_transfer")) {
 			throw new IllegalArgumentException("Unsettled AE transfer cannot be merged");
 		}
+		if (nbt.contains("productivebeesgenesis_smelting_work")) {
+			throw new IllegalArgumentException("Unsettled smelting work cannot be merged");
+		}
+		String pendingFluid = "productivebeesgenesis_myriad_pending_fluid";
+		if (nbt.contains(pendingFluid)) {
+			if (!nbt.contains(pendingFluid, Tag.TAG_LONG_ARRAY)) {
+				throw new IllegalArgumentException("Invalid pending Myriad Creations fluid");
+			}
+			for (long amount : nbt.getLongArray(pendingFluid)) {
+				if (amount != 0) throw new IllegalArgumentException("Unsettled Myriad Creations fluid");
+			}
+		}
 		requireEmptyList(nbt, "productivebeesgenesis_pb_committed_pending");
 		if (nbt.contains("productivebeesgenesis_pb_progress")) {
 			if (!nbt.contains("productivebeesgenesis_pb_progress", Tag.TAG_INT_ARRAY)) {
@@ -381,12 +393,13 @@ final class ApiaryCraftingDataTransfer {
 			requireEmptyList(buffer, "stacks");
 			if (buffer.contains("production")) {
 				if (!(buffer.get("production") instanceof CompoundTag production)
-						|| !Set.of("version", "live_slots", "pending", "retained", "items", "fluid_amount")
+						|| !Set.of("version", "live_slots", "pending", "retained", "held_groups", "items", "fluid_amount")
 								.containsAll(production.getAllKeys())) {
 					throw new IllegalArgumentException("Unresolved apiary production");
 				}
 				requireEmptyList(production, "pending");
 				requireEmptyList(production, "retained");
+				requireEmptyList(production, "held_groups");
 				requireEmptyList(production, "items");
 				if (production.contains("fluid_amount") && (!production.contains("fluid_amount", Tag.TAG_LONG)
 						|| production.getLong("fluid_amount") != 0)) {

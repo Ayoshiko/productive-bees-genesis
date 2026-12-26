@@ -472,8 +472,10 @@ class ApiaryCageHandler {
 	 * 已持有 PB 属性的蜜蜂直接保留原数据。
 	 */
 	private CompoundTag normalizeBeeData(CompoundTag source) {
-		CompoundTag copy = source == null ? null : source.copy();
-		if (copy == null || !copy.contains("type") || !BeeNbtHelper.geneName(copy, "productivity").isEmpty()) return copy;
+		if (source == null) return null;
+		CompoundTag copy = source.copy();
+		BeeNbtHelper.restoreImportedGenes(copy);
+		if (!copy.contains("type") || !BeeNbtHelper.geneName(copy, "productivity").isEmpty()) return copy;
 		if (manager.getLevel() == null || manager.getLevel().isClientSide) return copy;
 		try {
 			EntityType<?> entityType = BeeNbtHelper.resolveEntityType(copy);

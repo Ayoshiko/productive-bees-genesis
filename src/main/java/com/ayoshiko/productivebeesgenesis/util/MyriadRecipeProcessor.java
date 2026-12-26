@@ -10,10 +10,14 @@ import cy.jdkdigital.productivebees.common.recipe.BeeConversionRecipe;
 import cy.jdkdigital.productivebees.common.recipe.BeeFishingRecipe;
 import cy.jdkdigital.productivebees.common.recipe.BeeSpawningRecipe;
 import cy.jdkdigital.productivebees.compat.jei.ingredients.BeeIngredient;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.nbt.IntArrayTag;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraftforge.common.util.Lazy;
 
@@ -123,9 +127,10 @@ public final class MyriadRecipeProcessor {
 					holder.getId(), ModConfig.SERVER.fishingBiomes.get());
 			return null;
 		}
-		float chance = ModConfig.SERVER.fishingChance.get().floatValue();
-		BeeFishingRecipe newRecipe = new BeeFishingRecipe(holder.getId(), fishing.output, List.copyOf(ModConfig.SERVER.fishingBiomes.get()), chance);
-		return newRecipe;
+		// PB12 直接比较完整的群系 ID，不能把已跳过的无效条目或未补全命名空间的短名传回去。
+		List<String> ids = biomes.get().stream()
+				.map(biome -> biome.unwrapKey().orElseThrow().location().toString()).toList();
+		return new BeeFishingRecipe(holder.getId(), fishing.output, ids, ModConfig.SERVER.fishingChance.get());
 	}
 
 	/** 处理繁殖配方 */
@@ -171,8 +176,25 @@ public final class MyriadRecipeProcessor {
 					holder.getId(), ModConfig.SERVER.spawningBiomes.get());
 			return withoutMyriad(spawning);
 		}
-		BeeSpawningRecipe newRecipe = new BeeSpawningRecipe(holder.getId(), ingredient, spawning.spawnItem, spawning.output, biomeSpec);
-		return newRecipe;
+		if (biomeSpec.startsWith("#")) {
+			return new BeeSpawningRecipe(holder.getId(), ingredient, spawning.spawnItem, spawning.output, biomeSpec);
+		}
+		return new SingleBiomeSpawningRecipe(spawning, ingredient, biomes.get().get(0).unwrapKey().orElseThrow());
+	}
+
+	/** PB12 会将普通群系 ID 也解析为标签。仅对显式单群系改用注册键匹配，保留巢和蜂食判断。 */
+	private static final class SingleBiomeSpawningRecipe extends BeeSpawningRecipe {
+		private final ResourceKey<Biome> key;
+
+		private SingleBiomeSpawningRecipe(BeeSpawningRecipe original, Ingredient nest, ResourceKey<Biome> key) {
+			super(original.getId(), nest, original.spawnItem, original.output, key.location().toString());
+			this.key = key;
+		}
+
+		@Override
+		public boolean matches(ItemStack nest, ItemStack food, Holder<Biome> biome, Level level) {
+			return ingredient.test(nest) && (food == ItemStack.EMPTY || spawnItem.test(food)) && biome.is(key);
+		}
 	}
 
 	/** 处理蜜蜂转化配方 */

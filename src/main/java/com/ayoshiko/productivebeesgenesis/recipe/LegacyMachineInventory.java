@@ -1,6 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
+import com.ayoshiko.productivebeesgenesis.mek.MekSavedSlot;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
+import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
 import mekanism.api.DataHandlerUtils;
 import mekanism.api.NBTConstants;
 import mekanism.api.inventory.IInventorySlot;
@@ -8,6 +10,7 @@ import mekanism.common.inventory.slot.EnergyInventorySlot;
 import mekanism.common.tile.base.TileEntityMekanism;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -22,7 +25,7 @@ final class LegacyMachineInventory {
     private LegacyMachineInventory() {
     }
 
-    private static TileEntityMekanism tile(ItemStack item) {
+    static TileEntityMekanism tile(ItemStack item) {
         if (!(item.getItem() instanceof BlockItem blockItem) || !(blockItem.getBlock() instanceof EntityBlock block)) return null;
         if (!(block.newBlockEntity(BlockPos.ZERO, blockItem.getBlock().defaultBlockState()) instanceof TileEntityMekanism tile)) return null;
         return tile;
@@ -31,8 +34,25 @@ final class LegacyMachineInventory {
     private static TileEntityMekanism readTile(ItemStack item) {
         TileEntityMekanism tile = tile(item);
         CompoundTag data = item.getTagElement("BlockEntityTag");
-        if (tile != null && data != null) {
-            DataHandlerUtils.readContainers(tile.getInventorySlots(null), data.getList(NBTConstants.ITEMS, Tag.TAG_COMPOUND));
+        if (data == null) {
+            return item.getTag() != null && item.getTag().contains("BlockEntityTag") ? null : tile;
+        }
+        if (tile == null || !data.contains(NBTConstants.ITEMS)) return tile;
+        if (!(data.get(NBTConstants.ITEMS) instanceof ListTag entries)
+                || !entries.isEmpty() && entries.getElementType() != Tag.TAG_COMPOUND) return null;
+
+        // MEK silently skips out-of-range slots and overwrites duplicate indices on world load.
+        // A crafting preview must reject either case before the original item can be consumed.
+        var slots = tile.getInventorySlots(null);
+        boolean[] occupied = new boolean[slots.size()];
+        for (Tag entry : entries) {
+            CompoundTag record = (CompoundTag) entry;
+            int index = MekSavedSlot.index(record);
+            if (index < 0 || index >= slots.size() || occupied[index]) return null;
+            occupied[index] = true;
+            ItemStack stack = MekSavedSlot.readItem(record);
+            if (stack == null) return null;
+            ((BasicInventorySlotAccessor) slots.get(index)).productivebeesgenesis$setStackUnchecked(stack);
         }
         return tile;
     }
@@ -50,6 +70,7 @@ final class LegacyMachineInventory {
     static void write(ItemStack item, List<IInventorySlot> slots) {
         item.getOrCreateTagElement("BlockEntityTag").put(NBTConstants.ITEMS, DataHandlerUtils.writeContainers(slots));
     }
+
     static boolean transferCentrifuge(List<ItemStack> inputs, ItemStack result) {
         TileEntityMekanism target = tile(result);
         if (!(target instanceof PbRecipeContext context)) return false;

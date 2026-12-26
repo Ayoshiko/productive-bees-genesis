@@ -390,6 +390,29 @@ public class BeeProduceProcessor {
 		return frozenRoutingFailed || fluidOutput.preparationFailed();
 	}
 
+    /** 已付批次可能先交完全部物品，只余蜂蜜。优先报告不能按普通满载处理的异常。 */
+    BeeState outputWaitState() {
+        if (production.frozenOutputBlocked()) {
+            return BeeState.PRODUCTION_SUSPENDED;
+        }
+        var custody = OutputCustody.of(apiary);
+        boolean fluidPending = production.fluidAmount() > 0 || hasPendingFluid();
+        if (custody.localOutputBlocked() || custody.externalOutputBlocked()
+                || fluidPending && custody.localFluidBlocked(0)) {
+            return BeeState.OUTPUT_SUSPENDED;
+        }
+        if (fluidPending && apiary.hasInvalidFluidData()) {
+            return BeeState.FLUID_DATA_INVALID;
+        }
+        if (frozenRoutingFailed()) {
+            return BeeState.OUTPUT_PREPARATION_FAILED;
+        }
+        if (fluidPending && production.items().isEmpty()) {
+            return BeeState.WAITING_FLUID;
+        }
+        return BeeState.WAITING_FROZEN_OUTPUT;
+    }
+
 	void onOutputRoutingChanged() {
 		frozenOutputFailure.clear();
 	}

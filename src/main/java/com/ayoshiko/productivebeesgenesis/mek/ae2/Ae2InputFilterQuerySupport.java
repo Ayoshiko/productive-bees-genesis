@@ -89,7 +89,7 @@ final class Ae2InputFilterQuerySupport {
 					configured = Ae2ItemFingerprint.decode(
 							entry.substring(Ae2InputFilter.DIRECT_ENTRY_PREFIX.length()), registries);
 				}
-				matches = Ae2FilterEntrySupport.matchesDirectEntry(entry, configured, key, beeType, isBlock,
+				matches = Ae2FilterEntrySupport.matchesDirectEntry(mode, entry, configured, key, beeType, isBlock,
 						ignoreNbt, precise);
 			} else if (beeType != null) {
 				matches = matchesFuzzyEntry(fuzzyEntries[i], beeType, isBlock, precise);
@@ -119,7 +119,7 @@ final class Ae2InputFilterQuerySupport {
 			if (entry == null || entry.isBlank()) continue;
 			if (Ae2InputFilter.isDirectFingerprint(entry)) {
 				AEItemKey configured = keys != null && i < keys.length ? keys[i] : null;
-				if (Ae2FilterEntrySupport.matchesDirectEntry(entry, configured, key, beeType, isBlock,
+				if (Ae2FilterEntrySupport.matchesDirectEntry(FilterMode.DISABLED, entry, configured, key, beeType, isBlock,
 						ignoreNbt, precise)) return true;
 			} else if (beeType != null && matchesFuzzyEntry(fuzzyEntries[i], beeType, isBlock, precise)) {
 				return true;
@@ -166,7 +166,7 @@ final class Ae2InputFilterQuerySupport {
 				configured = Ae2ItemFingerprint.decode(
 						slots[i].substring(Ae2InputFilter.DIRECT_ENTRY_PREFIX.length()), registries);
 			}
-			if (!Ae2FilterEntrySupport.matchesDirectEntry(slots[i], configured, key, candidateBeeType,
+			if (!Ae2FilterEntrySupport.matchesDirectEntry(FilterMode.DISABLED, slots[i], configured, key, candidateBeeType,
 					candidateBlock, ignoreNbt, precise)) continue;
 			found = true;
 			if (networkStock[i]) {
@@ -263,7 +263,7 @@ final class Ae2InputFilterQuerySupport {
 			boolean matches;
 			if (Ae2InputFilter.isDirectFingerprint(entry)) {
 				AEItemKey configured = keys != null && i < keys.length ? keys[i] : null;
-				matches = Ae2FilterEntrySupport.matchesDirectEntry(entry, configured, key,
+				matches = Ae2FilterEntrySupport.matchesDirectEntry(mode, entry, configured, key,
 						candidateBeeType, candidateBlock, ignoreNbt, precise);
 				if (matches) {
 					directFound = true;
@@ -371,7 +371,7 @@ final class Ae2InputFilterQuerySupport {
 			if (!Ae2InputFilter.isDirectFingerprint(entry)
 					|| i >= networkStock.length || !networkStock[i]) continue;
 			AEItemKey configured = keys != null && i < keys.length ? keys[i] : null;
-			if (!Ae2FilterEntrySupport.matchesDirectEntry(entry, configured, key,
+			if (!Ae2FilterEntrySupport.matchesDirectEntry(FilterMode.DISABLED, entry, configured, key,
 					candidateBeeType, candidateBlock, ignoreNbt, precise)) continue;
 			directStockMatched = true;
 			if (i < reserves.length) {

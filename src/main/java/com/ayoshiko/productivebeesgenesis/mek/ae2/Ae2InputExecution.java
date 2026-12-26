@@ -5,6 +5,7 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.storage.MEStorage;
 import com.ayoshiko.productivebeesgenesis.inventory.BulkItemPullScope;
+import com.ayoshiko.productivebeesgenesis.logistics.LoadedBlockEntities;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import mekanism.api.Action;
@@ -479,7 +480,10 @@ final class Ae2InputExecution {
 		boolean stranded = transfer.knownAmount() > 0;
 		boolean returnFailed = stranded && returnAttempted;
 		transfer.finish(pending, gameTick, false, 0, returnFailed);
-		if (stranded && level.getBlockEntity(pos) != null) level.getBlockEntity(pos).setChanged();
+		if (stranded && LoadedBlockEntities.get(level, pos) instanceof IAe2InputHost owner
+				&& owner.productivebeesgenesis$getAe2StateHolder() == holder) {
+			owner.productivebeesgenesis$markAe2StateChanged();
+		}
 		return new BatchResult(insertedCount, maxNetworkCost, slowNetworkOperation, returnFailed,
 				!slowNetworkOperation && !returnFailed, false);
 	}

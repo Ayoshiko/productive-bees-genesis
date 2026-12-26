@@ -1,5 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.resource.emc;
 
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.port.ForgeBlockCapabilities;
+import com.ayoshiko.productivebeesgenesis.port.RegisterCapabilitiesEvent;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceContent;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceExactAmounts;
 import moze_intel.projecte.api.capabilities.PECapabilities;
@@ -8,8 +11,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraftforge.common.capabilities.Capability;
-import com.ayoshiko.productivebeesgenesis.port.RegisterCapabilitiesEvent;
 import net.minecraftforge.fml.ModList;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -17,47 +20,69 @@ import java.math.BigInteger;
 
 /** Project Expansion 的可选公共接口桥；反射仅用于避免依赖缺失时加载其类型。 */
 final class ResourceEmcBigIntegerBridge {
-    private static final String INTERFACE = "cool.furry.mc.forge.projectexpansion.util.IEmcStorageBigInteger";
-
-    private static final class Api {
-        final Class<?> type;
-        final Method insert;
-        final Capability<IEmcStorage> capability;
-        @SuppressWarnings("unchecked")
-        Api() {
+    private record Api(Class<? extends IEmcStorage> type, Method insert, Capability<IEmcStorage> capability) {
+        static Api resolve() {
+            if (!ModList.get().isLoaded("projectexpansion")) return null;
             try {
-                type = Class.forName(INTERFACE);
-                insert = type.getMethod("insertEmcBigInteger", BigInteger.class, IEmcStorage.EmcAction.class);
-                capability=PECapabilities.EMC_STORAGE_CAPABILITY;
-            } catch (ReflectiveOperationException failure) {
-                throw new IllegalStateException("Project Expansion BigInteger EMC API unavailable", failure);
+                var type = ProjectExpansionClasses.find("util.IEmcStorageBigInteger").asSubclass(IEmcStorage.class);
+                var insert = type.getMethod("insertEmcBigInteger", BigInteger.class, IEmcStorage.EmcAction.class);
+                if (!type.isInterface() || insert.getReturnType() != BigInteger.class
+                        || type.getMethod("getStoredEmcBigInteger").getReturnType() != BigInteger.class
+                        || type.getMethod("extractEmcBigInteger", BigInteger.class, IEmcStorage.EmcAction.class)
+                                .getReturnType() != BigInteger.class) {
+                    throw new NoSuchMethodException("Unexpected Project Expansion BigInteger storage signature");
+                }
+                return new Api(type, insert, extraCapability(type));
+            } catch (ClassNotFoundException legacy) {
+                // 1.0.x 没有大整数接口。
+                ProductiveBeesGenesis.LOGGER.debug("Project Expansion only exposes standard ProjectE storage", legacy);
+                return null;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                // 只在探测时回退，不能重试已交给接收器的请求。
+                ProductiveBeesGenesis.LOGGER.warn("Project Expansion BigInteger API unavailable; using ProjectE's standard EMC capability", failure);
+                return null;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static Capability<IEmcStorage> extraCapability(Class<?> type) throws ReflectiveOperationException {
+            try {
+                var field = ProjectExpansionClasses.find("registries.Capabilities").getField("BIG_EMC_STORAGE_CAPABILITY");
+                if (field.get(null) instanceof Capability<?> capability
+                        && capability.getName().equals(type.getName().replace('.', '/'))) {
+                    return (Capability<IEmcStorage>) capability;
+                }
+                throw new IllegalStateException("Unexpected Project Expansion BigInteger capability");
+            } catch (NoSuchFieldException legacy) {
+                // 1.1.x 通过 ProjectE 的标准能力公开大整数实现，没有单独的能力令牌。
+                return null;
             }
         }
     }
 
     private static final class Holder {
-        static final Api API = new Api();
+        static final Api API = Api.resolve();
     }
 
     private ResourceEmcBigIntegerBridge() {}
 
     static void register(RegisterCapabilitiesEvent event) {
-        if (ModList.get().isLoaded("projectexpansion")) {
+        if (Holder.API != null && Holder.API.capability != null) {
             ResourceContent.registerHostCapability(event, Holder.API.capability,
                     (output, side) -> (IEmcStorage) output.emcCapability());
         }
     }
 
     static IEmcStorage receiver(ServerLevel level, BlockPos pos, Direction side) {
-        if (ModList.get().isLoaded("projectexpansion")) {
-            var receiver = com.ayoshiko.productivebeesgenesis.port.ForgeBlockCapabilities.get(level, Holder.API.capability, pos, side);
+        if (Holder.API != null && Holder.API.capability != null) {
+            var receiver = ForgeBlockCapabilities.get(level, Holder.API.capability, pos, side);
             if (receiver != null) return receiver;
         }
-        return com.ayoshiko.productivebeesgenesis.port.ForgeBlockCapabilities.get(level, PECapabilities.EMC_STORAGE_CAPABILITY, pos, side);
+        return ForgeBlockCapabilities.get(level, PECapabilities.EMC_STORAGE_CAPABILITY, pos, side);
     }
 
     static boolean accepts(IEmcStorage receiver) {
-        return ModList.get().isLoaded("projectexpansion") && Holder.API.type.isInstance(receiver);
+        return Holder.API != null && Holder.API.type.isInstance(receiver);
     }
 
     static BigInteger insert(IEmcStorage receiver, BigInteger amount, IEmcStorage.EmcAction action) {
@@ -75,7 +100,7 @@ final class ResourceEmcBigIntegerBridge {
     }
 
     static IEmcStorage capability(ResourceEmcOutput source) {
-        if (!ModList.get().isLoaded("projectexpansion")) return source;
+        if (Holder.API == null) return source;
         return (IEmcStorage) Proxy.newProxyInstance(Holder.API.type.getClassLoader(), new Class<?>[]{Holder.API.type},
                 (proxy, method, arguments) -> switch (method.getName()) {
                     case "getStoredEmcBigInteger" -> source.storedExact();

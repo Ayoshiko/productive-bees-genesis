@@ -21,12 +21,8 @@ public final class ResourceOutputAccess {
     private ResourceStrictEnergyOutput strictEnergy;
 	private ResourceScalarOutput sourceAccess;
 	private Object sourceOutput;
-	private ResourceScalarOutput soulAccess;
-	private Object soulOutput;
 	private ResourceScalarOutput emcAccess;
 	private Object emcOutput;
-	private ResourceScalarOutput experienceAccess;
-	private Object experienceOutput;
 	private ResourceScalarOutput highVoltageAccess;
 	private ResourceScalarOutput extremeVoltageAccess;
 	private Object lightningOutput;
@@ -63,9 +59,7 @@ public final class ResourceOutputAccess {
     public static ResourceOutputAccess find(BlockEntity host) {
         if (host == null || !(host.getLevel() instanceof ServerLevel level) || !level.getServer().isSameThread()) return null;
         var state = ResourceHiveHost.existing(host);
-        if (state == null || state.reference() == null || host.isRemoved()
-                || !level.getChunkSource().hasChunk(host.getBlockPos().getX() >> 4, host.getBlockPos().getZ() >> 4)
-                || level.getBlockEntity(host.getBlockPos()) != host) return null;
+        if (state == null || state.reference() == null || !ResourceHiveHost.isLoadedHost(level, host)) return null;
         state.migrateNativeEnergy(host);
         if (state.outputAccess == null || state.outputAccess.closed || !state.outputAccess.source.equals(state.reference())) {
             if (state.outputAccess != null) state.outputAccess.invalidate();
@@ -77,9 +71,7 @@ public final class ResourceOutputAccess {
     }
 
     private boolean live() {
-        if (closed || !(host.getLevel() instanceof ServerLevel level) || !level.getServer().isSameThread()
-                || host.isRemoved() || !level.getChunkSource().hasChunk(host.getBlockPos().getX() >> 4, host.getBlockPos().getZ() >> 4)
-                || level.getBlockEntity(host.getBlockPos()) != host) return false;
+        if (closed || !(host.getLevel() instanceof ServerLevel level) || !ResourceHiveHost.isLoadedHost(level, host)) return false;
         var state = ResourceHiveHost.existing(host);
         return state != null && source.equals(state.reference());
     }
@@ -160,16 +152,6 @@ public final class ResourceOutputAccess {
 		return sourceOutput;
 	}
 
-	/** 可选灵魂能力的隔离入口；旧视图随来源或接口变更一起撤销。 */
-	public Object soulCapability() {
-		if (!net.minecraftforge.fml.ModList.get().isLoaded("industrialforegoingsouls")) return null;
-		if (soulOutput == null) {
-			soulAccess = new ResourceScalarOutput(this, ResourceTypes.SOUL);
-			soulOutput = new com.ayoshiko.productivebeesgenesis.resource.souls.ResourceSoulOutput(soulAccess);
-		}
-		return soulOutput;
-	}
-
 	/** ProjectE 能力隔离入口；原生能力和玩家入账共用唯一资源账户。 */
 	public Object emcCapability() {
 		if (!net.minecraftforge.fml.ModList.get().isLoaded("projecte")) return null;
@@ -178,15 +160,6 @@ public final class ResourceOutputAccess {
 			emcOutput = new com.ayoshiko.productivebeesgenesis.resource.emc.ResourceEmcOutput(this, emcAccess);
 		}
 		return ((com.ayoshiko.productivebeesgenesis.resource.emc.ResourceEmcOutput) emcOutput).capability();
-	}
-
-	/** 可选经验能力只代理同一账户，不拥有可反序列化的独立库存。 */
-	public Object experienceCapability() {
-		if (!false /* ExperienceLib has no 1.20.1 release */) return null;
-		if (experienceOutput == null) {
-			experienceAccess = new ResourceScalarOutput(this, ResourceTypes.EXPERIENCE);
-		}
-		return experienceOutput;
 	}
 
 	/** 两种电压分别绑定视图；依赖缺失时不加载 AE2LT 能力类型。 */
@@ -210,21 +183,15 @@ public final class ResourceOutputAccess {
         if (strictEnergy != null) strictEnergy.invalidate();
         strictEnergy = null;
 		if (sourceAccess != null) sourceAccess.invalidate();
-		if (soulAccess != null) soulAccess.invalidate();
 		if (emcAccess != null) emcAccess.invalidate();
-		if (experienceAccess != null) experienceAccess.invalidate();
 		if (highVoltageAccess != null) highVoltageAccess.invalidate();
 		if (extremeVoltageAccess != null) extremeVoltageAccess.invalidate();
-		experienceAccess = null;
-		experienceOutput = null;
 		highVoltageAccess = null;
 		extremeVoltageAccess = null;
 		lightningOutput = null;
 		if (emcOutput != null) ((com.ayoshiko.productivebeesgenesis.resource.emc.ResourceEmcOutput) emcOutput).invalidate();
 		emcAccess = null;
 		emcOutput = null;
-		soulAccess = null;
-		soulOutput = null;
 		sourceAccess = null;
 		sourceOutput = null;
 		chemical = null;

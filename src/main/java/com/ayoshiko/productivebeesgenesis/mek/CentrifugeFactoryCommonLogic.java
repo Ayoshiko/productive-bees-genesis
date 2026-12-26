@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.mek;
 import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.apiary.CentrifugeUpgradeData;
 import com.ayoshiko.productivebeesgenesis.apiary.CentrifugeUpgradeDataHelper;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2FluidPusher;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2InputFilter;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2InputPuller;
@@ -13,6 +14,7 @@ import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2InputHost;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2OutputHostBase;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.MekAe2LifecycleHandler;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
+import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankNbtCodec;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeProcessor;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceInputAdmission;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
@@ -209,19 +211,7 @@ public final class CentrifugeFactoryCommonLogic {
 		ae2LifecycleHandler.saveNodeNBT(factory, nbt);
 		factory.productivebeesgenesis$getAe2StateHolder().savePerTileState(nbt);
 		factory.productivebeesgenesis$getAe2StateHolder().savePendingItems(nbt);
-		// Task 6/10: 多流体槽 NBT 持久化 — orphaned NBT 字段方案
-		if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
-			// MULTI 模式:写出当前多流体槽数据
-			multiHolder.writeToNBT(nbt, provider);
-		} else if (factory instanceof IMultiFluidTankHost host) {
-			// SINGLE 模式:若存在孤儿 NBT,写出以持久化
-			// 原理:saveAdditional 接收全新 CompoundTag,SINGLE 模式不调用 writeToNBT,
-			// 孤儿 NBT 字段确保上次 MULTI 模式的数据不会在第一次保存后永久丢失
-			Tag orphanedNbt = host.getOrphanedMultiFluidTanksNbt();
-			if (orphanedNbt != null) {
-				nbt.put(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS, orphanedNbt.copy());
-			}
-		}
+		writeFluidInventory(nbt, provider, factory, fluidOutputHolder);
 	}
 
 	/**
@@ -244,18 +234,19 @@ public final class CentrifugeFactoryCommonLogic {
 		pbUpgradeDelegate.save(nbt, provider);
 		ae2StateHolder.savePerTileState(nbt);
 		ae2StateHolder.savePendingItems(nbt);
-		// Task 10: MULTI_PER_FLUID 模式下持久化多流体槽内容（扳手拆卸不丢失流体）
-		// 修复 HIGH-4: SINGLE 模式孤儿 NBT 也需写出（与 saveAdditional 对称）
+		writeFluidInventory(nbt, provider, factory, fluidOutputHolder);
+		BlockEntity.addEntityType(nbt, typeSupplier.get());
+		return nbt;
+	}
+
+	private static void writeFluidInventory(CompoundTag nbt, HolderLookup.Provider provider,
+			IAe2OutputHostBase factory, @Nullable IFluidTankHolder fluidOutputHolder) {
 		if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
 			multiHolder.writeToNBT(nbt, provider);
 		} else if (factory instanceof IMultiFluidTankHost host) {
-			Tag orphanedNbt = host.getOrphanedMultiFluidTanksNbt();
-			if (orphanedNbt != null) {
-				nbt.put(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS, orphanedNbt.copy());
-			}
+			Tag held = host.getOrphanedMultiFluidTanksNbt();
+			if (held != null) MultiFluidTankNbtCodec.writeHeldInventory(nbt, held);
 		}
-		BlockEntity.addEntityType(nbt, typeSupplier.get());
-		return nbt;
 	}
 
 	/** 加载 PB 进度、升级、AE2 状态和多流体槽（Task 6 orphaned NBT 检测 + Task 10 多流体槽恢复） */
@@ -270,22 +261,17 @@ public final class CentrifugeFactoryCommonLogic {
 		factory.productivebeesgenesis$getAe2StateHolder().loadPerTileState(nbt);
 		factory.productivebeesgenesis$getAe2StateHolder().loadPendingItems(nbt);
 		if (factory instanceof IMultiFluidTankHost host) host.setOrphanedMultiFluidTanksNbt(null);
-		boolean hasMultiFluidTag = nbt.contains(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS);
-		// Task 6/10: 多流体槽 NBT 处理 — orphaned NBT 字段方案
-		// 原理:saveAdditional 接收全新 CompoundTag,SINGLE 模式不调用 writeToNBT 会导致数据丢失;
-		// orphaned NBT 字段在 BlockEntity 实例中存储,saveAdditional 显式写出,确保持久化
-		if (hasMultiFluidTag) {
-			if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
-				// MULTI 模式:正常恢复(loadAdditional 时 orphanedMultiFluidTanksNbt 字段是 null,
-				// NBT 中的数据可能是正常数据或上次 SINGLE 模式保存的 orphaned NBT,两种情况都通过 readFromNBT 正确恢复)
-				multiHolder.readFromNBT(nbt, provider);
-			} else if (factory instanceof IMultiFluidTankHost host) {
-				// SINGLE 模式:存入孤儿 NBT,不加载到 SINGLE 持有者(数据休眠)
-				host.setOrphanedMultiFluidTanksNbt(nbt.get(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS).copy());
-				DevLog.warn("fluid_tank", "检测到多流体槽数据,当前为 SINGLE 模式。数据已保留为孤儿 NBT,切换回 MULTI 模式可恢复");
+		if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
+			MultiFluidTankNbtCodec.restoreFactory(multiHolder, nbt, provider, OutputCustody.of(factory).blocked());
+			if (multiHolder.hasUnresolvedSavedData()) {
+				DevLog.warn("fluid_tank", "多罐库存与原生记录无法核对，保留原始数据 pos={}", factory.productivebeesgenesis$getAe2BlockPos());
 			}
-		} else if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
-			multiHolder.rebuildMappings();
+		} else if (factory instanceof IMultiFluidTankHost host) {
+			OutputCustody custody = OutputCustody.of(factory);
+			if (!MultiFluidTankNbtCodec.restoreSingleTank(nbt, provider, host.getFluidTank(0), custody, factory.processes())) {
+				host.setOrphanedMultiFluidTanksNbt(MultiFluidTankNbtCodec.snapshot(nbt));
+				DevLog.warn("fluid_tank", "单罐无法完整还原库存，保留原始数据 pos={}", factory.productivebeesgenesis$getAe2BlockPos());
+			}
 		}
 		MekCentrifugeEnergyScaling.normalizeCapacity(factory);
 	}
@@ -445,31 +431,7 @@ public final class CentrifugeFactoryCommonLogic {
 				sorting, components, pbUpgradeDelegate, ae2StateHolder, fluidOutputHolder);
 	}
 
-	/**
-	 * 应用升级数据 — 先委托父类恢复标准字段，再恢复 PB 升级、AE2 per-tile 设置和深拷贝槽位内容
-	 * <br/>
-	 * Task 5: 传入 fluidOutputHolder 以恢复多流体槽内容;类型不匹配时记录 DevLog.warn 警告
-	 * <p>
-	 * 模块 3 Bug 2：传递新方块目标槽位列表（inputSlots/outputSlots/energySlot）给 helper，
-	 * 由 helper 从升级数据中的深拷贝字段恢复槽位内容。
-	 * 原理：旧方块的 getUpgradeData 调用 saveAllItemsForDrop 已清空槽位，
-	 * super.parseUpgradeData 通过引用列表读取到空栈，必须从深拷贝字段覆盖恢复。
-	 * 向后兼容：深拷贝字段为 null 时跳过（旧升级数据），由 super.parseUpgradeData 引用路径处理。
-	 * <p>
-	 * 修复 HIGH-7: 包裹 try-catch 防止单点异常导致整体崩溃。
-	 * 失败时记录 ERROR 日志并保留 upgradeData 对象引用（toString）便于管理员手动恢复。
-	 * 不重抛异常,允许新方块保持部分恢复状态,避免 super.parseUpgradeData 覆盖已恢复的字段。
-	 *
-	 * @param provider           注册表访问器
-	 * @param upgradeData        升级数据
-	 * @param pbUpgradeDelegate  PB 升级委托
-	 * @param ae2StateHolder     AE2 状态持有者
-	 * @param fluidOutputHolder  流体输出槽持有者
-	 * @param targetInputSlots   模块 3 Bug 2: 新方块输入槽列表（null 时跳过深拷贝恢复）
-	 * @param targetOutputSlots  模块 3 Bug 2: 新方块输出槽列表（null 时跳过深拷贝恢复）
-	 * @param targetEnergySlot   模块 3 Bug 2: 新方块能量槽（null 时跳过深拷贝恢复）
-	 * @param superParse         父类 parseUpgradeData 调用回调
-	 */
+	/** 先恢复原生字段，再应用扩展快照；任一步失败都不能当作完整升级继续结算。 */
 	public static void parseUpgradeData(@NotNull HolderLookup.Provider provider,
 			@NotNull IUpgradeData upgradeData,
 			@NotNull FactoryPbUpgradeDelegate pbUpgradeDelegate,
@@ -479,18 +441,10 @@ public final class CentrifugeFactoryCommonLogic {
 			@Nullable List<IInventorySlot> targetOutputSlots,
 			@Nullable IInventorySlot targetEnergySlot,
 			@NotNull Consumer<IUpgradeData> superParse) {
-		try {
-			if (upgradeData instanceof CentrifugeUpgradeData data) {
-				superParse.accept(upgradeData);
-				CentrifugeUpgradeDataHelper.applyUpgradeData(provider, data, pbUpgradeDelegate, ae2StateHolder,
-						fluidOutputHolder, targetInputSlots, targetOutputSlots, targetEnergySlot);
-			} else {
-				superParse.accept(upgradeData);
-			}
-		} catch (RuntimeException e) {
-			// 修复 HIGH-7: 失败时记录 ERROR 日志并保留 upgradeData 对象引用,便于管理员手动恢复
-			// 不重抛异常,允许新方块保持部分恢复状态（比 super 覆盖更安全）
-			DevLog.error("离心机工厂升级数据应用失败,upgradeData=" + upgradeData + ",新方块可能处于部分恢复状态", e);
+		superParse.accept(upgradeData);
+		if (upgradeData instanceof CentrifugeUpgradeData data) {
+			CentrifugeUpgradeDataHelper.applyUpgradeData(provider, data, pbUpgradeDelegate, ae2StateHolder,
+					fluidOutputHolder, targetInputSlots, targetOutputSlots, targetEnergySlot);
 		}
 	}
 

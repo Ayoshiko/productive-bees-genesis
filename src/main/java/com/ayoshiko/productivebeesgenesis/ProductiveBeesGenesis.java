@@ -39,6 +39,8 @@ import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TagsUpdatedEvent;
 import net.minecraftforge.event.TickEvent.ServerTickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerAboutToStartEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
@@ -195,6 +197,11 @@ public final class ProductiveBeesGenesis {
 	 * 注册 Forge 游戏事件监听器。
 	 */
 	private void registerForgeEventBusListeners() {
+		// Forge 已在 AboutToStart 前载入 world/serverconfig；在此建立本世界的首份运行时快照。
+		MinecraftForge.EVENT_BUS.addListener((ServerAboutToStartEvent event) ->
+				ServerConfigRuntime.beginServer(event.getServer()));
+		MinecraftForge.EVENT_BUS.addListener((ServerStartedEvent event) ->
+				ServerConfigRuntime.finishServerStart(event.getServer()));
 		// 监听数据重载事件（/reload、数据包变更、服务器启动）— 递增 RECIPE_VERSION，
 		// 通知所有 PB 配方处理器清空 SMELTING/PB 配方缓存。
 		// TagsUpdatedEvent 在所有 reload listener（含配方重载）完成后触发，是重置缓存的可靠信号。
@@ -267,7 +274,6 @@ public final class ProductiveBeesGenesis {
 		SharedPbRecipeCache.invalidate();
 		EssenceConversionUpgradeHelper.invalidateCache();
 		RawOreSmeltingUpgradeHelper.invalidateCache();
-        com.ayoshiko.productivebeesgenesis.util.UselessByproductUpgradeHelper.invalidateCache();
 		com.ayoshiko.productivebeesgenesis.util.UselessByproductUpgradeHelper.invalidateCache();
 		MyriadBatchPlanner.clearTemplateCache();
 		MyriadBeeTypeCache.invalidate();

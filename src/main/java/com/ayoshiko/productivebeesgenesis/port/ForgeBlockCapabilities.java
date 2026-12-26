@@ -1,6 +1,8 @@
 package com.ayoshiko.productivebeesgenesis.port;
 
-import net.minecraft.core.*;
+import com.ayoshiko.productivebeesgenesis.logistics.LoadedBlockEntities;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.common.capabilities.Capability;
@@ -19,7 +21,7 @@ public final class ForgeBlockCapabilities {
     }
     public static <T> void register(Capability<T> cap, BiFunction<BlockEntity, Direction, T> factory) { ENTRIES.add(new Entry(cap, factory)); }
     public static <T> T get(Level level, Capability<T> capability, BlockPos pos, Direction side) {
-        BlockEntity tile = level.getBlockEntity(pos);
+        BlockEntity tile = LoadedBlockEntities.get(level, pos);
         return tile == null ? null : tile.getCapability(capability, side).orElse(null);
     }
     @SuppressWarnings("unchecked")

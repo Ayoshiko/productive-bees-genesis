@@ -177,7 +177,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	public void retryOutputData() {
 		outputBuffer.retryQuarantined(getLevel().registryAccess());
 		slotManager.retryInvalidBeeData();
-		nbtSerializer.retryInvalidFluidData(getLevel().registryAccess());
+		nbtSerializer.retryInvalidFluidData();
 	}
 
 	public boolean hasInvalidFluidData() {
@@ -400,7 +400,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	/** Runs apiary post-production routing once for the selected real game tick. */
 	private void productivebeesgenesis$runPostProductionAe2() {
-		if (hasInvalidFluidData() || upgradeRecovery().blocked()) return;
+		if (upgradeRecovery().blocked()) return;
 		try {
 			if (directEjectHandler.tryDirectEject()) {
 				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[2]);
@@ -811,7 +811,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	// ===== IPbUpgradeProvider 实现 — 蜂箱支持所有非内置升级 =====
 
 	@Override
-	public int getPbUpgradeInstalledCount(PbUpgradeType type) { return getPbUpgradeCount(type); }
+	public int getPbUpgradeInstalledCount(PbUpgradeType type) { return upgradeHandler.getInstalledUpgrades(type); }
 	@Override
 	public boolean isPbUpgradeSupported(PbUpgradeType type) {
 		// STABILITY 仅离心机生效，蜂箱不接受（对齐 PB 原版 AdvancedBeehiveBlockEntity 不含 stability 白名单）

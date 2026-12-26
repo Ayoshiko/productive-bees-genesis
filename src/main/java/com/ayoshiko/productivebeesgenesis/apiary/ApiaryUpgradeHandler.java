@@ -25,7 +25,7 @@ import java.util.Set;
 	 * <ul>
 	 *   <li>生产力升级 α/β/γ/Ω（PRODUCTIVITY/2/3/4）：每级按对应系数累加产出倍率，
 	 *       系数运行时读取 PB 原版配置（默认 1.2/1.5/2.0/2.6）</li>
-	 *   <li>时间升级（UPGRADE_TIME/2）：减少生产时间（比例运行时读取 PB 原版 timeBonus，默认 15%）</li>
+	 *   <li>时间升级（UPGRADE_TIME/2）：时间除数加成读取 PB 原版 timeBonus，PB 12 默认 0.20</li>
 	 *   <li>蜜脾块升级（BLOCK）：将蜜脾产出转换为蜜脾块形式</li>
 	 *   <li>模拟升级：机械蜂箱内置，始终启用</li>
 	 *   <li>Ω 升级自带蜜脾块效果（{@link #hasCombBlockUpgrade}，BLOCK 或 Ω 任一即生效）</li>
@@ -55,7 +55,7 @@ public class ApiaryUpgradeHandler {
 	private final ApiaryFailureLog[] upgradeFailures = new ApiaryFailureLog[2];
 
 	/**
-	 * 升级倍率缓存 — 100 tick 刷新一次，避免每 tick 重复 Math.pow 与 EnumMap 查询。
+	 * 升级变更会立即使缓存失效，平时每访问 {@value ApiaryUpgradeCache#REFRESH_INTERVAL} 次刷新一次。
 	 * <p>
 	 * 7 个公共 getter 委托到此缓存；缓存刷新时调用 package-private 的
 	 * {@code compute*} 方法获取最新值，避免 handler → cache → handler 递归。
@@ -80,7 +80,7 @@ public class ApiaryUpgradeHandler {
 	 * 调用方：{@link ApiaryPbUpgradeHandler#installPbUpgrade} /
 	 * {@link ApiaryPbUpgradeHandler#installPbUpgradeBulk} /
 	 * {@link ApiaryPbUpgradeHandler#removePbUpgrade}（PB 升级变更）。
-	 * MEK 升级（SPEED/ENERGY）变更通过 100-tick 自动刷新延迟反映（≤5 秒）。
+	 * MEK 升级变化由 {@link TileEntityMekApiary#recalculateUpgrades} 触发。
 	 */
 	public void invalidateUpgradeCache() {
 		upgradeCache.invalidate();
@@ -268,8 +268,7 @@ public class ApiaryUpgradeHandler {
 	/**
 	 * 判断是否安装了 MEKExtras CREATIVE 升级
 	 * <br/>
-	 * 委托到 {@link ApiaryUpgradeCache}，命中缓存时不调用 EnumMap 查询
-	 * （调用方 {@code ApiaryProgressAdvancer.advance} 每 tick 每蜜蜂执行一次，必须走缓存）。
+	 * 调用方在每轮生产前读取一次，所有蜂槽共享。
 	 * CREATIVE 安装/移除时由 {@code TileEntityMekApiary#recalculateUpgrades} 主动失效缓存，立即生效。
 	 *
 	 * @return true 如果安装了 CREATIVE 升级
@@ -427,22 +426,11 @@ public class ApiaryUpgradeHandler {
 	 * 是否安装了基因采样器升级
 	 * <br/>
 	 * 委托到 {@link ApiaryUpgradeCache}，命中缓存时不触发 EnumMap 查询。
-	 * 实际计算逻辑见 {@link #computeHasGeneSamplerUpgrade()}。
+	 * 与数量查询共用同一份采样器计数。
 	 *
 	 * @return true 如果已安装至少一个基因采样器
 	 */
 	public boolean hasGeneSamplerUpgrade() {
 		return upgradeCache.hasGeneSamplerUpgrade();
-	}
-
-	/**
-	 * 计算是否安装基因采样器升级（不走缓存）— 供 {@link ApiaryUpgradeCache#doRefresh} 调用
-	 * <br/>
-	 * 仅有基因采样器时才会触发基因产出逻辑，避免无效概率计算。
-	 *
-	 * @return true 如果已安装至少一个基因采样器
-	 */
-	boolean computeHasGeneSamplerUpgrade() {
-		return computeGeneSamplerCount() > 0;
 	}
 }

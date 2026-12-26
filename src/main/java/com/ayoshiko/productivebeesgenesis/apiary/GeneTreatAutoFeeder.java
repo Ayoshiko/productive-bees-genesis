@@ -5,10 +5,11 @@ import cy.jdkdigital.productivebees.common.item.HoneyTreat;
 import mekanism.common.inventory.slot.BasicInventorySlot;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * 基因小食自动喂食器（智能属性提升调度）
@@ -171,8 +172,8 @@ class GeneTreatAutoFeeder {
 			if (genes != null) {
 				for (int i = 0; i < genes.size(); i++) {
 					CompoundTag geneTag = genes.getCompound(i);
-                    ItemStack gene = ItemStack.of(geneTag);
-                    GeneAttribute attribute = GeneAttribute.fromBeeAttribute(Gene.getAttribute(gene));
+					ItemStack gene = ItemStack.of(geneTag);
+					GeneAttribute attribute = GeneAttribute.fromBeeAttribute(Gene.getAttribute(gene));
 					if (attribute == null && !Gene.getAttributeName(gene).isEmpty()) {
 						cachedTreatHasType = true;
 						continue;
@@ -181,7 +182,7 @@ class GeneTreatAutoFeeder {
 					Integer purity = geneTag.contains("purity") ? geneTag.getInt("purity") : Gene.getPurity(gene);
 					if (purity == null || purity <= 0) continue;
 					Integer target = Gene.getValue(gene);
-                    if (target == null || target < 0 || target > attribute.maxValue) continue;
+					if (target == null || target < 0 || target > attribute.maxValue) continue;
 					int index = attribute.ordinal();
 					int score = GeneAttributeRanking.desirability(attribute, target);
 					cachedTargetScores[index] = Math.max(cachedTargetScores[index], score);
@@ -234,6 +235,16 @@ class GeneTreatAutoFeeder {
 	 */
 	private int improvementGap(BeeSlot slot) {
 		if (slot == null || slot.isEmpty()) return 0;
+		// PB 12 的蜂笼可装普通蜂。它们没有可提升的基因，不能抢占指定槽或最大缺口。
+		CompoundTag data = slot.getBeeData();
+		if (data == null) return 0;
+		if (data.contains("isProductiveBee", Tag.TAG_BYTE)) {
+			if (!data.getBoolean("isProductiveBee")) return 0;
+		} else {
+			// 旧蜂笼和直接写入的 Occupant 可能没有 PB 标记。
+			EntityType<?> type = BeeNbtHelper.resolveEntityType(data);
+			if (type == null || type == EntityType.BEE) return 0;
+		}
 		GeneSampleProfile profile = slot.getGeneSampleProfile();
 		if (profile == null) return 0;
 

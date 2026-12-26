@@ -2,6 +2,7 @@ package com.ayoshiko.productivebeesgenesis.mek.ae2;
 
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.KeyCounter;
+import com.ayoshiko.productivebeesgenesis.network.NetworkSecurityConstants;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.TagParser;
@@ -70,7 +71,11 @@ public final class Ae2ItemFingerprint {
 			return null;
 		}
 		try {
-			return AEItemKey.fromTag(TagParser.parseTag(fingerprint));
+			var tag = TagParser.parseTag(fingerprint);
+			AEItemKey key = AEItemKey.fromTag(tag);
+			// Forge's fromTag silently drops invalid tag/caps types and unknown fields. A retained
+			// balance may be delivered only if the full saved identity survives decoding.
+			return key != null && tag.equals(key.toTag()) ? key : null;
 		} catch (CommandSyntaxException | RuntimeException ignored) {
 			return null;
 		}
@@ -101,13 +106,38 @@ public final class Ae2ItemFingerprint {
 			return resolved == null ? Map.of() : resolved;
 		}
 		for (var stack : cachedInventory) {
-			if (!(stack.getKey() instanceof AEItemKey itemKey)) continue;
+			if (stack.getLongValue() <= 0 || !(stack.getKey() instanceof AEItemKey itemKey)) continue;
 			String fingerprint = itemKey.toString();
 			if (legacy.contains(fingerprint)) {
 				if (resolved == null) resolved = new HashMap<>();
-				resolved.put(fingerprint, itemKey);
+				// Forge AE2's legacy display name omits both tag contents and capabilities. Retire
+				// ambiguous names for this pass so a third variant cannot make them unique again.
+				AEItemKey previous = resolved.putIfAbsent(fingerprint, itemKey);
+				if (previous != null && !previous.equals(itemKey)) {
+					resolved.remove(fingerprint);
+					legacy.remove(fingerprint);
+				}
 			}
 		}
 		return resolved == null ? Map.of() : resolved;
+	}
+
+	/** Resolve runtime keys and persist unique legacy identities before a later reload can pick another variant. */
+	public static boolean resolveEntries(Ae2InputFilter filter, List<Ae2InputFilter.DirectEntry> entries,
+			KeyCounter inventory, HolderLookup.Provider registries) {
+		var resolved = resolve(entries, inventory, registries);
+		boolean changed = false;
+		for (var entry : entries) {
+			if (entry.key() != null) continue;
+			AEItemKey key = resolved.get(entry.fingerprint());
+			if (key == null) continue;
+			if (entry.fingerprint().startsWith("{")) {
+				filter.resolveDirectKey(entry.index(), key);
+			} else {
+				String exact = encodeBounded(key, registries, NetworkSecurityConstants.MAX_AE_ITEM_FINGERPRINT_LENGTH);
+				if (exact != null) changed |= filter.repointDirectEntryAt(entry.index(), exact, key);
+			}
+		}
+		return changed;
 	}
 }

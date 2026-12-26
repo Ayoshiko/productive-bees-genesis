@@ -11,6 +11,7 @@ public record ResourceOutputStatus(State state, boolean meEnabled, int totalKind
 		MISSING_OWNER, BINDING_UNAVAILABLE, ME_OFFLINE, ME_MISSING_BRIDGE, ME_FULL, ME_DISABLED, PARTIAL,
 		REFERENCE_CONFLICT, REFERENCE_OWNER_MISMATCH, REFERENCE_PAUSED, ME_UNAVAILABLE }
 	public static final int MAX_ROWS = 4;
+	private static final int MAX_SUMMARY_BYTES = 8192;
 	public boolean accountReadable() {
 		return switch (state) {
 			case UNBOUND, UNAVAILABLE, PRIVATE, MISSING_OWNER, BINDING_UNAVAILABLE,
@@ -93,12 +94,18 @@ public record ResourceOutputStatus(State state, boolean meEnabled, int totalKind
 		int state = tag.getInt("state");
 		if (state < 0 || state >= State.values().length) throw new IllegalArgumentException("Unknown resource state");
 		var rows = tag.getList("balances", Tag.TAG_COMPOUND);
-		if (rows.size() > MAX_ROWS || tag.sizeInBytes() > 8192) throw new IllegalArgumentException("Resource summary exceeds budget");
+		if (rows.size() > MAX_ROWS) throw new IllegalArgumentException("Resource summary exceeds budget");
+		int emcDigits = 0;
 		var balances = new java.util.ArrayList<ResourceStack>();
 		for (var row : rows) {
 			var entry = (CompoundTag) row;
 			var key = ResourceKey.load(entry.getCompound("key"));
-            balances.add(new ResourceStack(key, ResourceExactAmounts.read(entry, "amount", key)));
+			balances.add(new ResourceStack(key, ResourceExactAmounts.read(entry, "amount", key)));
+			// 仅已通过精度校验的 EMC 可用十进制字符串。为单条余额的字符另计空间。
+			if (entry.contains("amount", Tag.TAG_STRING)) emcDigits = entry.getString("amount").length();
+		}
+		if (tag.sizeInBytes() > MAX_SUMMARY_BYTES + Character.BYTES * emcDigits) {
+			throw new IllegalArgumentException("Resource summary exceeds budget");
 		}
 		return new ResourceOutputStatus(State.values()[state], tag.getBoolean("me"), tag.getInt("kinds"), balances);
 	}

@@ -1,11 +1,12 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.config.BalanceConfig;
 import cy.jdkdigital.productivelib.common.block.entity.InventoryHandlerHelper;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.List;
+import java.util.EnumMap;
 import java.util.function.Function;
 
 /**
@@ -46,6 +47,17 @@ public class PbUpgradeInstallHandler extends InventoryHandlerHelper.UpgradeHandl
 		return 1;
 	}
 
+	@Override
+	public int getSlotLimit(int slot) {
+		return 1;
+	}
+
+	@Override
+	public boolean isInputSlotItem(int slot, @NotNull ItemStack stack) {
+		return slot == 0 && blockEntity instanceof IPbUpgradeProvider provider
+				&& provider.isPbUpgradeSupported(PbUpgradeInventorySlot.getUpgradeType(stack));
+	}
+
 	@NotNull
 	@Override
 	public ItemStack getStackInSlot(int slot) {
@@ -55,16 +67,23 @@ public class PbUpgradeInstallHandler extends InventoryHandlerHelper.UpgradeHandl
 
 	@NotNull
 	@Override
-	public ItemStack insertItem(int slot, @NotNull ItemStack stack, boolean simulate) {
+	public ItemStack insertItem(int slot, @NotNull ItemStack stack, boolean simulate, boolean external) {
+		if (slot != 0 || !(blockEntity instanceof IPbUpgradeProvider provider)
+				|| blockEntity.getLevel() == null || blockEntity.getLevel().isClientSide) return stack;
 		PbUpgradeType type = PbUpgradeInventorySlot.getUpgradeType(stack);
-		if (type == null) {
+		if (!provider.isPbUpgradeSupported(type)) return stack;
+		if (simulate) {
+			if (provider.getPbUpgradeInstalledCount(type) >= provider.getPbUpgradeLimit(type)) return stack;
+			var counts = new EnumMap<PbUpgradeType, Integer>(PbUpgradeType.class);
+			for (var upgrade : PbUpgradeType.values()) {
+				int count = provider.getPbUpgradeInstalledCount(upgrade);
+				if (count > 0) counts.put(upgrade, count);
+			}
+			if (!BalanceConfig.canInstall(type, counts)) return stack;
+		} else if (!installer.apply(type)) {
 			return stack;
 		}
-		if (simulate) {
-			// 模拟时不实际安装，返回空表示可插入
-			return ItemStack.EMPTY;
-		}
-		// 实际安装：委托给自定义升级系统，成功返回空（物品被消耗），失败返回原栈
-		return installer.apply(type) ? ItemStack.EMPTY : stack;
+		// ProductiveLib 的三参数入口也委托至此。单次回调只安装一件，剩余物品仍归调用者。
+		return stack.getCount() == 1 ? ItemStack.EMPTY : stack.copyWithCount(stack.getCount() - 1);
 	}
 }

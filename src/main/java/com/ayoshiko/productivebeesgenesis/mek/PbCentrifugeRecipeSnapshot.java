@@ -113,13 +113,21 @@ final class PbCentrifugeRecipeSnapshot {
     }
 
     /** 工作快照自身拥有输出表，不能把每次解码的配方塞进全局配方缓存。 */
-    static final class FrozenRecipe extends CentrifugeRecipe {
+    static final class FrozenRecipe extends CentrifugeRecipe implements PbRecipeOutputs.FrozenFluid {
         private final java.util.Map<ItemStack,net.minecraft.nbt.IntArrayTag> resolved;
+        private final FluidStack fluid;
+
         FrozenRecipe(ResourceLocation id, ItemStack input, Map<ItemStack, IntArrayTag> outputs, FluidStack fluid) {
             super(id, Ingredient.of(input.copyWithCount(1)), Map.of(),
                     com.mojang.datafixers.util.Pair.of(net.minecraft.core.registries.BuiltInRegistries.FLUID
                             .getKey(fluid.getFluid()).toString(), fluid.getAmount()), 1);
             resolved = outputs;
+            this.fluid = fluid.copy();
+        }
+
+        @Override
+        public FluidStack copyFrozenFluid() {
+            return fluid.copy();
         }
 
         @Override

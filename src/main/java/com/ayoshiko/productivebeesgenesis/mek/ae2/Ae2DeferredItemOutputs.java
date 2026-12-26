@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.mek.ae2;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.storage.MEStorage;
+import com.ayoshiko.productivebeesgenesis.logistics.LoadedBlockEntities;
 import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.DeferredItemOutput;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
@@ -143,7 +144,7 @@ final class Ae2DeferredItemOutputs {
         BlockEntity owner = output.owner();
         if (!output.available(ticket.epoch) || owner == null || owner.isRemoved()
                 || !(owner.getLevel() instanceof ServerLevel level) || level.getServer() != server
-                || !level.hasChunkAt(owner.getBlockPos()) || level.getBlockEntity(owner.getBlockPos()) != owner
+                || LoadedBlockEntities.get(level, owner.getBlockPos()) != owner
                 || !(owner instanceof IAe2OutputHostBase host)) return null;
         if (host.productivebeesgenesis$getAe2StateHolder() != ticket.holder
                 || ticket.holder.getOutputRevision() != ticket.revision) return null;
@@ -396,8 +397,7 @@ final class Ae2DeferredItemOutputs {
         private boolean current() {
             BlockEntity owner = ticket.output.owner();
             return ticket.output.available(ticket.epoch) && owner != null && !owner.isRemoved()
-                    && owner.getLevel() == level && level.hasChunkAt(owner.getBlockPos())
-                    && level.getBlockEntity(owner.getBlockPos()) == owner
+                    && owner.getLevel() == level && LoadedBlockEntities.get(level, owner.getBlockPos()) == owner
                     && host.productivebeesgenesis$isDirectAeOutputEnabled()
                     && host.productivebeesgenesis$isOutputPushEnabled()
                     && host.productivebeesgenesis$isAeItemOutputEnabled()

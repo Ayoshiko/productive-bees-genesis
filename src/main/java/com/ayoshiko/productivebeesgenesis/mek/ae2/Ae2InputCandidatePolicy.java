@@ -129,7 +129,7 @@ final class Ae2InputCandidatePolicy {
 				: Ae2InputCandidatePolicy.SmeltingTagGate.ALLOW_ALL;
 		// 蜜脾可处理性门：本机无对应离心配方的蜜脾（只有蜂、需其它模组机器处理）
 		// 在分类阶段就被拒，避免占用候选类型窗口并每轮空转探测槽位。
-		// 判定按 (Item, bee_type) 记忆化，只在 10 tick 候选刷新与条目极少的直探路径调用；
+		// 判定按物品、完整 NBT 和 Forge 能力记忆化，只在 10 tick 候选刷新与条目极少的直探路径调用；
 		// 每轮限速首次判定次数，防止配方重载后的首轮刷新把全量遍历堆在同一 tick。
 		buffers.combProcessableCache.beginProbeWindow();
 		buffers.resourceInputGate.prepare(host, holder, buffers, meStorage, currentTick);
@@ -151,20 +151,14 @@ final class Ae2InputCandidatePolicy {
 		// 会再次遍历每个存储单元；在大型 Omni Cell 网络中这正是 Spark 的主要热点。
 		// 单次拉取固定使用同一快照，游标回绕也不会触发第二次网络聚合。
 		KeyCounter availableStacks = null;
-		List<Ae2InputFilter.DirectEntry> directEntries = filter != null && filter.hasDirectEntries()
-				? filter.getDirectEntries() : List.of();
-		if (!directEntries.isEmpty()) {
-			boolean unresolved = directEntries.stream().anyMatch(entry -> entry.key() == null);
-			if (unresolved) {
-				availableStacks = storageService.getCachedInventory();
-				var resolvedKeys = Ae2ItemFingerprint.resolve(
-						directEntries, availableStacks, level.registryAccess());
-				for (Ae2InputFilter.DirectEntry direct : directEntries) {
-					if (direct.key() != null) continue;
-					AEItemKey resolved = resolvedKeys.get(direct.fingerprint());
-					if (resolved != null) filter.resolveDirectKey(direct.index(), resolved);
-				}
-			}
+		Ae2InputFilter.DirectEntriesSnapshot directEntrySnapshot = filter == null
+				? null : filter.directEntrySnapshot();
+		List<Ae2InputFilter.DirectEntry> directEntries = directEntrySnapshot == null
+				? List.of() : directEntrySnapshot.entries();
+		if (directEntrySnapshot != null && directEntrySnapshot.hasUnresolvedKeys()) {
+			availableStacks = storageService.getCachedInventory();
+			if (Ae2ItemFingerprint.resolveEntries(filter, directEntries, availableStacks, level.registryAccess())
+					&& host instanceof BlockEntity entity) entity.setChanged();
 		}
 		Ae2FilterMatchCache filterSnapshot = filter == null ? null : filter.pullSnapshot(tagFilterActive);
 		if (filterSnapshot != null) directEntries = filterSnapshot.directEntries;

@@ -12,12 +12,6 @@
   "outputs": [
     {
       "item": {
-        "tag": "productivebees:configurable_honeycomb_blocks"
-      },
-      "chance": 1.0
-    },
-    {
-      "item": {
         "item": "productivebees:wax"
       }
     },

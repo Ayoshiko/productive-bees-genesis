@@ -42,8 +42,8 @@ public final class ItemPushHelper {
 		return Math.max(0, stack.getCount() - remaining);
 	}
 
-	/** 与 NeoForge 相同的堆叠顺序；模拟期间能力失效后，不再返回旧目标的可抽取量。 */
-	static int simulateInsert(IItemHandler target, ItemStack stack, BooleanSupplier targetValid) {
+	/** 模拟期间能力失效后，不再返回旧目标的可抽取量。 */
+	public static int simulateInsert(IItemHandler target, ItemStack stack, BooleanSupplier targetValid) {
 		if (target == null || stack.isEmpty() || !targetValid.getAsBoolean()) return 0;
 		if (target instanceof WholeInventoryItemSimulation simulation) {
 			int accepted = simulation.productivebeesgenesis$simulateWholeItemInsert(stack);
@@ -79,7 +79,7 @@ public final class ItemPushHelper {
 				}
 			}
 		}
-		return Math.max(0, stack.getCount() - (remaining.isEmpty() ? 0 : remaining.getCount()));
+		return accepted(stack, remaining);
 	}
 
 	/**
@@ -100,7 +100,7 @@ public final class ItemPushHelper {
 	}
 
 	/** 能力在接收回调内失效时，已接收前缀照常结算，未交付余量不再访问旧目标。 */
-	static ItemStack insert(IItemHandler target, ItemStack stack, OutputCustody custody, String destination,
+	public static ItemStack insert(IItemHandler target, ItemStack stack, OutputCustody custody, String destination,
 			BooleanSupplier targetValid) {
 		ItemStack remaining = stack.copy();
 		if (!targetValid.getAsBoolean()) return remaining;
@@ -128,7 +128,7 @@ public final class ItemPushHelper {
 		int slots;
 		try {
 			slots = target.getSlots();
-		} catch (RuntimeException error) {
+		} catch (RuntimeException | LinkageError error) {
 			LogThrottle.error("item_output_slot_count", "物品输出目标槽数查询失败，target={}", destination, error);
 			return remaining;
 		}
@@ -138,7 +138,7 @@ public final class ItemPushHelper {
 				ItemStack current;
 				try {
 					current = target.getStackInSlot(i);
-				} catch (RuntimeException error) {
+				} catch (RuntimeException | LinkageError error) {
 					LogThrottle.error("item_output_slot_query", "物品输出目标槽查询失败，已交付前缀保留，target={} slot={} remaining={}",
 							destination, i, remaining.getCount(), error);
 					return remaining;

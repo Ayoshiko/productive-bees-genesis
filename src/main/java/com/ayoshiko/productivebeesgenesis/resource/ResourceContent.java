@@ -30,8 +30,6 @@ public final class ResourceContent {
             // 配置的 FE 产物面提供只出能力，其余面继续使用工作电池。
             if (net.minecraftforge.fml.ModList.get().isLoaded("ars_nouveau"))
                 com.ayoshiko.productivebeesgenesis.resource.ars.ResourceArsIntegration.register(event);
-            if (net.minecraftforge.fml.ModList.get().isLoaded("industrialforegoingsouls"))
-                com.ayoshiko.productivebeesgenesis.resource.souls.ResourceSoulIntegration.register(event);
             if (net.minecraftforge.fml.ModList.get().isLoaded("projecte"))
                 com.ayoshiko.productivebeesgenesis.resource.emc.ResourceEmcIntegration.register(event);
             if (net.minecraftforge.fml.ModList.get().isLoaded("ae2lt"))

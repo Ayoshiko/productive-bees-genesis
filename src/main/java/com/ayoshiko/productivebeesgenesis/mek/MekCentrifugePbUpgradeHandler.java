@@ -5,8 +5,10 @@ import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeInventorySlot;
 import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
 import com.ayoshiko.productivebeesgenesis.config.BalanceConfig;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
+import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import cy.jdkdigital.productivebees.ProductiveBeesConfig;
+import mekanism.api.NBTConstants;
 import mekanism.common.tile.base.TileEntityMekanism;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -436,12 +438,12 @@ public class MekCentrifugePbUpgradeHandler implements ICentrifugePbUpgradeAccess
 	private static Tag loadSlot(Tag raw, PbUpgradeInventorySlot slot, HolderLookup.Provider provider) {
 		if (raw == null) return null;
 		try {
-			if (!(raw instanceof CompoundTag saved) || !java.util.Set.of("item").containsAll(saved.getAllKeys()))
+			if (!(raw instanceof CompoundTag saved)
+					|| !java.util.Set.of(NBTConstants.ITEM, "item", NBTConstants.SIZE_OVERRIDE).containsAll(saved.getAllKeys()))
 				throw new IllegalArgumentException("Invalid PB upgrade slot");
-			if (saved.contains("item") && (!saved.contains("item", Tag.TAG_COMPOUND)
-					|| ItemStack.of(saved.getCompound("item")).isEmpty()))
-				throw new IllegalArgumentException("Invalid PB upgrade item");
-			slot.deserializeNBT(saved);
+			var stack = saved.isEmpty() ? ItemStack.EMPTY : MekSavedSlot.readItem(saved);
+			if (stack == null) return saved.copy();
+			((BasicInventorySlotAccessor) slot).productivebeesgenesis$setStackUnchecked(stack);
 			return null;
 		} catch (RuntimeException invalid) {
 			return raw.copy();

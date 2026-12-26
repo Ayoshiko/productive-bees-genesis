@@ -172,11 +172,12 @@ final class PbRecipeProcessorStateHelper {
 	 */
 	static void saveAdditional(@NotNull CompoundTag nbt, int[] pbOperatingTicks,
 			boolean[] pbProcessing, int[] pbProcessingTime) {
-		nbt.putIntArray("productivebeesgenesis_pb_progress", pbOperatingTicks);
+		// Forge 1.20 retains the supplied arrays. Advancing or reloading this tile must not mutate its snapshot.
+		nbt.putIntArray("productivebeesgenesis_pb_progress", pbOperatingTicks.clone());
 		byte[] processingBytes = new byte[pbProcessing.length];
 		for (int i = 0; i < pbProcessing.length; i++) processingBytes[i] = (byte) (pbProcessing[i] ? 1 : 0);
 		nbt.putByteArray("productivebeesgenesis_pb_processing", processingBytes);
-		nbt.putIntArray("productivebeesgenesis_pb_processing_time", pbProcessingTime);
+		nbt.putIntArray("productivebeesgenesis_pb_processing_time", pbProcessingTime.clone());
 	}
 
 	/** 加载PB配方处理状态（兼容旧存档仅含 pb_progress 的情形） */

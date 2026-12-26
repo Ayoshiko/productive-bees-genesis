@@ -7,11 +7,6 @@ import com.ayoshiko.productivebeesgenesis.mek.PbRecipeProcessor;
 import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
 import com.ayoshiko.productivebeesgenesis.util.BoundedBooleanMemo;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
-
-import javax.annotation.Nullable;
 
 /**
  * Per-host bounded cache answering “can this machine actually process this comb?”.
@@ -25,12 +20,8 @@ import javax.annotation.Nullable;
  * 判定委托宿主的 {@code productivebeesgenesis$canProcessInput}，因此自动覆盖
  * 万象创世动态配方、PB 离心配方、熔炼兼容三条语义，无需在附属侧维护蜂种名单。
  * <p>
- * <b>缓存键是 (Item, bee_type) 而非 AEItemKey</b>：蜜脾能否被离心的唯一决定因素就是
- * 这两者（PB 配方 ingredient 是 bee_type 组件匹配，固定蜜脾的类型由 Item 决定），
- * 与 {@code InputValidationCache.InputFingerprint} / {@code RecipeCacheManager.CacheKey}
- * 同一套身份语义。这样可避开 {@code AEItemKey.equals}（走
- * {@code ItemStack.isSameItemSameComponents}，geckolib 还有 mixin 包裹）——
- * spark vVh8WfPCN3 实测按 AEItemKey 记忆化时 map 查找自身 self 时间即达 508ms。
+ * Forge AE2 15 的 AEItemKey 按物品、内部驻留的 NBT 和 Forge 能力比较，哈希已缓存。
+ * 相同蜂种的不同变体可能匹配不同的配方，不能把一个变体的负结果用于其余变体。
  * <p>
  * <b>失效条件</b>：{@link ProductiveBeesGenesis#RECIPE_VERSION}（配方/标签重载）
  * 与 per-machine 熔炼兼容开关。后者必须纳入：固定蜜脾（ghostly/milky/powdery）与
@@ -64,11 +55,7 @@ final class Ae2CombProcessableCache {
 	 */
 	static final int MAX_PROBES_PER_WINDOW = 64;
 
-	/** 蜜脾身份：Item + bee_type（固定蜜脾的 bee_type 由 Item 推导，见 CombFuzzyMatcher）。 */
-	private record CombIdentity(Item item, @Nullable ResourceLocation beeType) {
-	}
-
-	private final BoundedBooleanMemo<CombIdentity> entries = new BoundedBooleanMemo<>(MAX_ENTRIES);
+	private final BoundedBooleanMemo<AEItemKey> entries = new BoundedBooleanMemo<>(MAX_ENTRIES);
 	private long observedRecipeVersion = Long.MIN_VALUE;
 	private boolean observedSmeltingEnabled;
 	private int remainingProbes;
@@ -93,8 +80,7 @@ final class Ae2CombProcessableCache {
 		if (key == null) return false;
 		if (host == null) return true;
 		refreshInvalidation(smeltingEnabled);
-		CombIdentity identity = new CombIdentity(key.getItem(), CombFuzzyMatcher.getBeeType(key));
-		int state = entries.state(identity);
+		int state = entries.state(key);
 		if (state == BoundedBooleanMemo.STATE_TRUE) return true;
 		PbRecipeProcessor processor = null;
 		if (host instanceof IFactoryPbDelegateAccess factory) processor = factory.productivebeesgenesis$getPbProcessor();
@@ -108,16 +94,15 @@ final class Ae2CombProcessableCache {
 
 		boolean result;
 		try {
-			// AE2 返回的只读栈不被本类修改或持有
-			ItemStack probe = key.getReadOnlyStack();
-			result = host.productivebeesgenesis$canProcessInput(probe);
+			// 只读栈仅用于探测，缓存保留不可变的 AE 键
+			result = host.productivebeesgenesis$canProcessInput(key.getReadOnlyStack());
 		} catch (LinkageError | RuntimeException error) {
 			// 失败按放行处理（见类注释）：宁可多探测，不可饿死合法蜜脾
 			LogThrottle.warn("ae2_comb_processable_cache",
 					"AE2 蜜脾可处理性判定异常，本次按可处理放行 key={}: {}", key, error.toString());
-			result = true;
+			return true;
 		}
-		return entries.remember(identity, result);
+		return entries.remember(key, result);
 	}
 
 	/**

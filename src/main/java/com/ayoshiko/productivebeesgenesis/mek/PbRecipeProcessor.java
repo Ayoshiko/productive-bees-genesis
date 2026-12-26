@@ -8,6 +8,7 @@ import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
 import com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
+import mekanism.api.NBTConstants;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.inventory.container.MekanismContainer;
 import mekanism.common.tile.base.TileEntityMekanism;
@@ -554,7 +555,7 @@ public class PbRecipeProcessor {
 		if (saved.contains(NBT_PAID_WORK)
 				|| !saved.contains("productivebeesgenesis_pb_progress", Tag.TAG_INT_ARRAY)) return;
 		int[] progress = saved.getIntArray("productivebeesgenesis_pb_progress");
-		var savedInventory = saved.getList(mekanism.api.NBTConstants.ITEMS, Tag.TAG_COMPOUND);
+		var savedInventory = saved.getList(NBTConstants.ITEMS, Tag.TAG_COMPOUND);
 		var restoredInventory = tile.getInventorySlots(null);
 		if (savedInventory.isEmpty()) return;
 		boolean changed = false;
@@ -564,15 +565,20 @@ public class PbRecipeProcessor {
 			IInventorySlot input = context.inputSlot(process);
 			int savedIndex = restoredInventory.indexOf(input);
 			if (savedIndex < 0) continue;
-			ItemStack savedInput = ItemStack.EMPTY;
+			CompoundTag matchingSlot = null;
 			for (Tag entry : savedInventory) {
-				if (entry instanceof CompoundTag slot && slot.getInt("Slot") == savedIndex) {
-					savedInput = ItemStack.of(slot.getCompound("item"));
+				if (!(entry instanceof CompoundTag slot) || MekSavedSlot.index(slot) != savedIndex) continue;
+				if (matchingSlot != null) {
+					matchingSlot = null;
 					break;
 				}
+				matchingSlot = slot;
 			}
-			if (savedInput.isEmpty() || !ItemStack.matches(savedInput, input.getStack())) continue;
+			if (matchingSlot == null) continue;
+			ItemStack savedInput = MekSavedSlot.readItem(matchingSlot);
+			if (savedInput == null || !ItemStack.matches(savedInput, input.getStack())) continue;
 			legacyInputs[process] = savedInput.copyWithCount(1);
+			pausedWork.restoreReservation(process, null, legacyInputs[process], tile.getLevel().registryAccess());
 			changed = true;
 		}
 		if (changed) context.productivebeesgenesis$markForSave();

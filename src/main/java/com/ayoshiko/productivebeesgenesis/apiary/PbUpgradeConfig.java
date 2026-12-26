@@ -8,8 +8,7 @@ import cy.jdkdigital.productivebees.ProductiveBeesConfig;
 	 * PB 原版 {@code ProductiveBeesConfig.Upgrades} 定义了：
 	 * <ul>
 	 *   <li>{@code productivityMultiplier[1..4]}：α/β/γ/Ω 产量升级每级加成（默认 1.2/1.5/2.0/2.6）</li>
-	 *   <li>{@code timeBonus}：时间升级每级缩短比例（默认 0.15）</li>
-	 *   <li>{@code stabilityChanceIncrease}：稳定性升级概率加成（默认 0.15，离心机已直接读取）</li>
+	 *   <li>{@code timeBonus}：时间升级每级时间除数加成（PB 12 默认 0.20）</li>
 	 * </ul>
 	 * 玩家修改 PB 配置文件后，本模组蜂箱/离心机的升级效果会同步生效。
 	 * <p>
@@ -21,7 +20,7 @@ import cy.jdkdigital.productivebees.ProductiveBeesConfig;
 public final class PbUpgradeConfig {
 
 	/** PB 原版 timeBonus 默认值（配置未加载/读取异常时回退） */
-	private static final float DEFAULT_TIME_BONUS = 0.15f;
+	private static final float DEFAULT_TIME_BONUS = 0.20f;
 
 	private PbUpgradeConfig() {
 	}
@@ -52,9 +51,9 @@ public final class PbUpgradeConfig {
 	}
 
 	/**
-	 * 获取 PB 时间升级的每级时间缩短比例（timeBonus）。
+	 * 获取 PB 时间升级的每级时间除数加成（timeBonus）。
 	 *
-	 * @return 配置值；配置未就绪或异常时回退 0.15（PB 默认）
+	 * @return 配置值；配置未就绪或异常时回退 0.20（PB 12 默认）
 	 */
 	public static float timeBonus() {
 		try {
@@ -68,16 +67,13 @@ public final class PbUpgradeConfig {
 		}
 	}
 
-	/** PB 原版 stabilityChanceIncrease 默认值（配置未加载/读取异常时回退） */
+	/** PB 12 没有稳定性配置，使用 PB 13 默认值。 */
 	private static final float DEFAULT_STABILITY_BONUS = 0.15f;
 
 	/**
-	 * 获取 PB 稳定性升级的每级概率加成（stabilityChanceIncrease）。
-	 *
-	 * @return 配置值；配置未就绪或异常时回退 0.15（PB 默认）
+	 * 获取 Genesis 稳定性升级的每级概率加成。
 	 */
 	public static float stabilityChanceIncrease() {
-		// PB 12 has no stability configuration; Genesis retains the PB 13 default.
 		return DEFAULT_STABILITY_BONUS;
 	}
 }

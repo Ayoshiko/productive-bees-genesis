@@ -1,13 +1,16 @@
 package com.ayoshiko.productivebeesgenesis.resource;
 
+import com.ayoshiko.productivebeesgenesis.MyriadCreationsEventHandler;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
+import com.ayoshiko.productivebeesgenesis.apiary.BeeProductivityGene;
+import com.ayoshiko.productivebeesgenesis.port.ForgePbUpgrades;
 import cy.jdkdigital.productivebees.ProductiveBeesConfig;
 import cy.jdkdigital.productivebees.common.block.entity.AdvancedBeehiveBlockEntity;
 import cy.jdkdigital.productivebees.common.block.entity.AdvancedBeehiveBlockEntityAbstract;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
 import cy.jdkdigital.productivebees.common.entity.bee.ProductiveBee;
 import cy.jdkdigital.productivelib.event.BeeReleaseEvent;
-import com.ayoshiko.productivebeesgenesis.port.ForgePbUpgrades;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -42,6 +45,8 @@ public final class PbResourceProduction {
 		if (hive.getLevel() instanceof ServerLevel level && ResourceRuntime.reloadBlocked(level.getServer())) {
 			return false;
 		}
+		if (MyriadCreationsEventHandler.isMyriadCreationsDisabled(ResourceLocation.tryParse(
+				BeeDesignerIdentity.migrate(occupant.nbt.getString("type"))))) return false;
 		var scope = current(hive);
 		if (scope == null) return true;
 		long readyAt = (long) occupant.minOccupationTicks + (scope.simulated ? 450 : 0);
@@ -132,14 +137,14 @@ public final class PbResourceProduction {
 				scope.host.account(scope.hive);
 				if (scope.sawEvent) {
 					if (scope.produces && scope.localOutput != null) {
-						var occupants = com.ayoshiko.productivebeesgenesis.port.ForgePbUpgrades.occupants(scope.hive);
+						var occupants = ForgePbUpgrades.occupants(scope.hive);
 						scope.localOutput.commit(() -> {
 							scope.host.account(scope.hive);
-							if (com.ayoshiko.productivebeesgenesis.port.ForgePbUpgrades.inventory((AdvancedBeehiveBlockEntity)scope.hive) != scope.inventory) {
+							if (ForgePbUpgrades.inventory((AdvancedBeehiveBlockEntity) scope.hive) != scope.inventory) {
 								throw new IllegalStateException("PB mixed inventory replaced");
 							}
 							if (!java.util.Objects.equals(occupants,
-									com.ayoshiko.productivebeesgenesis.port.ForgePbUpgrades.occupants(scope.hive))) {
+									ForgePbUpgrades.occupants(scope.hive))) {
 								throw new IllegalStateException("PB occupants changed during item commit");
 							}
 						});
@@ -216,8 +221,7 @@ public final class PbResourceProduction {
 			}
 			try {
 				if (!(hive instanceof AdvancedBeehiveBlockEntity advanced)
-						|| false
-						|| false) {
+						|| ForgePbUpgrades.hasAdditionalHiveOutputs(advanced)) {
 					host.status("unsupported_upgrade");
 					return false;
 				}
@@ -231,7 +235,7 @@ public final class PbResourceProduction {
 								* advanced.getUpgradeCount(ForgePbUpgrades.UPGRADE_PRODUCTIVITY_3.get())
 						+ ProductiveBeesConfig.UPGRADES.productivityMultiplier4.get()
 								* advanced.getUpgradeCount(ForgePbUpgrades.UPGRADE_PRODUCTIVITY_4.get());
-				int gene = data.getInt("bee_productivity");
+				int gene = BeeProductivityGene.readLevel(data);
 				var planned = new ResourceRollPlan(spec.outputs(), modifier, gene, 0);
 				if (planned.maximum().isEmpty()) return true;
 				if (!host.fits(candidate, planned.maximum())) {
@@ -249,7 +253,7 @@ public final class PbResourceProduction {
 						? com.ayoshiko.productivebeesgenesis.util.EssenceConversionUpgradeHelper.plan(level) : null;
 				if (spec.mixed()) {
 					if (!((PbResourceBridge) hive).productivebeesgenesis$mixedBridgeReady()
-							|| !(com.ayoshiko.productivebeesgenesis.port.ForgePbUpgrades.inventory(advanced) instanceof net.minecraftforge.items.ItemStackHandler local)) {
+							|| !(ForgePbUpgrades.inventory(advanced) instanceof net.minecraftforge.items.ItemStackHandler local)) {
 						host.status("unsupported_mixed_inventory");
 						return false;
 					}

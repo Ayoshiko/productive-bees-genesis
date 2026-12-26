@@ -314,7 +314,7 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 
 	@Override protected void onUpdateServer() { portOnUpdateServer(); }
 	protected boolean portOnUpdateServer() {
-		boolean sendUpdatePacket = AbstractMekCentrifugeFactoryJdteSupport.onUpdateServer(this, inputSlots, () -> portSuperOnUpdateServer());
+		boolean sendUpdatePacket = FactoryUpgradeStateHelper.onUpdateServer(this, inputSlots, this::portSuperOnUpdateServer);
 
         soundHandler.maybePlayWorkSound(getActive());
         return sendUpdatePacket;

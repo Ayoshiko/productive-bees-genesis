@@ -1,19 +1,16 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeNbtKeys;
+import com.ayoshiko.productivebeesgenesis.mek.MekSavedSlot;
+import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankNbtCodec;
-import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
 import mekanism.api.DataHandlerUtils;
 import mekanism.api.NBTConstants;
-import mekanism.common.tile.base.TileEntityMekanism;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.EntityBlock;
 import net.minecraftforge.fluids.FluidStack;
 
 import java.util.ArrayList;
@@ -29,18 +26,30 @@ final class MachineCraftingFluidTransfer {
 
 	static void transfer(List<ItemStack> inputs, ItemStack result, RegistryAccess registries) {
 		List<FluidStack> fluids = new ArrayList<>();
+		List<Integer> positions = new ArrayList<>();
+		boolean pending = false;
 		for (ItemStack input : inputs) {
-			read(input.getTagElement("BlockEntityTag"), fluids, registries);
+			CompoundTag data = input.getTagElement("BlockEntityTag");
+			if (data == null) continue;
+			Tag receipt = data.get("output_custody");
+			pending |= receipt != null && (!(receipt instanceof CompoundTag request) || !request.isEmpty());
+			read(input, data, fluids, positions, registries);
 		}
 		if (fluids.isEmpty()) {
 			return;
 		}
-		if (!(result.getItem() instanceof BlockItem item) || !(item.getBlock() instanceof EntityBlock block)
-				|| !(block.newBlockEntity(BlockPos.ZERO, item.getBlock().defaultBlockState()) instanceof TileEntityMekanism tile)) {
-			throw new IllegalArgumentException("Machine has no fluid receiver");
-		}
+		var tile = LegacyMachineInventory.tile(result);
+		if (tile == null) throw new IllegalArgumentException("Machine has no fluid receiver");
 		var tanks = tile.getFluidTanks(null);
-		FluidStack[] layout = MultiFluidTankNbtCodec.plan(fluids, tanks);
+		FluidStack[] layout = MultiFluidTankNbtCodec.plan(fluids, tanks, positions);
+		if (pending) {
+			for (int i = 0; i < fluids.size(); i++) {
+				int index = positions.get(i);
+				if (inputs.size() > 1 || index < 0 || index >= layout.length || !fluids.get(i).isFluidStackIdentical(layout[index])) {
+					throw new IllegalArgumentException("A pending output cannot change tank positions");
+				}
+			}
+		}
 		for (int index = 0; index < layout.length; index++) {
 			tanks.get(index).setStack(layout[index]);
 		}
@@ -53,25 +62,60 @@ final class MachineCraftingFluidTransfer {
 		}
 	}
 
-	private static void read(CompoundTag data, List<FluidStack> fluids, RegistryAccess registries) {
-		if (data == null) {
-			return;
-		}
-		if (data.contains(MULTI_TANKS)) {
-			fluids.addAll(MultiFluidTankNbtCodec.decode(data.get(MULTI_TANKS), registries));
-		} else if (data.contains(NBTConstants.FLUID_TANKS)) {
+	private static void read(ItemStack input, CompoundTag data, List<FluidStack> fluids, List<Integer> positions,
+			RegistryAccess registries) {
+		Tag multi = data.get(MULTI_TANKS);
+		List<FluidStack> nativeFluids = new ArrayList<>();
+		List<Integer> indices = new ArrayList<>();
+		boolean nativeInventory = data.contains(NBTConstants.FLUID_TANKS);
+		if (nativeInventory) {
 			Tag stored = data.get(NBTConstants.FLUID_TANKS);
 			if (!(stored instanceof ListTag tanks) || !tanks.isEmpty() && tanks.getElementType() != Tag.TAG_COMPOUND) {
 				throw new IllegalArgumentException("Invalid stored fluid tanks");
 			}
+			int previous = -1;
+			int limit = !tanks.isEmpty() && LegacyMachineInventory.tile(input) instanceof PbRecipeContext context
+					? context.processes() : 1;
 			for (Tag entry : tanks) {
 				CompoundTag tank = (CompoundTag) entry;
-				if (tank.contains("stored")) {
-					fluids.add(ForgeNbt.readFluid(tank.get("stored")).orElseThrow());
+				int index = MekSavedSlot.index(tank, NBTConstants.TANK);
+				if (tank.size() != 2 || index <= previous || index >= limit
+						|| !tank.contains(NBTConstants.STORED, Tag.TAG_COMPOUND)) {
+					throw new IllegalArgumentException("Invalid stored fluid position");
 				}
+				previous = index;
+				indices.add(index);
+				nativeFluids.add(MultiFluidTankNbtCodec.decodeFluid(tank.get(NBTConstants.STORED)));
 			}
-		} else if (data.contains(LEGACY_TANK)) {
-			fluids.add(ForgeNbt.readFluid(data.getCompound(LEGACY_TANK).get("Fluid")).orElseThrow());
 		}
+		if (multi != null && !MultiFluidTankNbtCodec.isEmptyInventory(multi)) {
+			var saved = MultiFluidTankNbtCodec.decode(multi, registries);
+			if (nativeInventory || data.contains(NBTConstants.REDSTONE, Tag.TAG_BYTE)) {
+				if (saved.size() != nativeFluids.size()) throw new IllegalArgumentException("Conflicting multi-tank inventory");
+				for (int i = 0; i < saved.size(); i++) {
+					if (!saved.get(i).isFluidStackIdentical(nativeFluids.get(i))
+							|| !MultiFluidTankNbtCodec.matchesNativeEntry(data.getList(NBTConstants.FLUID_TANKS, Tag.TAG_COMPOUND)
+									.getCompound(i), indices.get(i), (CompoundTag) multi, i))
+						throw new IllegalArgumentException("Conflicting saved fluid at " + i);
+				}
+			} else {
+				nativeFluids.addAll(saved);
+				for (int i = 0; i < saved.size(); i++) indices.add(-1);
+			}
+		}
+		if (data.contains(LEGACY_TANK)) {
+			var legacy = data.getCompound(LEGACY_TANK);
+			if (legacy.size() != 1) throw new IllegalArgumentException("Invalid legacy fluid inventory");
+			var saved = MultiFluidTankNbtCodec.decodeFluid(legacy.get("Fluid"));
+			if (nativeInventory || !nativeFluids.isEmpty()) {
+				if (nativeFluids.size() != 1 || indices.get(0) > 0 || !saved.isFluidStackIdentical(nativeFluids.get(0)))
+					throw new IllegalArgumentException("Conflicting legacy fluid inventory");
+			} else {
+				nativeFluids.add(saved);
+				indices.add(0);
+			}
+		}
+		fluids.addAll(nativeFluids);
+		positions.addAll(indices);
 	}
 }

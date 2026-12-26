@@ -54,7 +54,7 @@ public final class ResourceNativeOutput {
                 var rows = new ArrayList<ResourceKey>();
                 for (var key : balances.keySet()) {
                     var type = ResourceNativeType.of(key);
-                    if (type != null && type != ResourceNativeType.AIR) rows.add(key);
+                    if (type != null && type != ResourceNativeType.AIR && type.available()) rows.add(key);
                 }
                 keys = List.copyOf(rows);
                 faces.keySet().retainAll(rows);
@@ -89,11 +89,6 @@ public final class ResourceNativeOutput {
         }
         faces.put(chosen, (face + 1) % SIDES.length);
         var side = SIDES[face];
-        if (chosenType == ResourceNativeType.SOUL
-                && false) {
-            nextAttempt = now + 1;
-            return;
-        }
         try {
             long accepted = transfer(host, chosen, side);
             nextAttempt = now + (accepted > 0 ? 1 : 4);
@@ -114,8 +109,6 @@ public final class ResourceNativeOutput {
         if (type == ResourceNativeType.AIR && !state.nativeConfig().eject(type)) return false;
         var neighbor = host.getBlockPos().relative(side);
         if (!level.getChunkSource().hasChunk(neighbor.getX() >> 4, neighbor.getZ() >> 4)) return false;
-        if (type == ResourceNativeType.SOUL
-                && false) return true;
         var receiver = receiver(level, host, key, side);
         // FE 接收桥可能按整数换算；单个 FE 的往返舍入为零不代表接收方满载。
         long probeAmount = type == ResourceNativeType.ENERGY
@@ -159,7 +152,7 @@ public final class ResourceNativeOutput {
         var opposite = side.getOpposite();
         var type = ResourceNativeType.of(key);
         if (type == ResourceNativeType.SOURCE) return com.ayoshiko.productivebeesgenesis.resource.ars.ResourceArsIntegration.receiver(level, pos, opposite);
-        if (type == ResourceNativeType.SOUL) return com.ayoshiko.productivebeesgenesis.resource.souls.ResourceSoulIntegration.receiver(level, pos, opposite);
+        if (type == ResourceNativeType.SOUL) return com.ayoshiko.productivebeesgenesis.resource.souls.ResourceSoulIntegration.receiver(level, pos);
         if (type == ResourceNativeType.LIGHTNING) return com.ayoshiko.productivebeesgenesis.resource.lightning.ResourceLightningIntegration.receiver(level, pos, opposite, key);
         if (type == ResourceNativeType.AIR) return com.ayoshiko.productivebeesgenesis.resource.air.ResourceAirOutput.receiver(level, pos, opposite);
         if (type == ResourceNativeType.ENERGY) {

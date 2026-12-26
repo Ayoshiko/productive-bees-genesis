@@ -48,22 +48,11 @@ import java.util.function.IntPredicate;
 	 */
 public class MultiFluidTankHolder implements IFluidTankHolder {
 
-	/** 流体类型标识 — Fluid + 组件补丁状态/哈希,用作 Map key */
-	private record FluidKey(Fluid fluid, boolean componentsEmpty, int componentsHash) {
-
-		/**
-		 * 从 FluidStack 构造 FluidKey
-		 * <br/>
-		 * 无组件补丁的常见流体跳过 hashCode；带组件时使用内容哈希区分
-		 * (如不同 NBT 的蜂蜜),与 {@link FluidStack#isSameFluidSameComponents} 语义一致。
-		 *
-		 * @param stack 流体栈
-		 * @return 流体类型标识
-		 */
+	/** 按 Forge 的 isFluidEqual 区分完整 NBT（包括无标签与空标签），数量不参与分槽。 */
+	private record FluidKey(Fluid fluid, @Nullable CompoundTag tag) {
 		static FluidKey of(FluidStack stack) {
-			boolean componentsEmpty = !stack.hasTag();
-			return new FluidKey(stack.getFluid(), componentsEmpty,
-					componentsEmpty ? 0 : com.ayoshiko.productivebeesgenesis.util.StackTags.hash(stack));
+			CompoundTag tag = stack.getTag();
+			return new FluidKey(stack.getFluid(), tag == null ? null : tag.copy());
 		}
 	}
 
@@ -94,6 +83,7 @@ public class MultiFluidTankHolder implements IFluidTankHolder {
 
 	/** 游戏刻提供器 — 驱动轮转视图；无世界时返回 0 */
 	private final LongSupplier gameTimeSupplier;
+	private long lastEmptyMappingCheck = Long.MIN_VALUE;
 
 	/** 最大槽位数(构造时传入,等于预分配数量) */
 	private final int maxTanks;
@@ -414,15 +404,20 @@ public class MultiFluidTankHolder implements IFluidTankHolder {
 		return emptyTankCount.get();
 	}
 
-	/**
-	 * 回收空槽映射（v2.0.9 修复 BUG #2）
-	 * <br/>
-	 * <b>原误解澄清：</b>原注释说"预分配后槽位固定不可回收，回收会导致槽位数量不一致"。
-	 * 实际上回收的是 tanksByFluidKey 中的映射关系（FluidKey → Tank），不是从 tanksInOrder 中移除槽位。
-	 * tanksInOrder 始终保持 maxTanks 个槽位，DataSlot 偏移不会发生。回收映射后，空槽可以被其他流体类型重新使用。
-	 * <p>
-	 * <b>线程安全：</b>synchronized 保护回收过程，防止与 getTankForInsert 并发冲突
-	 */
+	/** 各等级工厂在预留本轮配方前调用。跳过的加速子刻不进入此处。 */
+	public void beginServerProcessingPass() {
+		long now = gameTimeSupplier.getAsLong();
+		if (lastEmptyMappingCheck != Long.MIN_VALUE && now >= lastEmptyMappingCheck
+				&& now - lastEmptyMappingCheck < 100) {
+			return;
+		}
+		lastEmptyMappingCheck = now;
+		if (emptyTankCount.get() == 0) {
+			reclaimEmptyTanks();
+		}
+	}
+
+	/** 仅释放已抽空的类型映射，保留原生槽顺序及客户端同步索引。 */
 	public synchronized void reclaimEmptyTanks() {
 		externalTankView.invalidate();
 		// 回收 tanksByFluidKey 中的空映射（tanksInOrder 槽位固定不变）
@@ -499,8 +494,13 @@ public class MultiFluidTankHolder implements IFluidTankHolder {
 		return unresolvedSavedData != null;
 	}
 
-	void preserveUnresolvedSavedData(Tag raw) {
-		unresolvedSavedData = raw.copy();
+	void preserveUnresolvedSavedData(CompoundTag snapshot) {
+		unresolvedSavedData = snapshot;
+	}
+
+	void acceptNativeInventory() {
+		unresolvedSavedData = null;
+		rebuildMappings();
 	}
 
 	void restoreLayout(FluidStack[] layout) {

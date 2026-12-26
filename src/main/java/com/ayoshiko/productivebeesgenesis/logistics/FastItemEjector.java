@@ -17,6 +17,7 @@ import mekanism.common.tile.component.config.ConfigInfo;
 import mekanism.common.tile.component.config.DataType;
 import mekanism.common.tile.component.config.slot.ISlotInfo;
 import mekanism.common.tile.component.config.slot.InventorySlotInfo;
+import mekanism.common.tile.transmitter.TileEntityLogisticalTransporterBase;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.items.IItemHandler;
@@ -66,14 +67,13 @@ public final class FastItemEjector {
 	 * @param tile 所属机器
 	 */
 	public FastItemEjector(TileEntityMekanism tile) {
-		this.targets = new NeighborItemTargets(tile);
+		this.targets = new NeighborItemTargets(tile, this::onTargetInvalidated);
 		this.owner = tile;
 	}
 
 	/** 侧面配置变更时调用。 */
 	public void onConfigChanged() {
 		targets.invalidate();
-		for (Direction side : Direction.values()) onTargetInvalidated(side);
 	}
 
 	/**
@@ -113,7 +113,7 @@ public final class FastItemEjector {
 				IItemHandler target;
 				try {
 					target = targets.handler(side);
-				} catch (RuntimeException error) {
+				} catch (RuntimeException | LinkageError error) {
 					LogThrottle.error("neighbor_output_capability", "相邻物品输出能力查询失败，pos={} side={}",
 							owner.getBlockPos(), side, error);
 					continue;
@@ -158,10 +158,9 @@ public final class FastItemEjector {
 			try {
 				handed = custody.handoffItem(taken, "transporter", () -> {
 					var request = TransitRequest.simple(taken.copy());
-					if(tile.getLevel()==null || !tile.getLevel().hasChunkAt(tile.getBlockPos().relative(side)))return 0;
-                var neighbor=tile.getLevel().getBlockEntity(tile.getBlockPos().relative(side));
-                if(!(neighbor instanceof mekanism.common.tile.transmitter.TileEntityLogisticalTransporterBase transporter))return 0;
-                var response=transporter.getTransmitter().insert(tile,request,ejector.getOutputColor(),true,0);
+					var neighbor = LoadedBlockEntities.get(tile.getLevel(), tile.getBlockPos().relative(side));
+					if (!(neighbor instanceof TileEntityLogisticalTransporterBase transporter)) return 0;
+					var response = transporter.getTransmitter().insert(tile, request, ejector.getOutputColor(), true, 0);
 					return response.isEmpty() ? 0 : response.getSendingAmount();
 				});
 			} catch (RuntimeException | LinkageError failure) {
@@ -207,7 +206,7 @@ public final class FastItemEjector {
 			IItemHandler target;
 			try {
 				target = targets.handler(side);
-			} catch (RuntimeException error) {
+			} catch (RuntimeException | LinkageError error) {
 				LogThrottle.error("neighbor_output_capability", "相邻物品输出能力查询失败，pos={} side={}",
 						owner.getBlockPos(), side, error);
 				continue;
@@ -270,7 +269,14 @@ public final class FastItemEjector {
 
 			long started = System.nanoTime();
 			try {
-				int accepted = ItemPushHelper.simulateInsert(state.target, available, state::isValid);
+				int accepted;
+				try {
+					accepted = ItemPushHelper.simulateInsert(state.target, available, state::isValid);
+				} catch (RuntimeException | LinkageError error) {
+					LogThrottle.error("neighbor_output_simulation", "相邻物品输出模拟失败，源槽未扣量，pos={} slot={}",
+							owner.getBlockPos(), slotIndex, error);
+					break;
+				}
 				if (accepted <= 0) {
 					state.rememberRejected(available, gameTime, binding);
 					continue;

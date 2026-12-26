@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.util;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.config.ModConfig;
 import com.ayoshiko.productivebeesgenesis.config.ServerConfigRuntime;
+import com.ayoshiko.productivebeesgenesis.port.ForgeBeeDefinition;
 import cy.jdkdigital.productivebees.setup.BeeReloadListener;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -75,11 +76,8 @@ public final class BeeConfigApplier {
 		}
 
 		// PB 属性
-		data.putString("weather_tolerance", config.weatherTolerance.get());
-		data.putString("temper", config.temper.get());
-		data.putString("behavior", config.behavior.get());
-		data.putString("endurance", config.endurance.get());
-		data.putString("productivity", config.productivity.get());
+		putBeeAttributes(data, config.weatherTolerance.get(), config.temper.get(),
+				config.behavior.get(), config.endurance.get(), config.productivity.get());
 
 		// 基础属性
 		data.putBoolean("createComb", config.createComb.get());
@@ -96,6 +94,16 @@ public final class BeeConfigApplier {
 		data.putBoolean("waterproof", config.waterproof.get());
 		data.putBoolean("fireproof", config.fireproof.get());
 		return new Snapshot(data);
+	}
+
+	/** 将五项属性转换为 Productive Bees 12 在实体默认属性应用阶段读取的整数标签。 */
+	static void putBeeAttributes(CompoundTag data, String weatherTolerance, String temper,
+			String behavior, String endurance, String productivity) {
+		data.putInt("weather_tolerance", ForgeBeeDefinition.nativeAttributeValue("weather_tolerance", weatherTolerance));
+		data.putInt("temper", ForgeBeeDefinition.nativeAttributeValue("temper", temper));
+		data.putInt("behavior", ForgeBeeDefinition.nativeAttributeValue("behavior", behavior));
+		data.putInt("endurance", ForgeBeeDefinition.nativeAttributeValue("endurance", endurance));
+		data.putInt("productivity", ForgeBeeDefinition.nativeAttributeValue("productivity", productivity));
 	}
 
 	/** 内部 NBT 不向调用方暴露；仅由当前会话在游戏线程应用。 */

@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
+import mekanism.api.math.FloatingLong;
 
 /**
 	 * 蜜蜂能耗/产出计数数学工具 — 从 {@link BeeSlotTickProcessor} 拆分的静态辅助类。
@@ -16,8 +17,7 @@ final class ApiaryEnergyMath {
 	 * 计算单只蜜蜂每 tick 能耗
 	 * <br/>
 	 * = MachineEnergyContainer 当前每槽每 tick 能耗。
-	 * Mekanism 已按 {@code ceil(base × multiplier)} 公式应用 SPEED/ENERGY 升级，
-	 * 因此这里不能再次用浮点倍率计算，否则会丢失工厂等级并产生截断误差。
+	 * 传入的 FE 已含 SPEED/ENERGY 升级，不能再次应用倍率。
 	 * <p>
 	 *
 	 * @param energyPerTick MachineEnergyContainer 当前每槽每 tick 能耗
@@ -35,6 +35,11 @@ final class ApiaryEnergyMath {
 	 */
 	static long calculateBeeEnergyCost(long energyPerTick, boolean creativeInstalled) {
 		return creativeInstalled ? 0L : calculateBeeEnergyCost(energyPerTick);
+	}
+
+	/** Mekanism 10.4 保留升级后的小数。单蜂费用向上取整，可用余额仍向下取整。 */
+	static long calculateBeeEnergyCost(FloatingLong fePerTick, boolean creativeInstalled) {
+		return creativeInstalled ? 0L : fePerTick.ceil().longValue();
 	}
 
 	/** 计算单只蜜蜂在当前真实游戏刻内（含加速批量）应扣除的能量。 */

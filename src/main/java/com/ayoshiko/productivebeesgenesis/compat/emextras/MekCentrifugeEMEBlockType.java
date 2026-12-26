@@ -10,10 +10,8 @@ import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import com.jerry.mekanism_extras.common.content.blocktype.ExtraMachine;
 import io.github.masyumero.emextras.common.block.attribute.EMExtraAttributeTier;
 import io.github.masyumero.emextras.common.block.attribute.EMExtraAttributeUpgradeable;
-import io.github.masyumero.emextras.common.content.blocktype.EMExtraFactoryType;
 import io.github.masyumero.emextras.common.content.blocktype.EMExtraMachine;
 import io.github.masyumero.emextras.common.tier.EMExtraFactoryTier;
-import mekanism.common.block.attribute.AttributeFactoryType;
 import mekanism.common.block.attribute.Attributes;
 import mekanism.common.content.blocktype.FactoryType;
 import mekanism.common.content.blocktype.Machine;
@@ -119,8 +117,8 @@ public final class MekCentrifugeEMEBlockType {
 	 * 关键：使用without(EMExtraAttributeUpgradeable.class)移除EME Mixin可能注入的错误升级属性
 	 * （指向EME原版电力熔炼炉工厂），然后添加自己的EMExtraAttributeUpgradeable指向离心机工厂。
 	 * <p>
-	 * 配置卡兼容性：额外添加AttributeFactoryType(SMELTING)，使EME工厂方块同时拥有
-	 * AttributeFactoryType和EMExtraAttributeFactoryType两种属性。
+	 * 配置卡兼容性：EMExtraMachine构造器提供AttributeFactoryType(SMELTING)，
+	 * 使EME工厂方块可以与原版/EM/ME工厂互相粘贴配置。
 	 * MekanismUtils.isSameTypeFactory()只检查AttributeFactoryType，若EME方块缺少此属性，
 	 * 配置卡无法在EME工厂与原版/EM/ME工厂之间互相粘贴。添加后三个TileEntity的
 	 * isConfigurationDataCompatible()能正确识别EME方块并允许跨等级粘贴配置。
@@ -134,7 +132,7 @@ public final class MekCentrifugeEMEBlockType {
 		var builder = EMEForgeMachineBuilder
 				.createEMExtraFactoryMachine(() -> EME_FACTORY_TILES.get(tier),
 				MekCentrifugeBlockType.descriptionLang(tier.getEMExtraTier().getLowerName() + "_emextra_mek_centrifuge_factory"),
-							EMExtraFactoryType.SMELTING)
+							FactoryType.SMELTING)
 				.withEnergyConfig(() -> MekCentrifugeEnergyScaling.balancedBaseEnergyPerTick(
 							ModConfig.SERVER.mekCentrifugeEnergyPerTick.get()),
 						() -> SaturatingMath.saturatingMultiply(
@@ -146,9 +144,7 @@ public final class MekCentrifugeEMEBlockType {
 				.with(Attributes.SECURITY)
 				.withGui(() -> EMEMenuTypeRegistration.EME_CENTRIFUGE_FACTORY)
 				// 不添加 withSound：工作声改由 MekCentrifugeSoundHandler 服务端播放（降噪 + 破坏后不残留满音量循环）
-				// 添加原版AttributeFactoryType(SMELTING)，使EME方块能被MekanismUtils.isSameTypeFactory()
-				// 识别，从而支持配置卡在EME工厂与原版/EM/ME工厂之间跨等级粘贴
-				.with(new AttributeFactoryType(FactoryType.SMELTING))
+				// EME 1.5.1 的 EMExtraFactoryMachine 构造器自动提供原版 SMELTING 工厂属性。
 				.with(new EMExtraAttributeTier<>(tier));
 
 		// 移除EME Mixin可能注入的EMExtraAttributeUpgradeable（安全措施）

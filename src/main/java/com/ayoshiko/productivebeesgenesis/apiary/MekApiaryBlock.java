@@ -2,6 +2,7 @@ package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
 import com.ayoshiko.productivebeesgenesis.util.MachineDismantle;
+import com.ayoshiko.productivebeesgenesis.util.MachineTierInstallers;
 import com.ayoshiko.productivebeesgenesis.util.WrenchCapabilityHelper;
 import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.attribute.AttributeState;
@@ -147,6 +148,10 @@ public class MekApiaryBlock<TILE extends TileEntityMekanism, TYPE extends BlockT
 			return InteractionResult.PASS;
 		}
 		ItemStack stack = player.getItemInHand(hand);
+		if (MachineTierInstallers.isSingleTierInstaller(stack)) {
+			// Forge 1.20 的 PASS 把交互交给物品 useOn，保留原生升级检查和物品消耗。
+			return InteractionResult.PASS;
+		}
 		boolean isWrench = WrenchCapabilityHelper.canUseAsWrench(stack);
 		// 客户端：扳手返回 SUCCESS 阻止 GUI 打开，非扳手走默认交互
 		if (level.isClientSide) {
