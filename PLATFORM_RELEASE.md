@@ -11,7 +11,8 @@
 | 内部/构建版本 | `1.2.10`，取自 `gradle.properties` 的 `mod_version` |
 | CurseForge 版本 | `1.2.10`，取自同一提交的 `curseforge_release_version`。镜像使用 GitHub Release 的原始附件 |
 | 发行附件 | `productivebeesgenesis-1.2.10.jar`，5,989,468 字节，SHA-256 `95FDD7C363775C9010889661ED70D070FC79CF6B3A785D3A05B92B1C813F25C8`。Manifest 与 NeoForge 元数据已核对，已排除 32 个示例蜜蜂。NOTICE 仍保留 2 个未决分发来源组 |
-| 发布状态 | 2026-12-25 完成 1.2.10 本地构建和附件核对。旧库存与机器物品的最后一轮定向验证通过，GitHub 公开和 CurseForge 镜像状态待平台回执。上次正式版为 [v1.2.9](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.9) |
+| 发布状态 | [v1.2.10](https://github.com/Ayoshiko/productive-bees-genesis/releases/tag/v1.2.10) 于 2026-12-25 正式公开并设为 Latest，标签指向 [da6640e4](https://github.com/Ayoshiko/productive-bees-genesis/commit/da6640e483b99b8793f3fabbc20f5e6be42deec1)。匿名下载的 JAR 与本地发行附件逐字节一致。[维护分支构建](https://github.com/Ayoshiko/productive-bees-genesis/actions/runs/51759685285)和[标签构建](https://github.com/Ayoshiko/productive-bees-genesis/actions/runs/51759700348)均成功 |
+| CurseForge 同步 | [NeoForge 自动上传](https://github.com/Ayoshiko/productive-bees-genesis/actions/runs/51761296479)于 2026-12-25 09:15 UTC 成功，使用上述同一附件。2026-12-26 核实 [CurseForge 文件 10596320](https://www.curseforge.com/minecraft/mc-mods/productive-bees-genesis/files/10596320) 已公开，适用于 Minecraft 1.21.1 的 NeoForge 客户端和服务端。从 ForgeCDN 下载的 JAR 与 GitHub 正式附件逐字节一致。Forge 1.20.1 工作流按标签规则跳过 |
 | CurseForge 渠道 | Release |
 | Minecraft | `1.21.1` |
 | 模组加载器 | NeoForge |
