@@ -15,7 +15,7 @@ import net.minecraftforge.fml.ModList;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -237,19 +237,17 @@ public final class BeeDesignerOrigins {
 		PackResources pack = leaf(source, type, resource);
 		String relative = type.getDirectory() + "/" + resource.getNamespace() + "/" + resource.getPath();
 		try {
-			if (pack instanceof PathPackResources) {
-				Path root = (Path) field(PathPackResources.class, pack, "root");
+			if (pack instanceof PathPackResources || pack instanceof net.minecraftforge.resource.PathPackResources) {
+				Path root = pack instanceof net.minecraftforge.resource.PathPackResources forge ? forge.getSource()
+						: packField(PathPackResources.class, pack, Path.class);
 				if (root.getFileSystem().equals(FileSystems.getDefault())) {
 					return new FileSource(kind, resource.toString(), pack.packId(), root.resolve(relative), "", 0, "");
 				}
 				return new FileSource(kind, resource.toString(), pack.packId(), null, "", 0, "origin_pack_internal");
 			}
 			if (pack instanceof FilePackResources) {
-				Object access = field(FilePackResources.class, pack, "zipFileAccess");
-				Path zip = ((File) field(access.getClass(), access, "file")).toPath();
-				String prefix = (String) field(FilePackResources.class, pack, "prefix");
-				String entry = prefix.isEmpty() ? relative : prefix + "/" + relative;
-				return new FileSource(kind, resource.toString(), pack.packId(), zip, entry, 0, "");
+				Path zip = packField(FilePackResources.class, pack, File.class).toPath();
+				return new FileSource(kind, resource.toString(), pack.packId(), zip, relative, 0, "");
 			}
 			if (ModList.get().isLoaded("kubejs")) {
 				Path file = BeeDesignerKubeJsOrigins.resourceFile(pack, type, resource);
@@ -266,10 +264,14 @@ public final class BeeDesignerOrigins {
 		}
 	}
 
-	private static Object field(Class<?> owner, Object target, String name) throws ReflectiveOperationException {
-		Field field = owner.getDeclaredField(name);
+	// 1.20.1 直接持有唯一的 File 或 Path，生产环境的字段名与开发映射不同。
+	private static <T> T packField(Class<?> owner, PackResources target, Class<T> type) throws ReflectiveOperationException {
+		var matches = java.util.Arrays.stream(owner.getDeclaredFields())
+				.filter(field -> !Modifier.isStatic(field.getModifiers()) && field.getType() == type).toList();
+		if (matches.size() != 1) throw new NoSuchFieldException(owner.getName() + " / " + type.getName());
+		var field = matches.get(0);
 		field.setAccessible(true);
-		return field.get(target);
+		return type.cast(field.get(target));
 	}
 
 	/** 后台只读取封闭快照中的已知文件；一个任务复用归档句柄并有总字节预算。 */

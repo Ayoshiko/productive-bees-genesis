@@ -2,6 +2,7 @@ package com.ayoshiko.productivebeesgenesis.authoring;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import net.minecraft.resources.ResourceLocation;
 
@@ -110,7 +111,7 @@ public final class BeeDesignerInstanceCatalog {
 			try {
 				JsonObject document = BeeDesignerDocument.create(id);
 				document.addProperty("definition_path", path[1] + ":" + relative);
-				document.add("definition", JsonParser.parseString(entry.getValue()).getAsJsonObject());
+				document.add("definition", BeeDesignerForgeData.portableDefinition(entry.getValue()));
 				String source = packs.get(entry.getKey());
 				JsonObject origin = origin(source);
 				document.add("_editor_origin", origin);
@@ -129,11 +130,11 @@ public final class BeeDesignerInstanceCatalog {
 		ambiguous.forEach(documents::remove);
 		for (var entry : resources.entrySet()) {
 			String[] path = entry.getKey().split("/", 4);
-			if (path.length != 4 || !path[0].equals("data") || !path[2].equals("recipes")) {
+			if (path.length != 4 || !path[0].equals("data") || !path[2].equals(BeeDesignerPackLayout.RECIPE_DIRECTORY)) {
 				continue;
 			}
 			try {
-				JsonObject recipe = com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.toPortable(JsonParser.parseString(entry.getValue()).getAsJsonObject());
+				JsonObject recipe = BeeDesignerForgeData.portableRecipe(JsonParser.parseString(entry.getValue()).getAsJsonObject());
 				if (!recipe.has("type") || !BeeDesignerCompiler.RECIPE_TYPES.contains(recipe.get("type").getAsString())
 						&& BeeDesignerMachineRecipes.host(recipe) == null) {
 					continue;
@@ -241,7 +242,7 @@ public final class BeeDesignerInstanceCatalog {
 	}
 
 	private static boolean relevant(String path) {
-		return path.matches("data/[a-z0-9_.-]+/(productivebees|recipe)/.+\\.json")
+		return path.matches("data/[a-z0-9_.-]+/(productivebees|" + BeeDesignerPackLayout.RECIPE_DIRECTORY + ")/.+\\.json")
 				|| path.matches("assets/[a-z0-9_.-]+/lang/[a-z]{2,3}_[a-z0-9]{2,8}\\.json");
 	}
 
@@ -313,7 +314,7 @@ public final class BeeDesignerInstanceCatalog {
 			throw new IOException("designer.error.instance_budget");
 		}
 		String text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(data)).toString();
-		if (path.contains("/lang/")) {
+		if (path.startsWith("assets/")) {
 			JsonObject names = JsonParser.parseString(text).getAsJsonObject();
 			JsonObject beeNames = new JsonObject();
 			names.entrySet().stream().filter(entry -> entry.getKey().startsWith("entity.productivebees."))
@@ -322,14 +323,18 @@ public final class BeeDesignerInstanceCatalog {
 				return;
 			}
 			text = beeNames.toString();
-		} else if (path.contains("/recipes/")) {
-			JsonObject recipe = JsonParser.parseString(text).getAsJsonObject();
-			String type = BeeDesignerDocument.text(recipe, "type", "");
-			if (!BeeDesignerCompiler.RECIPE_TYPES.contains(type) && BeeDesignerMachineRecipes.host(recipe) == null) {
-				return;
-			}
-			if (!type.startsWith("productivebees") && !text.contains("productivebees:") && !text.contains("minecraft:bee")) {
-				return;
+		} else if (path.split("/", 4)[2].equals(BeeDesignerPackLayout.RECIPE_DIRECTORY)) {
+			try {
+				JsonObject recipe = JsonParser.parseString(text).getAsJsonObject();
+				String type = BeeDesignerDocument.text(recipe, "type", "");
+				if (!BeeDesignerCompiler.RECIPE_TYPES.contains(type) && BeeDesignerMachineRecipes.host(recipe) == null) {
+					return;
+				}
+				if (!type.startsWith("productivebees") && !text.contains("productivebees:") && !text.contains("minecraft:bee")) {
+					return;
+				}
+			} catch (JsonParseException | IllegalStateException invalid) {
+				// 保留该路径的最终覆盖项，由逐文件导入阶段报告问题，不能退回低优先级配方。
 			}
 		}
 		resources.put(path, text);
@@ -341,7 +346,7 @@ public final class BeeDesignerInstanceCatalog {
 		try (ZipFile zip = new ZipFile(file.toFile())) {
 			var entry = zip.getEntry("META-INF/mods.toml");
 			if (entry == null) {
-				entry = zip.getEntry("META-INF/mods.toml");
+				entry = zip.getEntry("META-INF/neoforge.mods.toml");
 			}
 			if (entry != null) {
 				try (var input = zip.getInputStream(entry)) {

@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.google.gson.JsonObject;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.fml.ModList;
 
 import java.util.ArrayList;
@@ -14,10 +15,27 @@ final class DesignerBeeModels {
 	private static final List<String> STANDARD = List.of("default", "thicc", "default_crystal", "default_shell",
 			"default_foliage", "elvis", "tiny", "translucent_with_center");
 	private static final List<String> SPECIAL = List.of("beebee", "butcher", "fbi", "royal", "villager");
-	private static final Map<String, String> TEXTURES = Map.of("elvis", "phil", "tiny", "sugarbag", "small", "base/default",
+	private static final Map<String, String> TEXTURES = Map.of("elvis", "blizz", "tiny", "sugarbag", "small", "base/default",
 			"slim", "base/default", "translucent_with_center", "slimy");
 
 	private DesignerBeeModels() {
+	}
+
+	static boolean supportsGeckoModels() {
+		// 其它模组也可能安装 GeckoLib，PB 12 本身没有 GeckoBee。
+		return DesignerBeeModels.class.getResource("/cy/jdkdigital/productivebees/common/entity/bee/GeckoBee.class") != null
+				&& ModList.get().isLoaded("geckolib");
+	}
+
+	static List<ResourceLocation> coloredLayers(String renderer) {
+		// PB 12 的 baseTextures 属于每个 BeeBodyLayer 实例，预览直接检查当前资源包。
+		String base = "textures/entity/bee/base/" + renderer + "/";
+		List<String> layers = switch (renderer) {
+			case "default_crystal" -> List.of("primary", "abdomen", "crystals", "crystals_clear");
+			case "default_foliage", "default_shell" -> List.of("primary", "abdomen", "crystals");
+			default -> List.of("primary", "abdomen");
+		};
+		return layers.stream().map(layer -> new ResourceLocation("productivebees", base + layer + ".png")).toList();
 	}
 
 	static void add(DesignerFormScreen screen, JsonObject definition) {
@@ -30,7 +48,7 @@ final class DesignerBeeModels {
 		screen.rows.add(new DesignerFormScreen.Row("bee_model", (x, y, w) -> {
 			String selected = selected(definition);
 			List<String> choices = new ArrayList<>(STANDARD);
-			if (ModList.get().isLoaded("geckolib")) {
+			if (supportsGeckoModels()) {
 				for (String model : SPECIAL) {
 					choices.add("model." + model);
 				}

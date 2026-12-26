@@ -28,7 +28,11 @@ final class DesignerBiomeScreen extends DesignerFormScreen {
 	private final String initialState;
 
 	DesignerBiomeScreen(Screen parent, JsonObject recipe) {
-		this(parent, recipe.get("biomes"), true, false, false, value -> recipe.add("biomes", value));
+		this(parent, recipe, "productivebees:bee_spawning".equals(recipe.get("type").getAsString()));
+	}
+
+	private DesignerBiomeScreen(Screen parent, JsonObject recipe, boolean spawning) {
+		this(parent, recipe.get("biomes"), spawning, spawning, true, value -> recipe.add("biomes", value));
 		draftOwner = recipe;
 		draftField = "biomes";
 	}
@@ -59,16 +63,21 @@ final class DesignerBiomeScreen extends DesignerFormScreen {
 		return initialState.equals(state) ? "" : state;
 	}
 
+	private JsonElement selectionValue() {
+		if (selected.isEmpty() && draftOwner != null && single) {
+			return new JsonPrimitive("any");
+		}
+		if (selected.size() == 1 && (single || tags && selected.iterator().next().startsWith("#"))) {
+			return new JsonPrimitive(selected.iterator().next());
+		}
+		JsonArray values = new JsonArray();
+		selected.forEach(values::add);
+		return values;
+	}
+
 	@Override
 	protected void snapshotDraft(DesignerDraftSnapshot snapshot) {
-		JsonElement value;
-		if (!selected.isEmpty() && (single || selected.iterator().next().startsWith("#"))) {
-			value = new JsonPrimitive(selected.iterator().next());
-		} else {
-			JsonArray values = new JsonArray();
-			selected.forEach(values::add);
-			value = values;
-		}
+		JsonElement value = selectionValue();
 		JsonObject owner = draftOwner == null ? null : snapshot.target(draftOwner);
 		if (owner != null) {
 			owner.add(draftField, value);
@@ -85,15 +94,18 @@ final class DesignerBiomeScreen extends DesignerFormScreen {
 		button(left + 30, contentTop, 24, Component.literal("↷"), () -> restoreSelection(1))
 				.setTooltip(net.minecraft.client.gui.components.Tooltip.create(tr("redo")));
 		contentTop += 28;
-		rows.add(new Row("", (x, y, w) -> button(x, y, w, tr("add_biome"), () -> minecraft.setScreen(
-				DesignerResourcePicker.open(this, "biome", value -> {
-					if (single) {
-						selected.clear();
-					}
-					selected.removeIf(id -> id.startsWith("#"));
-					selected.add(value.get("id").getAsString());
-					captureSelection();
-				})))));
+		// PB 12 生成配方只查标签，钓鱼配方则逐个比较群系 ID。
+		if (!tags || draftOwner == null) {
+			rows.add(new Row("", (x, y, w) -> button(x, y, w, tr("add_biome"), () -> minecraft.setScreen(
+					DesignerResourcePicker.open(this, "biome", value -> {
+						if (single) {
+							selected.clear();
+						}
+						selected.removeIf(id -> id.startsWith("#"));
+						selected.add(value.get("id").getAsString());
+						captureSelection();
+					})))));
+		}
 		if (tags) {
 			rows.add(new Row("", (x, y, w) -> button(x, y, w, tr("use_biome_tag"), () -> minecraft.setScreen(
 				DesignerResourcePicker.open(this, "biome_tag", value -> {
@@ -115,13 +127,7 @@ final class DesignerBiomeScreen extends DesignerFormScreen {
 				status = "designer.error.empty_biomes";
 				return;
 			}
-			if (!selected.isEmpty() && (single || selected.iterator().next().startsWith("#"))) {
-				saved.accept(new JsonPrimitive(selected.iterator().next()));
-			} else {
-				JsonArray values = new JsonArray();
-				selected.forEach(values::add);
-				saved.accept(values);
-			}
+			saved.accept(selectionValue());
 			minecraft.setScreen(parent);
 		});
 		button(left + contentWidth - 80, footerY(), 80, Component.translatable("gui.cancel"), this::onClose);

@@ -63,6 +63,11 @@ public final class DesignerFilterScreen extends DesignerFormScreen {
 		candidates.reset();
 	}
 
+	@Override
+	protected Component compactTitle() {
+		return Component.translatable("productivebeesgenesis.configuration.myriad_creations_filter");
+	}
+
 	public static void receive(FilterConfigResultPayload response) {
 		Screen page = Minecraft.getInstance().screen;
 		for (int depth = 0; depth < 16 && page instanceof DesignerFormScreen form; depth++) {
@@ -127,7 +132,10 @@ public final class DesignerFilterScreen extends DesignerFormScreen {
 			mode = value.substring(7);
 		}), 20, true));
 		}
-		note("", summary());
+		// The offline status is already shown in the footer. No catalog request can be pending.
+		if (minecraft.getConnection() != null) {
+			note("", summary());
+		}
 		if (!conflictSnapshot.isEmpty()) {
 			note("", tr("filter_conflict"));
 			rows.add(new Row("", (x, rowY, w) -> {

@@ -1,23 +1,28 @@
 package com.ayoshiko.productivebeesgenesis.client.screen.authoring;
 
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesisClient;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerDocument;
 import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerNativeBees;
-import com.ayoshiko.productivebeesgenesis.port.ForgeBeeTextures;
+import com.ayoshiko.productivebeesgenesis.client.render.RenderStateSnapshot;
+import com.mojang.blaze3d.platform.Lighting;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.google.gson.JsonObject;
 import cy.jdkdigital.productivebees.common.entity.bee.ConfigurableBee;
 import cy.jdkdigital.productivebees.init.ModEntities;
 import cy.jdkdigital.productivebees.util.BeeCreator;
+import net.minecraft.client.GraphicsStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.animal.Bee;
-import net.minecraftforge.fml.ModList;
 import org.joml.Quaternionf;
 
 /** 预览覆盖仅属于未加入世界的实体实例；不临时替换 PB 全局蜂种表。 */
@@ -87,7 +92,7 @@ final class DesignerPreview {
 
 	private static void validateResources(Minecraft mc, ConfigurableBee bee, CompoundTag parsed) {
 		String renderer = bee.getRenderer().isEmpty() ? "default" : bee.getRenderer();
-		if (ModList.get().isLoaded("geckolib")) {
+		if (DesignerBeeModels.supportsGeckoModels()) {
 			ResourceLocation model = parsed.contains("model") ? new ResourceLocation(parsed.getString("model"))
 					: new ResourceLocation("productivebees", "geo/entity/" + renderer + ".geo.json");
 			ResourceLocation animation = parsed.contains("animation") ? new ResourceLocation(parsed.getString("animation"))
@@ -95,9 +100,8 @@ final class DesignerPreview {
 			requireResource(mc, model);
 			requireResource(mc, animation);
 		} else if (bee.isColored()) {
-			var layers = ForgeBeeTextures.layers(renderer);
-			if (layers == null || !layers.containsKey("primary") || !layers.containsKey("abdomen")) {
-				throw new IllegalArgumentException("designer.error.preview_texture|" + renderer);
+			for (var layer : DesignerBeeModels.coloredLayers(renderer)) {
+				requireResource(mc, layer);
 			}
 		}
 		String texture = bee.hasBeeTexture() ? bee.getBeeTexture() : "productivebees:textures/entity/bee/base/" + renderer + "/bee";
@@ -143,9 +147,10 @@ final class DesignerPreview {
 				bee.yHeadRotO = rotation;
 				Quaternionf camera = new Quaternionf().rotateX(pitch * (float) Math.PI / 180);
 				Quaternionf orientation = new Quaternionf().rotateZ((float) Math.PI).mul(camera);
-				InventoryScreen.renderEntityInInventory(graphics, x + width / 2,
-						Math.round(displayTop + displayHeight / 2F + bee.getBbHeight() * scale / 2),
-						Math.round(scale), orientation, camera, bee);
+				renderEntity(graphics, x + width / 2F, displayTop + displayHeight / 2F, scale, orientation, camera);
+			} catch (RuntimeException failure) {
+				problem = "designer.error.preview_resource|" + beeId;
+				ProductiveBeesGenesis.LOGGER.warn("Bee preview {} failed in resource generation {}", beeId, resources, failure);
 			} finally {
 				bee.yBodyRot = body;
 				bee.setYRot(yaw);
@@ -165,7 +170,8 @@ final class DesignerPreview {
 		}
 		JsonObject names = document.getAsJsonObject("names");
 		String locale = mc.options.languageCode;
-		String name = BeeDesignerDocument.text(names, locale, BeeDesignerDocument.text(names, "en_us", document.get("id").getAsString()));
+		String name = BeeDesignerDocument.text(names, locale, BeeDesignerDocument.text(names, "en_us", ""));
+		if (name.isBlank()) name = BeeDesignerClient.beeName(beeId).getString();
 		graphics.drawString(DesignerFonts.body(), DesignerFonts.body().plainSubstrByWidth(name, width - 16), x + 8, textY, DesignerFormScreen.FOREGROUND, false);
 		graphics.drawString(DesignerFonts.body(), DesignerFonts.body().plainSubstrByWidth(document.get("id").getAsString(), width - 16), x + 8, textY + 14, DesignerFormScreen.MUTED, false);
 		if (textY + 47 < y + height) {
@@ -175,6 +181,39 @@ final class DesignerPreview {
 			if (mouseX >= x + 8 && mouseX < x + width - 8 && mouseY >= textY + 30 && mouseY < textY + 44) {
 				graphics.renderTooltip(DesignerFonts.body(), help, mouseX, mouseY);
 			}
+		}
+	}
+
+	private void renderEntity(GuiGraphics graphics, float x, float y, float scale,
+			Quaternionf orientation, Quaternionf camera) {
+		Minecraft client = Minecraft.getInstance();
+		var dispatcher = client.getEntityRenderDispatcher();
+		Quaternionf previousCamera = new Quaternionf(dispatcher.cameraOrientation());
+		GraphicsStatus previousGraphics = client.options.graphicsMode().get();
+		graphics.flush();
+		BufferBuilder buffer = new BufferBuilder(RenderType.SMALL_BUFFER_SIZE);
+		try (RenderStateSnapshot state = new RenderStateSnapshot()) {
+			PoseStack pose = new PoseStack();
+			pose.last().pose().set(graphics.pose().last().pose());
+			pose.last().normal().set(graphics.pose().last().normal());
+			pose.translate(x, y, 50);
+			pose.scale(scale, scale, -scale);
+			pose.translate(0, bee.getBbHeight() / 2, 0);
+			pose.mulPose(orientation);
+			Lighting.setupForEntityInInventory();
+			dispatcher.overrideCameraOrientation(camera.conjugate(new Quaternionf()).rotateY((float) Math.PI));
+			client.options.graphicsMode().set(GraphicsStatus.FANCY);
+			MultiBufferSource.BufferSource source = MultiBufferSource.immediate(buffer);
+			try {
+				dispatcher.getRenderer(bee).render(bee, 0, 1, pose, source, 15728880);
+				source.endBatch();
+			} finally {
+				buffer.discard();
+			}
+		} finally {
+			dispatcher.overrideCameraOrientation(previousCamera);
+			client.options.graphicsMode().set(previousGraphics);
+			Lighting.setupFor3DItems();
 		}
 	}
 

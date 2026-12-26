@@ -56,7 +56,7 @@ final class DesignerRecipeFields {
 				screen.bee("parent1", recipe, "parent1", "minecraft:bee");
 				screen.bee("parent2", recipe, "parent2", "minecraft:bee");
 				screen.bee("offspring", recipe, "offspring", "minecraft:bee");
-				screen.number("parent_death", recipe, "parentDeathChance", "0");
+				// PB 12 不读取 parentDeathChance。旧工程仍保留该扩展字段，避免在表单中承诺运行时效果。
 				screen.note("", DesignerFormScreen.tr("industrial_breeding_help"));
 			}
 			case "productivebees:bee_conversion" -> {

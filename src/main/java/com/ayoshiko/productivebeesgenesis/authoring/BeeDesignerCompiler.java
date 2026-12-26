@@ -1,8 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.authoring;
 
 import com.ayoshiko.productivebeesgenesis.apiary.ContainerFlower;
+import com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceProductionRecipe;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
@@ -16,8 +18,8 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.tags.TagKey;
-import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraftforge.common.crafting.CraftingHelper;
 import net.minecraftforge.common.crafting.conditions.ICondition;
 
 import java.util.Collection;
@@ -149,9 +151,10 @@ public final class BeeDesignerCompiler {
 				}
 			}
 		}
-		conditions(definition, "conditions", server, bee, batchBees);
+		JsonObject nativeDefinition = BeeDesignerForgeData.nativeDefinition(definition);
+		conditions(nativeDefinition, server, bee, batchBees);
 		if (!nativeBee) {
-			BeeCreator.create(bee, definition.deepCopy());
+			BeeCreator.create(bee, nativeDefinition);
 		}
 		JsonObject recipes = document.getAsJsonObject("recipes");
 		if (recipes == null || recipes.size() > 64) {
@@ -164,8 +167,7 @@ public final class BeeDesignerCompiler {
 						|| !BeeDesignerReader.belongs(recipe, bee.toString())) {
 					throw new IllegalArgumentException("Recipe is not supported or does not belong to bee: " + entry.getKey());
 				}
-				conditions(recipe, com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.CONDITIONS, server, bee, batchBees);
-				conditions(recipe, com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.LEGACY_CONDITIONS, server, bee, batchBees);
+				conditions(recipe, server, bee, batchBees);
 				if (BeeDesignerMachineRecipes.host(recipe) != null) {
 					BeeDesignerMachineRecipes.recipeIdentity(recipe, entry.getKey());
 					BeeDesignerMachineRuntime.validate(recipe, server);
@@ -174,7 +176,7 @@ public final class BeeDesignerCompiler {
 				if (BeeDesignerWorldConversions.supports(recipe.get("type").getAsString())) {
 					BeeDesignerWorldConversions.validate(recipe, bee.toString());
 				}
-				com.ayoshiko.productivebeesgenesis.port.ForgeRecipeCodecs.decode(recipe);
+				BeeDesignerForgeData.decode(entry.getKey(), recipe);
 				for (String field : new String[]{"parent1", "parent2", "source", "offspring", "bee"}) {
 					if (recipe.has(field) && recipe.get(field).isJsonPrimitive()) {
 						ResourceLocation reference = new ResourceLocation(recipe.get(field).getAsString());
@@ -252,8 +254,12 @@ public final class BeeDesignerCompiler {
 
 	private static void validateAmounts(JsonObject recipe, HolderLookup.Provider registries, boolean preserved) {
 		String type = string(recipe, "type");
-		if (type.startsWith("minecraft:crafting_") && recipe.has("result") && recipe.get("result").isJsonObject()) {
+		if ((type.startsWith("minecraft:crafting_") || type.equals("productivebees:bottler"))
+				&& recipe.get("result") instanceof JsonObject) {
 			BeeDesignerEggs.validate(recipe.getAsJsonObject("result"), registries);
+		}
+		if (type.equals("productivebees:bottler") && recipe.get("fluid") instanceof JsonObject fluid && fluid.has("amount")) {
+			integer(fluid.get("amount"), "fluid.amount", 1, Integer.MAX_VALUE);
 		}
 		if (type.equals("productivebees:advanced_beehive") || type.equals("productivebees:centrifuge")) {
 			String field = type.endsWith("advanced_beehive") ? "results" : "outputs";
@@ -311,13 +317,11 @@ public final class BeeDesignerCompiler {
 		}
 	}
 
-	private static void conditions(JsonObject json, String field, MinecraftServer server, ResourceLocation draftBee, Set<ResourceLocation> batchBees) {
-		if (!json.has(field)) {
+	private static void conditions(JsonObject json, MinecraftServer server, ResourceLocation draftBee, Set<ResourceLocation> batchBees) {
+		if (!json.has(ForgeJsonRecipes.CONDITIONS) && !json.has(ForgeJsonRecipes.LEGACY_CONDITIONS)) {
 			return;
 		}
-		if (!json.get(field).isJsonArray() || json.getAsJsonArray(field).size() > 32) {
-			throw new IllegalArgumentException("At most 32 loading conditions are supported");
-		}
+		var evaluated = activationConditions(json, draftBee, batchBees);
 		var context = new ICondition.IContext() {
 			@Override
 			public <T> Map<ResourceLocation, Collection<Holder<T>>> getAllTags(ResourceKey<? extends Registry<T>> registry) {
@@ -325,13 +329,22 @@ public final class BeeDesignerCompiler {
 						pair -> pair.getFirst().location(), pair -> pair.getSecond().stream().toList()));
 			}
 		};
-		JsonElement evaluated = json.get(field).deepCopy();
+		for (var raw : evaluated) {
+			if (!CraftingHelper.getCondition(raw.getAsJsonObject()).test(context)) {
+				throw new IllegalArgumentException("A content condition is currently false; this revision cannot be activated");
+			}
+		}
+	}
+
+	static JsonArray activationConditions(JsonObject source, ResourceLocation draftBee, Set<ResourceLocation> batchBees) {
+		JsonObject copy = source.deepCopy();
+		ForgeJsonRecipes.normalizeConditions(copy);
+		var evaluated = BeeDesignerDocument.array(copy, ForgeJsonRecipes.CONDITIONS);
+		if (evaluated.size() > 32) {
+			throw new IllegalArgumentException("At most 32 loading conditions are supported");
+		}
 		resolveBatchConditions(evaluated, draftBee, batchBees);
-        for(var raw:evaluated.getAsJsonArray()) {
-            var converted=com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.toForge(raw.getAsJsonObject());
-            var condition=net.minecraftforge.common.crafting.CraftingHelper.getCondition(converted);
-            if(!condition.test(context)) throw new IllegalArgumentException("A content condition is currently false; this revision cannot be activated");
-        }
+		return evaluated;
 	}
 
 	private static void resolveBatchConditions(JsonElement value, ResourceLocation draftBee, Set<ResourceLocation> batchBees) {
@@ -421,12 +434,13 @@ public final class BeeDesignerCompiler {
 			}
 			ResourceLocation definition = new ResourceLocation(document.get("definition_path").getAsString());
 			if (!BeeDesignerMyriad.recipesOnly(document) && !BeeDesignerNativeBees.recipesOnly(document)) {
+				JsonObject nativeDefinition = BeeDesignerForgeData.nativeDefinition(document.getAsJsonObject("definition"));
 				putDefinition(files, definitionOwners, "data/" + definition.getNamespace() + "/productivebees/" + definition.getPath() + ".json",
-						document.get("definition").toString(), bee.toString());
+						nativeDefinition.toString(), bee.toString());
 				if (document.has(BeeDesignerIdentity.ALIASES)) {
 					for (String alias : document.getAsJsonObject(BeeDesignerIdentity.ALIASES).keySet()) {
 						ResourceLocation oldPath = new ResourceLocation(alias);
-						JsonObject compatible = document.getAsJsonObject("definition").deepCopy();
+						JsonObject compatible = nativeDefinition.deepCopy();
 						compatible.addProperty(BeeDesignerIdentity.TARGET, bee.toString());
 						putDefinition(files, definitionOwners, "data/" + oldPath.getNamespace() + "/productivebees/" + oldPath.getPath() + ".json",
 								compatible.toString(), bee.toString());
@@ -487,8 +501,7 @@ public final class BeeDesignerCompiler {
 		if (active == null) {
 			return "{\"type\":\"minecraft:crafting_shapeless\",\"conditions\":[{\"type\":\"forge:false\"}]}";
 		}
-		JsonObject recipe = com.ayoshiko.productivebeesgenesis.port.ForgeJsonRecipes.toForge(
-				BeeDesignerCraftingExport.compact(active));
+		JsonObject recipe = BeeDesignerForgeData.nativeRecipe(BeeDesignerCraftingExport.compact(active));
 		recipe.addProperty("productivebeesgenesis:designer_recipe", true);
 		return recipe.toString();
 	}

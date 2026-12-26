@@ -37,6 +37,15 @@ final class DesignerTheme {
 		};
 		boolean card = name.equals("card") || name.equals("card_hover");
 		boolean bordered = !card;
+		if (DesignerAeSkin.enabled()) {
+			if (name.equals("card")) {
+				graphics.fill(x, y, x + width, y + height, fill);
+			} else {
+				DesignerAeSkin.frame(graphics, x, y, width, height, fill,
+						name.equals("input") || name.equals("slot"));
+			}
+			return;
+		}
 		int radius = DesignerMaterials.CONTROL_RADIUS;
 		if (name.equals("panel")) {
 			radius = DesignerMaterials.WINDOW_RADIUS;
@@ -58,6 +67,10 @@ final class DesignerTheme {
 	}
 
 	static void surface(GuiGraphics graphics, int x, int y, int width, int height, int fill, int border) {
+		if (DesignerAeSkin.enabled()) {
+			DesignerAeSkin.frame(graphics, x, y, width, height, fill, false);
+			return;
+		}
 		if (width < 4 || height < 4) {
 			return;
 		}

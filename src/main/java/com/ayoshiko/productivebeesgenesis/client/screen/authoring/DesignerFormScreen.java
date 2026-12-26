@@ -1035,9 +1035,15 @@ public abstract class DesignerFormScreen extends Screen {
 		}
 		lastScrollFrame = now;
 		graphics.flush();
+		// Forge 1.20.1 does not clear the previous menu when no level is being rendered.
+		if (minecraft.level == null) {
+			super.renderBackground(graphics);
+		}
 		graphics.pose().pushPose();
 		graphics.pose().scale(viewport.uiScale(), viewport.uiScale(), 1);
 		try {
+			// Screen.render in 1.20.1 only draws the registered widgets.
+			renderBackground(graphics);
 			renderContent(graphics, (int) (mouseX / viewport.uiScale()), (int) (mouseY / viewport.uiScale()), partialTick);
 			if (autoScroll.active()) {
 				DesignerTheme.autoScrollMarker(graphics, (int) Math.round(autoScroll.originX()),
@@ -1053,11 +1059,20 @@ public abstract class DesignerFormScreen extends Screen {
 		}
 	}
 
+	protected Component compactTitle() {
+		return title;
+	}
+
 	protected void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
 		super.render(graphics, mouseX, mouseY, partialTick);
 		var titleFont = DesignerFonts.title();
-		graphics.drawString(titleFont, titleFont.plainSubstrByWidth(title.getString(), Math.max(1, titleWidth)),
-				frameLeft + (returnButton ? 54 : 28), frameTop + 9, FOREGROUND, false);
+		int titleX = frameLeft + (returnButton ? 54 : 28);
+		boolean shortened = titleFont.width(title) > titleWidth;
+		String heading = (shortened ? compactTitle() : title).getString();
+		if (titleFont.width(heading) > titleWidth) {
+			heading = titleFont.plainSubstrByWidth(heading, Math.max(0, titleWidth - titleFont.width("…"))) + "…";
+		}
+		graphics.drawString(titleFont, heading, titleX, frameTop + 9, FOREGROUND, false);
 		for (Label label : formLayout.labels) {
 			if (label.scrolling) {
 				continue;
@@ -1145,11 +1160,14 @@ public abstract class DesignerFormScreen extends Screen {
 				graphics.fill(right - offset * 3 - 1, bottom - 1, right - offset * 3, bottom, MUTED);
 				graphics.fill(right - 1, bottom - offset * 3 - 1, right, bottom - offset * 3, MUTED);
 			}
-			if (DesignerPreferences.enabled("context_hints") && popup == null && mouseX >= frameLeft + 28 && mouseX < frameLeft + 28 + titleWidth
-					&& mouseY >= frameTop + 4 && mouseY < frameTop + 25
-					&& children().stream().noneMatch(child -> child.isMouseOver(mouseX, mouseY))) {
-				graphics.renderTooltip(font, font.split(tr("window_move_help"), Math.min(300, layoutWidth - 30)), mouseX, mouseY);
-			}
+		}
+		boolean moveHint = !WINDOW.pinned() && DesignerPreferences.enabled("context_hints");
+		if ((shortened || moveHint) && popup == null && mouseX >= titleX && mouseX < titleX + titleWidth
+				&& mouseY >= frameTop + 4 && mouseY < frameTop + 25
+				&& children().stream().noneMatch(child -> child.isMouseOver(mouseX, mouseY))) {
+			Component hint = !shortened ? tr("window_move_help") : moveHint
+					? title.copy().append("\n").append(tr("window_move_help")) : title;
+			graphics.renderTooltip(font, font.split(hint, Math.min(300, layoutWidth - 30)), mouseX, mouseY);
 		}
 		feedback.render(graphics, left, editorBottom(), contentWidth, net.minecraft.Util.getMillis());
 	}

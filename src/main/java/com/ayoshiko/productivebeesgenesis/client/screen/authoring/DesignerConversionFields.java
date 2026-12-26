@@ -32,17 +32,10 @@ final class DesignerConversionFields {
 			JsonObject result = recipe.getAsJsonObject("result");
 			screen.number("quantity", result, "count", "1", DesignerNumberRange.of(1, 99, true));
 		} else {
-			boolean byIngredient = recipe.has("input") && (!recipe.get("input").isJsonArray() || !recipe.getAsJsonArray("input").isEmpty());
+			boolean byIngredient = !recipe.has("from") && recipe.has("input");
 			screen.rows.add(new DesignerFormScreen.Row("conversion_match", (x, y, w) -> screen.selection(x, y, w,
-					byIngredient ? "conversion_ingredient" : "conversion_state", new String[]{"conversion_state", "conversion_ingredient"}, value -> {
-				if (value.equals("conversion_ingredient")) {
-					JsonObject input = new JsonObject();
-					input.addProperty("item", "minecraft:copper_block");
-					recipe.add("input", input);
-				} else {
-					recipe.remove("input");
-				}
-			})));
+					byIngredient ? "conversion_ingredient" : "conversion_state", new String[]{"conversion_state", "conversion_ingredient"},
+					value -> selectBlockInput(recipe, value.equals("conversion_ingredient")))));
 			if (byIngredient) {
 				ingredient(screen, recipe, "input", "conversion_input");
 			} else {
@@ -52,6 +45,17 @@ final class DesignerConversionFields {
 		}
 		screen.number("chance", recipe, "chance", "1");
 		screen.toggle("conversion_pollinates", recipe, "pollinates", false);
+	}
+
+	static void selectBlockInput(JsonObject recipe, boolean byIngredient) {
+		// PB 12 只在 from 缺省时才读 input。切换后必须保留且仅保留当前模式的材料。
+		String selected = byIngredient ? "input" : "from";
+		recipe.remove(byIngredient ? "from" : "input");
+		if (!recipe.has(selected)) {
+			JsonObject initial = new JsonObject();
+			initial.addProperty(byIngredient ? "item" : "Name", "minecraft:copper_block");
+			recipe.add(selected, initial);
+		}
 	}
 
 	private static void ingredient(DesignerFormScreen screen, JsonObject recipe, String key, String label) {

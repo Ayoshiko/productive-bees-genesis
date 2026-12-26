@@ -379,7 +379,7 @@ final class BeeDesignerPublication {
 				throw new IllegalStateException("A native bee was replaced by a configurable definition: " + id);
 			}
 		} else if (BeeReloadListener.INSTANCE.getData(id) == null || raw == null
-				|| !document.get("definition").equals(JsonParser.parseString(raw)) || definition.isEmpty()
+				|| !BeeDesignerForgeData.matchesDefinition(document.getAsJsonObject("definition"), raw) || definition.isEmpty()
 				|| !BeeDesignerMyriad.recipesOnly(document) && !definition.get().sourcePackId().equals(packId)) {
 			throw new IllegalStateException("Bee definition was not activated: " + id);
 		}
