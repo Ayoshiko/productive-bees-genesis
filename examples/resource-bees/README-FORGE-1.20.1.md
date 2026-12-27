@@ -66,7 +66,8 @@ For Forge 1.20.1, use the exported ZIPs. The original folders and installation n
 | ProjectE 1.0.1 | `emc`、`emc_comb` | 9 |
 
 - `example:bee_breeding/lightning_ehv` 的亲本包括 `example:emc`，需同时有 ProjectE。仅缺该亲本时仍可合成蜂蛋或转化。AE2 容器示例要求 ME 物品存储元件中有至少 16 个钻石。
-- 当前 Forge 分支的 `ResourceTypes.available(EXPERIENCE)` 返回 `false`。已排除 `experience`、`experience_comb` 及其 9 条配方和语言键。Forge 的灵魂输出使用原生网络，示例不提供灵魂 ME 键。原有 KubeJS、Java API、Useless 和注释材料未移植，勿随包复制。
+- 当前 Forge 分支的 `ResourceTypes.available(EXPERIENCE)` 返回 `false`。已排除 `experience`、`experience_comb` 及其 9 条配方和语言键。Forge 的灵魂输出使用原生网络，示例不提供灵魂 ME 键。
+- [Forge 版 KubeJS 6、Java API 与 Useless 示例](forge-1.20.1/README.md) 独立提供。KubeJS 版与本页数据包使用相同的配方 ID，请择一安装。上一级原有的 NeoForge 示例和注释材料保留供参考。
 - 两类包的 `pack_format` 均为 15。导出器只处理本目录已知结构，保留 `data/example/productivebees/`，改用 `recipes/`、`tags/blocks/`、`tags/items/`、`conditions` 与 `forge:mod_loaded`。语言键按 PB 12 的 `entity.productivebees.<短名>_bee` 生成。
 - 对照 PB 12.6.0 依赖中的 `BeeCreator`、各配方序列化器及随包 JSON，蜂蛋与蜜脾使用 `nbt.EntityTag.type`，基因用整数，繁殖子代用数组，巢穴结果用含 `bee` 的对象数组，离心流体放入 `outputs`。PB 蜂箱、离心、转化的必定结果使用默认整数概率，钓鱼与 Genesis 保留小数概率。Genesis 数量沿用正整数字符串。
 - 脚本检查目录输入、部分条件与引用、数量、遗留格式及 ZIP 回读。上表为静态预期。专服加载、客户端显示、机器实际产出和可选模组联动需分别核验。
