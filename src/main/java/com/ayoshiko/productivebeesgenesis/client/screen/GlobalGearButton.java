@@ -1,11 +1,9 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
-import appeng.client.gui.Icon;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiElement;
 import com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.MekanismButton;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.NotNull;
@@ -40,16 +38,8 @@ final class GlobalGearButton extends MekanismButton {
 	}
 
 	@Override
-	public void renderWidget(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
+	protected void drawButtonText(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY) {
 		if (!visible) return;
-		super.renderWidget(guiGraphics, mouseX, mouseY, partialTicks);
-		Icon icon = unlimitedAllFallback || isMouseOver(mouseX, mouseY) ? Icon.WRENCH : Icon.WRENCH_DISABLED;
-		icon.getBlitter()
-				.dest(relativeX + 1, relativeY + 1, width - 2, height - 2)
-				.blit(guiGraphics);
-		if (unlimitedAllFallback) {
-			guiGraphics.drawString(Minecraft.getInstance().font, "\u221E",
-					relativeX + 9, relativeY + 7, 0x00FF00, true);
-		}
+		StockGearButton.drawGear(guiGraphics, relativeX, relativeY, isMouseOver(mouseX, mouseY), false, unlimitedAllFallback);
 	}
 }

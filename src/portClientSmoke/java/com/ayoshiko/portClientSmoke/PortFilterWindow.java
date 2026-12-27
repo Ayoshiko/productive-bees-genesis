@@ -7,12 +7,16 @@ import com.ayoshiko.productivebeesgenesis.client.screen.GuiAeInputConfig;
 import com.ayoshiko.productivebeesgenesis.client.screen.GuiMekCentrifuge;
 import com.ayoshiko.productivebeesgenesis.client.screen.OutputSlotWidget;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2InputFilter;
+import com.mojang.blaze3d.platform.NativeImage;
 import mekanism.client.gui.element.GuiElement;
 import mekanism.client.gui.element.tab.window.GuiSideConfigurationTab;
+import mekanism.client.gui.element.text.GuiTextField;
 import mekanism.client.gui.element.window.GuiSideConfiguration;
+import mekanism.client.gui.element.window.GuiWindow;
 import mekanism.common.lib.transmitter.TransmissionType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -61,6 +65,38 @@ final class PortFilterWindow {
                 .filter(slot -> slot.getSlotIndex() == index).findFirst().orElseThrow();
     }
 
+    private MekanismButton gear(int slot) {
+        var marker = ghost(Math.max(0, slot));
+        return single(window.children().stream().filter(button -> button.visible && button.getWidth() == 16
+                && button.getHeight() == 16 && (slot < 0 ? button.getY() < marker.getY() - 18
+                : button.getY() == marker.getY() - 18 && button.getX() == marker.getX())).toList(), MekanismButton.class);
+    }
+
+    private GuiWindow openGear(int slot, long initial) {
+        var button = gear(slot);
+        check(window.mouseClickedNested(button.getX() + 8, button.getY() + 8, 0) == button, "Gear did not receive the click");
+        var editor = single(screen.getWindows().stream().filter(candidate -> candidate.children().stream()
+                .anyMatch(GuiTextField.class::isInstance)).toList(), GuiWindow.class);
+        var field = single(editor.children(), GuiTextField.class);
+        check(field.getText().equals(Long.toString(initial)), "Wrong initial amount for gear " + slot);
+        return editor;
+    }
+
+    void checkGlobalGear() {
+        var editor = openGear(-1, 1);
+        editor.close();
+        check(!screen.getWindows().contains(editor), "Global editor remained open");
+    }
+
+    void editAmount(int slot, long initial, long amount) {
+        var editor = openGear(slot, initial);
+        single(editor.children(), GuiTextField.class).setText(Long.toString(amount));
+        var apply = Component.translatable("productivebeesgenesis.gui.ae_input_amount.apply").getString();
+        click(single(editor.children().stream().filter(child -> apply.equals(child.getMessage().getString())).toList(),
+                MekanismButton.class));
+        check(!screen.getWindows().contains(editor), "Amount editor did not submit and close");
+    }
+
     boolean atLastPage() {
         if (ghost(15).isEmpty() || !ghost(0).isEmpty()) return false;
         check(ghost(15).visible && visibleOutputs() == 16, "Last page must have 16 usable cells");
@@ -105,6 +141,32 @@ final class PortFilterWindow {
     void capture(Minecraft client, String name) throws IOException {
         try (var image = Screenshot.takeScreenshot(client.getMainRenderTarget())) {
             image.writeToFile(client.gameDirectory.toPath().resolve(name + ".png"));
+            if (name.equals("filter-first-page")) {
+                double scale = client.getWindow().getGuiScale();
+                verifyGear(image, scale, gear(-1), true);
+                verifyGear(image, scale, gear(0), true);
+                verifyGear(image, scale, gear(2), false);
+            }
         }
+    }
+
+    // Sample the final framebuffer, including the button background. A valid texture
+    // can still disappear if it is drawn in the wrong Mekanism layer.
+    private static void verifyGear(NativeImage image, double scale, GuiElement button, boolean unlimited) {
+        int metal = 0;
+        int badge = 0;
+        for (int y = 1; y < 15; y++) {
+            for (int x = 1; x < 15; x++) {
+                int rgba = image.getPixelRGBA((int) ((button.getX() + x + 0.5) * scale),
+                        (int) ((button.getY() + y + 0.5) * scale));
+                int red = rgba & 255;
+                int green = rgba >> 8 & 255;
+                int blue = rgba >> 16 & 255;
+                if (blue >= 170 && green >= 130 && red >= 85) metal++;
+                if (green >= 200 && red < 50 && blue < 50) badge++;
+            }
+        }
+        check(metal >= 40 && (badge > 0) == unlimited,
+                "Missing gear or incorrect unlimited state, metal=" + metal + ", badge=" + badge);
     }
 }

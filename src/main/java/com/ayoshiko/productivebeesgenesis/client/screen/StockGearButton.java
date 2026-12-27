@@ -1,19 +1,23 @@
 package com.ayoshiko.productivebeesgenesis.client.screen;
 
-import appeng.client.gui.Icon;
+import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.MekanismButton;
 import mekanism.client.gui.IGuiWrapper;
 import mekanism.client.gui.element.GuiElement;
-import com.ayoshiko.productivebeesgenesis.client.screen.ForgeGuiCompat.MekanismButton;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.function.IntConsumer;
 
-/** Compact MEK-style gear button using AE2's familiar stock-configuration icon. */
+/** Per-slot controls and the two-state cog shared with the global amount button. */
 final class StockGearButton extends MekanismButton {
+	// AE2 15.4 has no COG icons. Render each frame at native GUI resolution.
+	private static final ResourceLocation GEAR = ResourceLocation.fromNamespaceAndPath(ProductiveBeesGenesis.MOD_ID,
+			"textures/gui/ae_input_gear.png");
 
 	private boolean networkStock;
 	private boolean unlimited;
@@ -64,20 +68,21 @@ final class StockGearButton extends MekanismButton {
 	}
 
 	@Override
-	public void renderWidget(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
+	protected void drawButtonText(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY) {
 		if (!visible) return;
-		super.renderWidget(guiGraphics, mouseX, mouseY, partialTicks);
-		Icon icon = networkStock || unlimited || isMouseOver(mouseX, mouseY)
-				? Icon.WRENCH : Icon.WRENCH_DISABLED;
-		icon.getBlitter()
-				.dest(relativeX + 1, relativeY + 1, width - 2, height - 2)
-				.blit(guiGraphics);
+		drawGear(guiGraphics, relativeX, relativeY, isMouseOver(mouseX, mouseY), networkStock, unlimited);
+	}
+
+	// Mekanism 10.4 draws button backgrounds after renderWidget, so use the foreground layer.
+	static void drawGear(GuiGraphics guiGraphics, int x, int y, boolean hovered, boolean networkStock, boolean unlimited) {
+		int size = AeInputConfigLayout.GEAR_SIZE;
+		int frameY = networkStock || unlimited || hovered ? size : 0;
+		guiGraphics.blit(GEAR, x, y, 0, frameY, size, size, size, size * 2);
 		if (unlimited) {
-			guiGraphics.drawString(Minecraft.getInstance().font, "∞",
-					relativeX + 9, relativeY + 7, 0x00FF00, true);
+			var font = Minecraft.getInstance().font;
+			guiGraphics.drawString(font, "∞", x + size - font.width("∞") - 1, y + size - font.lineHeight, 0x00FF00, true);
 		} else if (networkStock) {
-			guiGraphics.fill(relativeX + 5, relativeY + 13, relativeX + 11, relativeY + 15,
-					0xFFFFD84A);
+			guiGraphics.fill(x + 5, y + 13, x + 11, y + 15, 0xFFFFD84A);
 		}
 	}
 }

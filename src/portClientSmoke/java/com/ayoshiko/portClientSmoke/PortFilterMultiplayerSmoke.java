@@ -3,8 +3,6 @@ package com.ayoshiko.portClientSmoke;
 import com.ayoshiko.productivebeesgenesis.client.screen.GuiMekCentrifuge;
 import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2InputFilter;
-import com.ayoshiko.productivebeesgenesis.network.ForgeNetwork;
-import com.ayoshiko.productivebeesgenesis.network.SetAeInputFilterAmountPayload;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
@@ -211,13 +209,19 @@ final class PortFilterMultiplayerSmoke {
             case FIRST_PAGE -> {
                 if (!gui.atFirstPage() || ++stableTicks < 5) return false;
                 gui.capture(client, "filter-first-page");
+                gui.checkGlobalGear();
+                evidence.put("globalGearOpened", true);
+                if (remote) gui.control("◀");
                 peer.mark(remote ? "viewer-ready" : "host-ready");
                 next(Stage.SEND);
             }
             case SEND -> {
                 if (!peer.marked(remote ? "host-ready" : "viewer-ready")) return false;
-                ForgeNetwork.sendToServer(new SetAeInputFilterAmountPayload(POS, remote ? LAST : 0,
-                        remote ? PortFilterFixture.VIEWER_AMOUNT : PortFilterFixture.HOST_AMOUNT));
+                if (remote && !gui.atLastPage()) return false;
+                gui.editAmount(remote ? 15 : 0, remote ? ROWS : 1,
+                        remote ? PortFilterFixture.VIEWER_AMOUNT : PortFilterFixture.HOST_AMOUNT);
+                evidence.put("slotGearEdited", remote ? LAST : 0);
+                if (remote) gui.control("▶");
                 next(Stage.EDITS);
             }
             case EDITS -> {
