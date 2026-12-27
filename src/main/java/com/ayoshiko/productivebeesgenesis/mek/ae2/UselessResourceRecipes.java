@@ -93,7 +93,8 @@ public final class UselessResourceRecipes {
 	private static List<GenericStack> resourceKeys(Level level, Map<ResourceKey, BigInteger> quantities) {
 		var keys = new ArrayList<GenericStack>();
 		for (var entry : quantities.entrySet()) {
-			var key = com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2ResourceKeyBridge.resolve(level.registryAccess(), entry.getKey());
+			// 任一产物没有 ME 表示时跳过整条转换，保留原配方给 Genesis 机器。
+			var key = Ae2ResourceKeyBridge.resolve(level.registryAccess(), entry.getKey());
 			if (key == null || entry.getValue().compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) return null;
 			keys.add(new GenericStack(key, entry.getValue().longValueExact()));
 		}

@@ -1,7 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.mek.ae2;
 
 import appeng.api.stacks.AEKey;
-import appeng.api.stacks.AEKeyType;
 import appeng.api.stacks.GenericStack;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceKey;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceStack;
@@ -17,17 +16,16 @@ public final class Ae2GenericResourceBridge {
 	public static AEKey resolve(HolderLookup.Provider registries, ResourceKey resource) {
 		var typeId = ResourceTypes.aeKeyType(resource);
 		if (typeId == null) return null;
-		var type = appeng.api.stacks.AEKeyTypes.get(typeId);
-		if (type == null || !type.getId().equals(typeId)) return null;
+		var type = Ae2ResourceKeyBridge.registeredType(typeId);
+		if (type == null) return null;
 		var payload = resource.payload();
 		var data = payload.getCompound("data");
-		var key = type.loadKeyFromTag( data.copy());
+		var key = type.loadKeyFromTag(data.copy());
 		if (key == null || key.getType() != type || !type.contains(key)
-				|| !key.getId().toString().equals(payload.getString("id"))
-				) return null;
+				|| !key.getId().toString().equals(payload.getString("id"))) return null;
 		var canonical = key.toTag();
 		if (canonical == null || !canonical.equals(data)) return null;
-		var restored = type.loadKeyFromTag( canonical.copy());
+		var restored = type.loadKeyFromTag(canonical.copy());
 		return restored != null && key.equals(restored) && restored.equals(key) ? key : null;
 	}
 

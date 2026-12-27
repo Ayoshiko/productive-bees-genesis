@@ -1,10 +1,16 @@
 package com.ayoshiko.portSmoke;
 
 import appeng.api.stacks.AEItemKey;
+import appeng.api.stacks.AEKey;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2GenericResourceBridge;
+import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2ResourceKeyBridge;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.UselessResourceRecipes;
+import com.ayoshiko.productivebeesgenesis.port.ForgeChemicals;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceCentrifugeRecipe;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceKey;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceProductionRecipe;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceRuntime;
+import com.ayoshiko.productivebeesgenesis.resource.ResourceTypes;
 import com.ayoshiko.productivebeesgenesis.util.PbDataComponents;
 import com.google.gson.JsonArray;
 import com.sorrowmist.useless.compat.forge1201.recipe.RecipeHolder;
@@ -13,11 +19,13 @@ import com.sorrowmist.useless.content.recipe.adapters.productivebees.CentrifugeR
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
 import cy.jdkdigital.productivebees.init.ModFluids;
 import cy.jdkdigital.productivebees.init.ModItems;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fml.ModList;
 
 import java.util.List;
 import java.util.Map;
@@ -47,6 +55,79 @@ final class UselessPortSmoke {
         checks.add("Useless comb/block recipe construction with native ME outputs");
         verifyMyriad(level, manager, bridge);
         checks.add("Myriad PB/Useless single NBT-specific conversion, wax and 100 mB honey only, 200 ticks and 2000 FE");
+    }
+
+    static void verifyResourceBridges(ServerLevel level, JsonArray checks) {
+        var mods = ModList.get();
+        if (Boolean.getBoolean("genesis.smoke.aeBridges")) {
+            for (String mod : List.of("appliedpneumatics", "arseng", "appmek", "appflux")) {
+                check(mods.isLoaded(mod), "Missing requested ME bridge " + mod);
+            }
+        }
+        var registry = level.registryAccess();
+        var accounts = ResourceRuntime.accounts(level.getServer()).accounts();
+        var before = accounts.save();
+        var bridge = new UselessResourceRecipes.Centrifuging();
+        var unknown = ResourceKey.aeKey(ResourceLocation.parse("genesis_port_smoke:removed_type"),
+                ResourceLocation.parse("minecraft:diamond"), new CompoundTag());
+        var item = AEItemKey.of(Items.DIAMOND);
+        var valid = ResourceKey.aeKey(item.getType().getId(), item.getId(), item.toTag());
+        check(Ae2GenericResourceBridge.resolve(registry, unknown) == null, "Unknown ME type fell back to an item");
+        check(bridge.convertAll(testRecipe(valid, unknown), level).isEmpty(), "Unsupported ME output left a partial recipe");
+        check(bridge.convertAll(testRecipe(valid, valid), level).size() == 2, "Unavailable ME key blocked another recipe");
+        checks.add("Missing ME types keep mixed recipes intact and leave independent comb and block conversions available");
+
+        boolean airInstalled = mods.isLoaded("appliedpneumatics");
+        var air = verifySingleton(level, ResourceTypes.AIR, airInstalled, "appliedpneumatics:air_type", "appliedpneumatics:air_key");
+        verifySingleton(level, ResourceTypes.SOURCE, mods.isLoaded("arseng"), "arseng:source", "ars_nouveau:source");
+        check((Ae2ResourceKeyBridge.resolve(registry, ResourceTypes.FE) != null) == mods.isLoaded("appflux"),
+                "Applied Flux availability mismatch");
+        for (var chemicals : ForgeChemicals.registries()) {
+            var id = chemicals.getKeys().stream().filter(ForgeChemicals.REGISTRY::containsKey).sorted().findFirst().orElseThrow();
+            var chemical = ResourceKey.chemical(id);
+            var key = Ae2ResourceKeyBridge.chemical(registry, chemical);
+            check(mods.isLoaded("appmek") ? key != null && id.equals(key.getId())
+                    && key.getPrimaryKey() == chemicals.getValue(id) : key == null, "Wrong AppMek result for " + id);
+        }
+        checks.add("ME projection matches installed bridges for source, air, FE and four chemical registries");
+        if ("optional".equals(System.getProperty("genesis.smoke.examples")) && mods.isLoaded("pneumaticcraft")) {
+            var id = ResourceLocation.parse("example:air_centrifuging");
+            var holder = bridge.getGeneratedRecipes(level).stream().filter(h -> h.id().equals(id)).findFirst().orElseThrow();
+            var results = bridge.convertAll(holder, level);
+            check(ResourceTypes.available(ResourceTypes.AIR) && holder.value().outputs().get(0).amount() == 1000,
+                    "PneumaticCraft production changed with the ME bridge");
+            if (airInstalled) {
+                check(results.size() == 2, "Air comb and block did not both convert");
+                for (int i = 0; i < 2; i++) {
+                    var outputs = results.get(i).keyOutputs();
+                    check(outputs.size() == 1 && outputs.get(0).what().equals(air)
+                            && outputs.get(0).amount() == (i == 0 ? 1000L : 4000L), "Wrong air ME identity or units");
+                }
+            } else {
+                check(results.isEmpty() && bridge.convertAll(testRecipe(valid, ResourceTypes.AIR), level).isEmpty(),
+                        "Air without a bridge must remain exclusive to native production");
+            }
+            checks.add(airInstalled ? "Applied Pneumatics converts example air to exactly 1000 and 4000 ME units"
+                    : "PneumaticCraft without Applied Pneumatics skips only unsupported Useless conversions");
+        }
+        check(before.equals(accounts.save()), "ME recipe projection changed the resource accounts");
+    }
+
+    private static AEKey verifySingleton(ServerLevel level, ResourceKey resource, boolean installed, String type, String id) {
+        var key = Ae2ResourceKeyBridge.resolve(level.registryAccess(), resource);
+        var generic = ResourceKey.aeKey(ResourceLocation.parse(type), ResourceLocation.parse(id), resource.payload());
+        var copy = Ae2GenericResourceBridge.resolve(level.registryAccess(), generic);
+        check(installed ? key != null && key == copy && key.getId().toString().equals(id)
+                        && key.getType().getId().toString().equals(type) : key == null && copy == null,
+                "Wrong native or generic ME bridge projection for " + resource);
+        return key;
+    }
+
+    private static RecipeHolder<ResourceCentrifugeRecipe> testRecipe(ResourceKey first, ResourceKey second) {
+        return new RecipeHolder<>(ResourceLocation.parse("genesis_port_smoke:mixed_me"),
+                new ResourceCentrifugeRecipe(ResourceLocation.parse("productivebees:iron"), List.of(
+                        new ResourceProductionRecipe.Output(first, 17, 1),
+                        new ResourceProductionRecipe.Output(second, 19, 1)), 20));
     }
 
     private static void verifyMyriad(ServerLevel level, AlloyFurnaceRecipeManager manager,
