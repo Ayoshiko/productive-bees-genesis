@@ -82,6 +82,7 @@ sourceSets {
                            'BeeWorkConditionEvaluatorTest.java', 'OrderedSlotIndexTest.java',
                            'BeeProductivityGeneTest.java', 'ApiaryBatchUpgradeSnapshotTest.java',
                            'ConfigTranslationResourcesTest.java', 'ClientConfigMigrationServiceTest.java',
+                           'ServerConfigMigrationServiceTest.java', 'ServerConfigMigrationBackupsTest.java',
                            'ModMetadataTest.java'] as Set
         java.srcDir sharedRoot.toFile()
         java.exclude { entry -> !entry.directory && entry.file.toPath().startsWith(sharedRoot)
@@ -181,7 +182,6 @@ if (project.hasProperty('portClientAllIntegrations')) {
         runtimeOnly fg.deobf('curse.maven:just-dire-things-forge-1533501:9737137')
         runtimeOnly fg.deobf('maven.modrinth:UhW5uCKw:eoUaDkZf')
         runtimeOnly fg.deobf('maven.modrinth:lhGA9TYQ:1MKTLiiG')
-        runtimeOnly fg.deobf('local:jdte:0.5.9-Fix')
         runtimeOnly fg.deobf('local:kubejs-forge:2001.6.5-build.16')
         runtimeOnly fg.deobf('local:rhino-forge:2001.2.3-build.10')
         runtimeOnly fg.deobf('maven.modrinth:jade:xJQHCmWJ')
@@ -218,6 +218,10 @@ if (project.hasProperty('portSmoke') && project.hasProperty('portLightningSmoke'
 
 if (project.hasProperty('portMachineSmoke') && project.hasProperty('portSmoke')) {
     dependencies {
+        runtimeOnly fg.deobf('curse.maven:building-gadgets-2-298187:6850495')
+        runtimeOnly fg.deobf('curse.maven:mekanism-generators-268566:6552914')
+        runtimeOnly fg.deobf('curse.maven:mekanism-additions-345425:6552913')
+        runtimeOnly fg.deobf('curse.maven:mekanism-tools-268567:6552915')
         runtimeOnly fg.deobf('curse.maven:patchouli-306770:7731017')
         runtimeOnly fg.deobf('curse.maven:mekanism-extras-1026040:8247562')
         runtimeOnly fg.deobf('local:evolved-mekanism-extras:1.5.1-fix1')
@@ -252,26 +256,73 @@ if (project.hasProperty('portSmoke') && project.hasProperty('portArsAirSmoke')) 
     }
 }
 
+if (project.hasProperty('portSmoke') && project.hasProperty('portAeBridgeSmoke')) {
+    if (!project.hasProperty('portArsAirSmoke') || project.hasProperty('portSmokeNoAe2')) {
+        throw new GradleException('The AE bridge checks require -PportArsAirSmoke and AE2')
+    }
+    repositories { flatDir { dirs providers.gradleProperty('portAeBridgeLibs').getOrElse('libs') } }
+    dependencies {
+        runtimeOnly fg.deobf('local:appliedpneumatics-1.20.1-forge:1.0.8')
+        runtimeOnly fg.deobf('local:arseng:1.2.0')
+        runtimeOnly fg.deobf('curse.maven:applied-mekanistics-574300:7244744')
+        runtimeOnly fg.deobf('curse.maven:glodium-957920:5226922')
+        runtimeOnly fg.deobf('local:AppliedFlux-1.20:1.3.7-forge')
+    }
+    minecraft.runs.server { property 'genesis.smoke.aeBridges', 'true' }
+}
+
 if(project.hasProperty('portSmoke')) {
     def portSmokeDirectory = providers.gradleProperty('portSmokeDir')
             .map { project.file(it) }
             .getOrElse(project.file('build/port-smoke'))
     def portSmokeStartedAt = System.currentTimeMillis()
     def exampleMode = providers.gradleProperty('portExampleSmoke').getOrElse('')
+    def scriptSmoke = project.hasProperty('portScriptSmoke')
+    def mbdSmoke = project.hasProperty('portMbdSmoke')
+    if (mbdSmoke) {
+        if (!project.hasProperty('portDesignerSmoke')) throw new GradleException('MBD2 requires -PportDesignerSmoke')
+        repositories { flatDir { dirs providers.gradleProperty('portMbdLibs').getOrElse('libs') } }
+        dependencies {
+            runtimeOnly fg.deobf('local:multiblocked2-1.20.1:1.0.40')
+            runtimeOnly fg.deobf('curse.maven:ldlib-626676:8830518')
+        }
+    }
+    if (scriptSmoke) {
+        if (exampleMode != 'optional') throw new GradleException('Use -PportExampleSmoke=optional with -PportScriptSmoke')
+        dependencies {
+            runtimeOnly fg.deobf('local:kubejs-forge:2001.6.5-build.16')
+            runtimeOnly fg.deobf('local:rhino-forge:2001.2.3-build.10')
+            runtimeOnly fg.deobf('maven.modrinth:lhGA9TYQ:1MKTLiiG')
+            if (!project.hasProperty('portSmokeNoAe2')) {
+                runtimeOnly fg.deobf('curse.maven:applied-mekanistics-574300:7244744')
+            }
+        }
+    }
     if (!(exampleMode in ['', 'core', 'optional'])) {
         throw new GradleException('Use -PportExampleSmoke=core or -PportExampleSmoke=optional')
     }
     sourceSets {
         portSmoke {
-            java.setSrcDirs(['src/portSmoke/java'])
+            java.setSrcDirs(['src/portSmoke/java', 'examples/resource-bees/forge-1.20.1/java'])
             resources.setSrcDirs(['src/portSmoke/resources'])
             compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            if (mbdSmoke) {
+                java.srcDir 'src/portMbdSmoke/java'
+                compileClasspath += sourceSets.main.runtimeClasspath
+            }
         }
+    }
+    dependencies {
+        portSmokeCompileOnly fg.deobf('curse.maven:building-gadgets-2-298187:6850495')
     }
     minecraft.runs.server {
         workingDirectory portSmokeDirectory
         mods { genesis_port_smoke { source sourceSets.portSmoke } }
         property 'genesis.smoke.noAe2', project.hasProperty('portSmokeNoAe2').toString()
+        property 'genesis.smoke.designer', project.hasProperty('portDesignerSmoke').toString()
+        property 'genesis.smoke.poweredGrid', project.hasProperty('portPoweredGridSmoke').toString()
+        property 'genesis.smoke.mbd', mbdSmoke.toString()
+        property 'genesis.smoke.scripts', scriptSmoke.toString()
         property 'genesis.smoke.arsAir', project.hasProperty('portArsAirSmoke').toString()
         if (exampleMode) property 'genesis.smoke.examples', exampleMode
         if (project.hasProperty('portSmokeReload')) {
@@ -284,7 +335,20 @@ if(project.hasProperty('portSmoke')) {
         from 'src/portSmoke/datapack'
         into new File(portSmokeDirectory, 'pbg-port-smoke/datapacks/pbg_smoke')
     }
-    if (exampleMode) {
+    if (scriptSmoke) {
+        // The instance root also contains the user's EULA, server properties and world.
+        // Never make it a Gradle Copy task output, which may be cleaned on a subsequent run.
+        tasks.register('preparePortScriptExamples') {
+            doLast {
+                project.copy {
+                    from zipTree('build/forge-examples/resource-bees-forge-1.20.1-kubejs.zip')
+                    from('examples/resource-bees/forge-1.20.1/smoke') { into 'kubejs/server_scripts' }
+                    into portSmokeDirectory
+                }
+            }
+        }
+        tasks.matching { it.name == 'runServer' }.configureEach { dependsOn 'preparePortScriptExamples' }
+    } else if (exampleMode) {
         def examplePacks = (exampleMode == 'core' ? ['core'] : ['core', 'optional']).collect {
             project.file("build/forge-examples/resource-bees-forge-1.20.1-${it}-datapack.zip")
         }
@@ -333,6 +397,12 @@ if(project.hasProperty('portClientSmoke')) {
     }
     minecraft.runs.client {
         workingDirectory clientSmokeDirectory
+        property 'genesis.smoke.designer', project.hasProperty('portDesignerSmoke').toString()
+        if (project.hasProperty('portFilterSmoke')) {
+            property 'genesis.smoke.filters', 'true'
+            property 'genesis.smoke.filterAssets', new File(gradle.gradleUserHomeDir, 'caches/forge_gradle/assets').absolutePath
+            args '--username', 'FilterHost'
+        }
         mods { genesis_port_client_smoke { source sourceSets.portClientSmoke } }
         jvmArg '-Dmixin.debug.export=true'
         jvmArg "-Dgenesis.smoke.forgeVersion=${forge_version}"
@@ -340,6 +410,15 @@ if(project.hasProperty('portClientSmoke')) {
     }
     tasks.named('processPortClientSmokeResources') {
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+    if (project.hasProperty('portDesignerSmoke')) {
+        tasks.register('preparePortDesignerExamples', Copy) {
+            from('build/forge-examples') {
+                include 'resource-bees-forge-1.20.1-*-datapack.zip', 'resource-bees-forge-1.20.1-*-resourcepack.zip'
+            }
+            into new File(clientSmokeDirectory, 'designer-examples')
+        }
+        tasks.matching { it.name == 'runClient' }.configureEach { dependsOn 'preparePortDesignerExamples' }
     }
     tasks.register('verifyPortClientSmokeResult') {
         group = 'verification'

@@ -57,7 +57,8 @@ import java.util.Map;
 @Mod("genesis_port_client_smoke")
 public final class PortClientSmoke {
     private static final int MAX_WAIT_TICKS = 20 *
-            (System.getProperty("genesis.smoke.oculusPack", "").isBlank() ? 60 : 150);
+            (Boolean.getBoolean("genesis.smoke.filters") ? 180 : System.getProperty("genesis.smoke.oculusPack", "").isBlank()
+                    && !Boolean.getBoolean("genesis.smoke.designer") ? 60 : 150);
     private static final String ADAPTER =
             "com.sorrowmist.useless.content.recipe.adapters.productivebees.CentrifugeRecipeAdapter";
     private static final String ADAPTER_INTERNAL = ADAPTER.replace('.', '/');
@@ -73,6 +74,8 @@ public final class PortClientSmoke {
     private boolean profilePrepared;
     private boolean clientTransformsVerified;
     private final PortScreenSmoke screens = new PortScreenSmoke();
+    private final PortDesignerPreviewSmoke designer = new PortDesignerPreviewSmoke();
+    private final PortFilterMultiplayerSmoke filters = new PortFilterMultiplayerSmoke();
     private final PortOculusWorldSmoke world = new PortOculusWorldSmoke();
     private boolean screensCompleted;
     private static volatile boolean firstClientResourceReloadCompleted;
@@ -158,12 +161,28 @@ public final class PortClientSmoke {
                 Map<String, Object> shaders = shaderEvidence();
                 report.put("shaderEvidence", shaders);
                 if (allShadersReady(shaders)) {
+                    if (Boolean.getBoolean("genesis.smoke.filters")) {
+                        if (!filters.advance(minecraft, report)) {
+                            check(ticks < MAX_WAIT_TICKS, "Timed out waiting for the two filter clients");
+                            return;
+                        }
+                        report.put("resourceReloadCompleted", true);
+                        report.put("waitTicks", ticks);
+                        report.put("passed", true);
+                        report.put("failure", null);
+                        finish(minecraft, 0);
+                        return;
+                    }
                     if (!screensCompleted) {
                         if (minecraft.getOverlay() != null || !screens.advance(minecraft, report)) {
                             check(ticks < MAX_WAIT_TICKS, "Timed out waiting for client screen rendering");
                             return;
                         }
                         screensCompleted = true;
+                    }
+                    if (!designer.advance(minecraft, report)) {
+                        check(ticks < MAX_WAIT_TICKS, "Timed out waiting for the designer preview");
+                        return;
                     }
                     if (!world.advance(minecraft, report)) {
                         check(ticks < MAX_WAIT_TICKS, "Timed out waiting for the Oculus world");
@@ -580,6 +599,7 @@ public final class PortClientSmoke {
             return;
         }
         finished = true;
+        filters.close();
         Path output = minecraft.gameDirectory.toPath().resolve("port-client-smoke-result.json");
         report.put("exitCode", exitCode);
         report.put("resultPath", output.toString());

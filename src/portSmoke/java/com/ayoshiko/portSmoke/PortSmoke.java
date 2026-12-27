@@ -67,6 +67,8 @@ public final class PortSmoke {
  private TileEntityMekCentrifuge resourceCentrifuge;
  private final MyriadMachinePortSmoke myriad = new MyriadMachinePortSmoke();
  private int functionalTicks;
+ private final DesignerPublicationPortSmoke designer = new DesignerPublicationPortSmoke();
+ private java.util.function.BooleanSupplier poweredGrid;
  private int recipeIndexWaitTicks;
  private int unloadTicks;
  private boolean awaitingRecipeIndex;
@@ -75,6 +77,7 @@ public final class PortSmoke {
  private boolean sawChunkUnload;
 
  public PortSmoke(){
+  if (Boolean.getBoolean("genesis.smoke.scripts")) ScriptExamplePortSmoke.register();
   report.add("checks", checks);
   MinecraftForge.EVENT_BUS.addListener(this::started);
   MinecraftForge.EVENT_BUS.addListener(this::onServerTick);
@@ -92,6 +95,7 @@ public final class PortSmoke {
     smokeLevel = level;
     smokeOrigin = RUNTIME_ORIGIN;
     verifySavedMachines();
+    if (Boolean.getBoolean("genesis.smoke.designer")) DesignerPublicationPortSmoke.verifySaved(server, checks);
     checks.add("fresh server recovered saved bee, comb, honey and exact resource account from disk");
     finish(server);
     return;
@@ -243,6 +247,10 @@ public final class PortSmoke {
           && resourceComb.getCount() == 1, "Diamond comb was not stored intact before the first tick");
   checks.add("ordinary PB and owner-gated resource centrifuge admission");
   myriad.place(level, smokeOrigin.offset(7, 0, 0));
+  if (Boolean.getBoolean("genesis.smoke.poweredGrid")) {
+   check(ModList.get().isLoaded("ae2"), "Missing AE2 for the powered grid fixture");
+   poweredGrid = PoweredGridPortSmoke.start(level, smokeOrigin.offset(6, 3, 6), checks, report);
+  }
 
   report.addProperty("runtimeProfile", "Forge registered blocks, Productive Bees iron recipe, server tickers");
   report.addProperty("runtimeChunk", smokeOrigin.toShortString());
@@ -269,6 +277,8 @@ public final class PortSmoke {
    FactoryFluidPortSmoke.verifyCrafting(smokeLevel);
    checks.add("registered upgrade recipe preserves sparse tanks and local receipts, rejects conflicting layouts without consuming inputs");
    MachineUpgradePortSmoke.run(smokeLevel);
+   MachinePbUpgradeParitySmoke.verify(smokeLevel, checks);
+   MachineUpgradeParitySmoke.verify(smokeLevel, checks);
   } finally {
    spec.setConfig(original);
   }
@@ -287,10 +297,13 @@ public final class PortSmoke {
      }
      return;
     }
+    if (!designer.advance(smokeServer, checks)) return;
     awaitingRecipeIndex = false;
     report.addProperty("recipeIndexReadyAfterTicks", recipeIndexWaitTicks);
     checks.add("centrifuge recipe index published for the server RecipeManager before runtime machine checks");
     ExamplePackPortSmoke.verify(smokeLevel, checks);
+    if (Boolean.getBoolean("genesis.smoke.scripts")) ScriptExamplePortSmoke.verify(smokeLevel, checks);
+    if (ModList.get().isLoaded("ae2")) UselessPortSmoke.verifyResourceBridges(smokeLevel, checks);
     AcquisitionPortSmoke.verify(smokeLevel, checks);
     MyriadPortSmoke.verify(smokeLevel);
     checks.add("Myriad cache publication and exact aggregated comb and block totals with missing templates");
@@ -313,6 +326,7 @@ public final class PortSmoke {
 
    if (awaitingRuntimeChecks) {
     functionalTicks++;
+    if (poweredGrid != null && poweredGrid.getAsBoolean()) poweredGrid = null;
     if (!report.has("myriadRuntimeTicks") && myriad.verifyReady()) {
      report.addProperty("myriadRuntimeTicks", functionalTicks);
      checks.add("PB and Mek centrifuges each processed a real Myriad comb, producing a random comb and 100 mB honey");
@@ -347,7 +361,7 @@ public final class PortSmoke {
      }
     }
     if (report.has("apiaryRuntimePassed") && report.has("centrifugeRuntimePassed") && report.has("resourceRuntimeTicks")
-            && report.has("myriadRuntimeTicks")) {
+            && report.has("myriadRuntimeTicks") && poweredGrid == null) {
      check(myriad.verifyReady(), "Myriad outputs changed after the first verified cycle");
      if (ModList.get().isLoaded("industrialforegoingsouls")) {
       SoulPortSmoke.verify(smokeLevel, checks);
@@ -394,6 +408,9 @@ public final class PortSmoke {
  }
 
  private void verifySavedMachines() {
+  if (Boolean.getBoolean("genesis.smoke.poweredGrid")) {
+   PoweredGridPortSmoke.verifySaved(smokeLevel, smokeOrigin.offset(6, 3, 6), checks);
+  }
   smokeLevel.getChunkAt(smokeOrigin);
   var hive = smokeLevel.getBlockEntity(smokeOrigin);
   var centrifuge = smokeLevel.getBlockEntity(smokeOrigin.offset(2, 0, 0));

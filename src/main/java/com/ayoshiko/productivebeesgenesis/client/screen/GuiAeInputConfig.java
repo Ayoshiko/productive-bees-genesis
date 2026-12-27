@@ -211,7 +211,9 @@ public final class GuiAeInputConfig extends PinnableGuiWindow {
 	public void tick() {
 		super.tick();
 		Ae2InputFilter filter = getFilter();
-		if (filter != null && filter.hasDirectEntries()) {
+		// Edits reply only to their sender. Keep an open empty or fuzzy-only view in sync
+		// when another player adds the first marker or changes the filter settings.
+		if (filter != null) {
 			if (++stockSyncTicks >= 20) {
 				stockSyncTicks = 0;
 				ForgeNetwork.sendToServer(new OpenAeInputConfigPayload(pos));
@@ -365,11 +367,15 @@ public final class GuiAeInputConfig extends PinnableGuiWindow {
 		int start = currentPage * AeInputConfigLayout.SLOTS_PER_PAGE;
 		for (int i = 0; i < AeInputConfigLayout.SLOTS_PER_PAGE; i++) {
 			int globalIdx = start + i;
+			// The final page has only 16 valid cells (1024 slots across 18-cell pages).
+			boolean available = globalIdx < NetworkSecurityConstants.MAX_AE_INPUT_FILTER_SLOTS;
+			ghostSlots[i].visible = available;
+			outputSlots[i].visible = available;
 			outputSlots[i].clear();
 			outputSlots[i].setTooltip((Tooltip) null);
 			stockButtons[i].visible = false;
 			stockButtons[i].setTooltip((Tooltip) null);
-			if (filter != null) {
+			if (filter != null && available) {
 				// 服务端同步的「本机能否加工」展示态；false 时叠灰罩并在 tooltip 追加原因说明。
 				// 每个分支单独调用 setProcessable：setEntry/setDirectEntry 不重置该标记，
 				// 而 clear() 会重置为 true，故空槽自然不会残留灰罩。
@@ -511,6 +517,7 @@ public final class GuiAeInputConfig extends PinnableGuiWindow {
 	private void onSlotPlaced(int pageSlotIndex, ItemStack stack) {
 		if (stack == null || stack.isEmpty()) return;
 		int globalSlotIndex = currentPage * AeInputConfigLayout.SLOTS_PER_PAGE + pageSlotIndex;
+		if (globalSlotIndex >= NetworkSecurityConstants.MAX_AE_INPUT_FILTER_SLOTS) return;
 		ResourceLocation beeType = CombFuzzyMatcher.getBeeType(stack);
 		boolean isBlock = beeType != null && CombFuzzyMatcher.isCombBlock(stack);
 		String fingerprint = encodeFingerprint(stack);

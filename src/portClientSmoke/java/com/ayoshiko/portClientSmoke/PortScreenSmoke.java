@@ -65,6 +65,11 @@ final class PortScreenSmoke {
             client.setScreen(config);
             check(client.screen == config && client.getConnection() == null, "Expected an offline config screen");
             check(!button(config, FILTER).active, "An offline filter must not send server requests");
+            check(button(config, "productivebeesgenesis.config.gameplay").getTooltip() != null
+                            && I18n.exists("productivebeesgenesis.configuration.gameplay.other.tooltip")
+                            && I18n.exists("designer.error.invalid_project"),
+                    "Missing gameplay category help or designer validation message");
+            evidence.put("gameplayHelpAndDesignerError", true);
             verifyConfig(client);
             awaitFrame(config, "port-config");
             return false;
