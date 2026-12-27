@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.resource;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.api.resource.RegisterResourceHostsEvent;
 import com.ayoshiko.productivebeesgenesis.api.resource.ResourceHostAdapter;
+import com.ayoshiko.productivebeesgenesis.port.ForgeJdteAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -27,10 +28,23 @@ public final class JdteResourceIntegration {
 			JdtePublicResourceBridge.register(event);
 			return;
 		}
-		if (ModList.get().getModContainerById("jdte")
-				.filter(mod -> mod.getModInfo().getVersion().toString().equals("0.5.8-forge-1.20.1")).isEmpty()) return;
+		var jdte = ModList.get().getModContainerById("jdte");
+		if (jdte.isEmpty() || !JdteResourceMixinContract.supported(jdte.get().getModInfo().getVersion().toString())) return;
 		var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.get(new ResourceLocation("jdte:bio_factory"));
 		if (type == null) return;
+		// 此处已进入服务器注册期。只有变换后的真实宿主和所有延迟访问入口均可用时才接受绑定。
+		try {
+			var factory = Class.forName(JdteResourceMixinContract.TARGET.replace('/', '.'), false,
+					JdteResourceIntegration.class.getClassLoader());
+			if (!Host.class.isAssignableFrom(factory)) {
+				ProductiveBeesGenesis.LOGGER.error("JDTE bio factory resource Mixin missing, refusing host registration");
+				return;
+			}
+			ForgeJdteAccess.forFactory(factory);
+		} catch (ClassNotFoundException | RuntimeException | LinkageError failure) {
+			ProductiveBeesGenesis.LOGGER.error("JDTE bio factory access unavailable, refusing host registration", failure);
+			return;
+		}
 		event.register(type, new ResourceHostAdapter() {
 			@Override public boolean ready(BlockEntity host) { return host instanceof Host; }
 			@Override public boolean canAccess(ServerPlayer player, BlockEntity host) {

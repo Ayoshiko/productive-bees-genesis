@@ -44,6 +44,7 @@ import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ConfigTracker;
 import java.nio.file.*;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 /** Separate development mod: none of these classes or fixtures enter the release JAR. */
 @Mod("genesis_port_smoke")
@@ -68,7 +69,9 @@ public final class PortSmoke {
  private final MyriadMachinePortSmoke myriad = new MyriadMachinePortSmoke();
  private int functionalTicks;
  private final DesignerPublicationPortSmoke designer = new DesignerPublicationPortSmoke();
- private java.util.function.BooleanSupplier poweredGrid;
+ private BooleanSupplier poweredGrid;
+ private BooleanSupplier jdteBioFactory;
+ private BooleanSupplier jdteAcceleration;
  private int recipeIndexWaitTicks;
  private int unloadTicks;
  private boolean awaitingRecipeIndex;
@@ -155,7 +158,13 @@ public final class PortSmoke {
   }
  }
 
- private void prepareRuntimeChecks(MinecraftServer server, ServerLevel level) {
+ private BooleanSupplier startJdte(String fixture, BlockPos position) throws ReflectiveOperationException {
+  Class<?> type = Class.forName(getClass().getPackageName() + "." + fixture);
+  return (BooleanSupplier) type.getDeclaredMethod("start", ServerLevel.class, BlockPos.class, JsonArray.class)
+          .invoke(null, smokeLevel, position, checks);
+ }
+
+ private void prepareRuntimeChecks(MinecraftServer server, ServerLevel level) throws ReflectiveOperationException {
   smokeServer = server;
   smokeLevel = level;
   smokeOrigin = RUNTIME_ORIGIN;
@@ -251,6 +260,14 @@ public final class PortSmoke {
    check(ModList.get().isLoaded("ae2"), "Missing AE2 for the powered grid fixture");
    poweredGrid = PoweredGridPortSmoke.start(level, smokeOrigin.offset(6, 3, 6), checks, report);
   }
+  if (Boolean.getBoolean("genesis.smoke.jdte")) {
+   for (String id : List.of("jdte", "justdirethings")) {
+    var info = ModList.get().getModContainerById(id).orElseThrow().getModInfo();
+    report.addProperty(id, info.getVersion().toString());
+   }
+   jdteBioFactory = startJdte("JdteBioFactorySmoke", smokeOrigin.offset(8, 10, 8));
+   jdteAcceleration = startJdte("JdteAccelerationSmoke", smokeOrigin.offset(11, 10, 11));
+  }
 
   report.addProperty("runtimeProfile", "Forge registered blocks, Productive Bees iron recipe, server tickers");
   report.addProperty("runtimeChunk", smokeOrigin.toShortString());
@@ -327,6 +344,14 @@ public final class PortSmoke {
    if (awaitingRuntimeChecks) {
     functionalTicks++;
     if (poweredGrid != null && poweredGrid.getAsBoolean()) poweredGrid = null;
+    if (jdteBioFactory != null && jdteBioFactory.getAsBoolean()) {
+     report.addProperty("jdteBioFactoryTicks", functionalTicks);
+     jdteBioFactory = null;
+    }
+    if (jdteAcceleration != null && jdteAcceleration.getAsBoolean()) {
+     report.addProperty("jdteAccelerationTicks", functionalTicks);
+     jdteAcceleration = null;
+    }
     if (!report.has("myriadRuntimeTicks") && myriad.verifyReady()) {
      report.addProperty("myriadRuntimeTicks", functionalTicks);
      checks.add("PB and Mek centrifuges each processed a real Myriad comb, producing a random comb and 100 mB honey");
@@ -361,7 +386,8 @@ public final class PortSmoke {
      }
     }
     if (report.has("apiaryRuntimePassed") && report.has("centrifugeRuntimePassed") && report.has("resourceRuntimeTicks")
-            && report.has("myriadRuntimeTicks") && poweredGrid == null) {
+            && report.has("myriadRuntimeTicks") && poweredGrid == null
+            && jdteBioFactory == null && jdteAcceleration == null) {
      check(myriad.verifyReady(), "Myriad outputs changed after the first verified cycle");
      if (ModList.get().isLoaded("industrialforegoingsouls")) {
       SoulPortSmoke.verify(smokeLevel, checks);

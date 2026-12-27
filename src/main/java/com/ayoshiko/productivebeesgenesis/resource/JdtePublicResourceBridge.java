@@ -81,7 +81,7 @@ final class JdtePublicResourceBridge {
 
     static void register(RegisterResourceHostsEvent event) {
         install();
-        if (apiVersion == 3) return;
+        if (!installed || apiVersion == 3) return;
         var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.get(BIO_FACTORY);
         if (type == null) return;
         event.register(type, new ResourceHostAdapter() {

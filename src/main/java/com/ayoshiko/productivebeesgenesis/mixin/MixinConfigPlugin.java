@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.mixin;
 
 import com.ayoshiko.productivebeesgenesis.compat.sophisticated.SophisticatedStorageMixinContract;
+import com.ayoshiko.productivebeesgenesis.resource.JdteResourceMixinContract;
 import com.ayoshiko.productivebeesgenesis.resource.PbResourceMixinContract;
 import net.minecraftforge.fml.loading.FMLLoader;
 import org.objectweb.asm.ClassReader;
@@ -210,6 +211,7 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 
 		/** JDTE 是否加载（Mixin 阶段检测，仅计算一次） */
 		static final boolean JDTE_LOADED = isModLoaded(JDTE_MOD_ID);
+		static final boolean JDTE_ACCELERATION = JDTE_LOADED && JdteResourceMixinContract.accelerationSupported();
 		/** PB 热能类是否声明旧版 canOperate()（13.14.0 起为 false） */
 		static final boolean PB_LEGACY_HEATED_CAN_OPERATE =
 			declaresMethod(HEATED_CENTRIFUGE_CLASS_RESOURCE, "canOperate", "()Z");
@@ -329,10 +331,15 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 		if (simpleName.equals("PbResourceProductionMixin") || simpleName.equals("PbResourceMixedOutputMixin")) {
 			return PbResourceMixinContract.supported();
 		}
+		if (simpleName.equals("JdteBioFactoryUpgradeMixin")) {
+			return Holder.JDTE_LOADED && FMLLoader.getLoadingModList().getMods().stream()
+					.anyMatch(mod -> JDTE_MOD_ID.equals(mod.getModId())
+							&& JdteResourceMixinContract.needsProductivityFix(mod.getVersion().toString()));
+		}
 		if (JDTE_RESOURCE_MIXINS.contains(simpleName)) {
 			return Holder.JDTE_LOADED && FMLLoader.getLoadingModList().getMods().stream()
-					.anyMatch(mod -> mod.getModId().equals("jdte") && mod.getVersion().toString().equals("0.5.8-forge-1.20.1"))
-					&& com.ayoshiko.productivebeesgenesis.resource.JdteResourceMixinContract.supported();
+					.anyMatch(mod -> JDTE_MOD_ID.equals(mod.getModId())
+							&& JdteResourceMixinContract.supported(mod.getVersion().toString()));
 		}
 		if (AE2_CREATE_MIXINS.contains(simpleName)) {
 			return Holder.AE2_LOADED && Holder.CREATE_LOADED;
@@ -377,13 +384,13 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 			return Holder.JEI_LOADED;
 		}
 		if (JDTE_MIXINS.contains(simpleName)) {
-			return Holder.JDTE_LOADED;
+			return Holder.JDTE_ACCELERATION;
 		}
 		if (JDTE_ME_MIXINS.contains(simpleName)) {
-			return Holder.JDTE_LOADED && Holder.ME_LOADED;
+			return Holder.JDTE_ACCELERATION && Holder.ME_LOADED;
 		}
 		if (JDTE_EME_MIXINS.contains(simpleName)) {
-			return Holder.JDTE_LOADED && Holder.EME_LOADED;
+			return Holder.JDTE_ACCELERATION && Holder.EME_LOADED;
 		}
 		return true;
 	}

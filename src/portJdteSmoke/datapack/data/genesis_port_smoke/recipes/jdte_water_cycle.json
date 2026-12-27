@@ -1,0 +1,10 @@
+{
+  "type": "jdte:bio_factory",
+  "specimen": {"item": "minecraft:squid_spawn_egg"},
+  "inputs": [{"ingredient": {"item": "minecraft:kelp"}, "count": 2}],
+  "process_fluid": "minecraft:water",
+  "process_fluid_amount": 100,
+  "outputs": [{"item": {"id": "minecraft:ink_sac", "count": 2}}],
+  "process_ticks": 100,
+  "energy": 1000
+}

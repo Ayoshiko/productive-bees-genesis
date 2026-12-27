@@ -271,6 +271,20 @@ if (project.hasProperty('portSmoke') && project.hasProperty('portAeBridgeSmoke')
     minecraft.runs.server { property 'genesis.smoke.aeBridges', 'true' }
 }
 
+// Both the server fixture and the full client can opt into the same real Forge build.
+// Keep the compile-only compatibility source set off the fixture's API and runtime paths.
+def jdteSmoke = project.hasProperty('portJdteSmoke')
+if (jdteSmoke) {
+    if (!project.hasProperty('portSmoke') && !project.hasProperty('portClientSmoke')) {
+        throw new GradleException('JDTE probes require a server or client smoke run')
+    }
+    repositories { flatDir { dirs providers.gradleProperty('portJdteLibs').getOrElse('libs') } }
+    dependencies {
+        runtimeOnly fg.deobf('curse.maven:just-dire-things-forge-1533501:9737137')
+        runtimeOnly fg.deobf('local:jdte:0.6.5.4')
+    }
+}
+
 if(project.hasProperty('portSmoke')) {
     def portSmokeDirectory = providers.gradleProperty('portSmokeDir')
             .map { project.file(it) }
@@ -305,11 +319,10 @@ if(project.hasProperty('portSmoke')) {
         portSmoke {
             java.setSrcDirs(['src/portSmoke/java', 'examples/resource-bees/forge-1.20.1/java'])
             resources.setSrcDirs(['src/portSmoke/resources'])
-            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
-            if (mbdSmoke) {
-                java.srcDir 'src/portMbdSmoke/java'
-                compileClasspath += sourceSets.main.runtimeClasspath
-            }
+            compileClasspath += sourceSets.main.output + (sourceSets.main.compileClasspath - sourceSets.jdteApi.output)
+            if (mbdSmoke) java.srcDir 'src/portMbdSmoke/java'
+            if (jdteSmoke) java.srcDir 'src/portJdteSmoke/java'
+            if (mbdSmoke || jdteSmoke) compileClasspath += sourceSets.main.runtimeClasspath
         }
     }
     dependencies {
@@ -322,6 +335,7 @@ if(project.hasProperty('portSmoke')) {
         property 'genesis.smoke.designer', project.hasProperty('portDesignerSmoke').toString()
         property 'genesis.smoke.poweredGrid', project.hasProperty('portPoweredGridSmoke').toString()
         property 'genesis.smoke.mbd', mbdSmoke.toString()
+        property 'genesis.smoke.jdte', jdteSmoke.toString()
         property 'genesis.smoke.scripts', scriptSmoke.toString()
         property 'genesis.smoke.arsAir', project.hasProperty('portArsAirSmoke').toString()
         if (exampleMode) property 'genesis.smoke.examples', exampleMode
@@ -333,6 +347,7 @@ if(project.hasProperty('portSmoke')) {
     tasks.named('processPortSmokeResources') { duplicatesStrategy = DuplicatesStrategy.EXCLUDE }
     tasks.register('preparePortSmoke', Copy) {
         from 'src/portSmoke/datapack'
+        if (jdteSmoke) from 'src/portJdteSmoke/datapack'
         into new File(portSmokeDirectory, 'pbg-port-smoke/datapacks/pbg_smoke')
     }
     if (scriptSmoke) {
