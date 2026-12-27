@@ -1,12 +1,12 @@
 package com.ayoshiko.productivebeesgenesis.mek;
 
-import mekanism.api.NBTConstants;
 import mekanism.common.block.interfaces.IHasDescription;
 import mekanism.common.item.block.ItemBlockTooltip;
 import mekanism.common.tile.base.TileEntityMekanism;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
@@ -42,18 +42,16 @@ public abstract class MachineBlockItem<B extends Block & IHasDescription & Entit
 	protected boolean updateCustomBlockEntityTag(BlockPos pos, Level level, @Nullable Player player,
 			ItemStack source, BlockState state) {
 		CompoundTag data = getBlockEntityData(source);
-		if (!level.isClientSide && data != null && !data.contains(NBTConstants.ITEMS) && MachineInventoryNbt.hasDrops(data)) {
-			// Vanilla merges the placed block's empty Items list first. Convert a drop-only item on a copy
-			// so the synthesized empty list cannot look like a contradictory second inventory.
-			TileEntityMekanism preview = (TileEntityMekanism) getBlock().newBlockEntity(pos, state);
-			ItemStack[] inventory = MachineInventoryNbt.decode(preview, data);
-			if (inventory == null) throw new IllegalStateException("Machine inventory changed during placement at " + pos);
-			MachineInventoryNbt.apply(preview, inventory);
-			source = source.copy();
-			CompoundTag normalized = source.getOrCreateTagElement("BlockEntityTag");
-			MachineInventoryNbt.removeDrops(normalized);
-			normalized.put(NBTConstants.ITEMS, MachineInventoryNbt.encode(preview.getInventorySlots(null)));
+		if (data == null || data.getAllKeys().stream().noneMatch(key -> key.startsWith("productivebeesgenesis_"))) {
+			return super.updateCustomBlockEntityTag(pos, level, player, source, state);
 		}
-		return super.updateCustomBlockEntityTag(pos, level, player, source, state);
+		// Vanilla merges defaults from the fresh tile. Its empty Items, paid-work and redstone records
+		// would shadow drop-only slots, legacy progress and old stand-alone factory tanks respectively.
+		if (!(level instanceof ServerLevel) || !(level.getBlockEntity(pos) instanceof TileEntityMekanism tile)
+				|| !(tile instanceof MachineInventoryNbt.Owner) || !tile.getBlockState().is(getBlock())
+				|| tile.onlyOpCanSetNbt() && (player == null || !player.canUseGameMasterBlocks())) return false;
+		tile.load(data.copy());
+		tile.setChanged();
+		return true;
 	}
 }

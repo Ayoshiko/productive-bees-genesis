@@ -108,6 +108,7 @@ public class PbRecipeProcessor {
 	/** 无法可靠定位到进程的已付产物保留整个外层原文，不能让后续条目覆盖它。 */
 	private Tag invalidCommittedPending;
 	private Tag invalidPaidWork;
+	private boolean legacyInventoryPending;
 	private final PbRecipeProcessorStateHelper.PaidWork[] paidWork;
 	private final PbPaidWorkCache paidWorkCache;
 	private final PbFactoryOutputBatch factoryOutputBatch;
@@ -1123,6 +1124,12 @@ public class PbRecipeProcessor {
 	}
 
 	private void savePaidWork(CompoundTag nbt, HolderLookup.Provider provider) {
+		// A legacy save derives its input identity from the same inventory. Writing a modern unbound
+		// entry before a missing item can be restored would permanently detach that paid progress.
+		if (legacyInventoryPending) {
+			nbt.remove(NBT_PAID_WORK);
+			return;
+		}
 		if (invalidPaidWork != null) {
 			nbt.put(NBT_PAID_WORK, invalidPaidWork.copy());
 			return;
@@ -1156,6 +1163,7 @@ public class PbRecipeProcessor {
 		pausedWork.clear();
 		invalidPaidWork = null;
 		Tag raw = nbt.get(NBT_PAID_WORK);
+		legacyInventoryPending = raw == null && MachineInventoryNbt.blocked(context);
 		if (raw == null) {
 			for (int process = 0; process < paidWork.length; process++) {
 				if (pbOperatingTicks[process] <= 0) continue;

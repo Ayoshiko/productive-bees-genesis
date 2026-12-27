@@ -23,6 +23,7 @@ import com.ayoshiko.productivebeesgenesis.util.InputOutputCompatibilityCache;
 import com.ayoshiko.productivebeesgenesis.util.InputValidationCache;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
+import mekanism.api.DataHandlerUtils;
 import mekanism.api.NBTConstants;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.inventory.IInventorySlot;
@@ -242,6 +243,11 @@ public final class CentrifugeFactoryCommonLogic {
 		if (factory instanceof MachineInventoryNbt.Owner owner && factory instanceof TileEntityMekanism tile) {
 			for (var component : tile.getComponents()) component.write(nbt);
 			nbt.put(NBTConstants.ITEMS, MachineInventoryNbt.encode(tile.getInventorySlots(null)));
+			// Single-tank factories do not have a multi-tank backup or a parent save in this path.
+			if (!(fluidOutputHolder instanceof MultiFluidTankHolder) && !nbt.contains(NBTConstants.FLUID_TANKS)
+					&& !nbt.contains(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS)) {
+				nbt.put(NBTConstants.FLUID_TANKS, DataHandlerUtils.writeContainers(tile.getFluidTanks(null)));
+			}
 			owner.machineInventory().save(tile, nbt);
 		}
 		BlockEntity.addEntityType(nbt, typeSupplier.get());

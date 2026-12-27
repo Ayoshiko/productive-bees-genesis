@@ -12,6 +12,7 @@ import mekanism.common.tile.base.TileEntityMekanism;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
@@ -57,7 +58,7 @@ public final class MachineInventoryNbt {
 		return key.startsWith("productivebeesgenesis_drop_");
 	}
 
-	static boolean hasDrops(CompoundTag data) {
+	private static boolean hasDrops(CompoundTag data) {
 		return data.getAllKeys().stream().anyMatch(MachineInventoryNbt::dropKey);
 	}
 
@@ -142,8 +143,26 @@ public final class MachineInventoryNbt {
 		}
 	}
 
+	/** Forge constructs a ResourceLocation before returning EMPTY for an unknown fluid. A malformed id
+	 * must reach the machine's fluid recovery path instead of throwing inside Mekanism's parent load. */
+	private static CompoundTag forParentLoad(CompoundTag source) {
+		if (!(source.get(NBTConstants.FLUID_TANKS) instanceof ListTag entries)
+				|| entries.getElementType() != Tag.TAG_COMPOUND) return source;
+		for (Tag value : entries) {
+			var stored = ((CompoundTag) value).getCompound(NBTConstants.STORED);
+			if (stored.contains("FluidName", Tag.TAG_STRING)
+					&& !ResourceLocation.isValidResourceLocation(stored.getString("FluidName"))) {
+				CompoundTag safe = source.copy();
+				safe.remove(NBTConstants.FLUID_TANKS);
+				return safe;
+			}
+		}
+		return source;
+	}
+
 	/** Mekanism narrows both indices and Count to bytes. Keep its normal component load, but own Items. */
 	public void load(TileEntityMekanism tile, CompoundTag source, Consumer<CompoundTag> parentLoad) {
+		source = forParentLoad(source);
 		if (!source.contains(NBTConstants.ITEMS) && !source.contains(HELD) && !hasDrops(source)) {
 			parentLoad.accept(source);
 			return;

@@ -2,9 +2,12 @@ package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2IntegrationLoader;
+import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankNbtCodec;
 import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
 import com.ayoshiko.productivebeesgenesis.util.DevLog;
 import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
+import mekanism.api.DataHandlerUtils;
+import mekanism.api.NBTConstants;
 import mekanism.common.inventory.slot.BasicInventorySlot;
 import mekanism.common.tile.component.ITileComponent;
 import mekanism.common.upgrade.IUpgradeData;
@@ -88,6 +91,7 @@ class ApiaryNbtSerializer {
 	private final TileEntityMekApiary tile;
 	private final ApiaryUpgradeRecovery upgradeRecovery;
 	private Tag invalidFluidData;
+	private Tag invalidNativeTanks;
 
 	/**
 	 * 构造蜂箱 NBT 序列化器
@@ -138,8 +142,18 @@ class ApiaryNbtSerializer {
 		nbt.putBoolean(NBT_KEY_DIRECT_CONTAINER_OUTPUT, tile.isDirectContainerOutputEnabled());
 		nbt.putBoolean(NBT_KEY_FEEDER_CONVERSION, tile.isFeederConversionEnabled());
 		nbt.put(GeneTreatRestockState.NBT_KEY, tile.getGeneTreatRestock().save(provider));
-		if (invalidFluidData != null) {
+		if (invalidNativeTanks != null) {
+			// Neither the parent's narrowed tank index nor the legacy copy can replace the original evidence.
+			nbt.put(NBTConstants.FLUID_TANKS, invalidNativeTanks.copy());
+			if (invalidFluidData != null) nbt.put(NBT_KEY_APIARY_FLUID, invalidFluidData.copy());
+		} else if (invalidFluidData != null) {
 			nbt.put(NBT_KEY_APIARY_FLUID, invalidFluidData.copy());
+			if (tile.getFluidTank().isEmpty()) {
+				// A legacy over-capacity tank may await its first recovery tick. Do not create an empty second owner.
+				nbt.remove(NBTConstants.FLUID_TANKS);
+			} else if (!nbt.contains(NBTConstants.FLUID_TANKS)) {
+				nbt.put(NBTConstants.FLUID_TANKS, DataHandlerUtils.writeContainers(tile.getFluidTanks(null)));
+			}
 		} else {
 			CompoundTag fluidNbt = saveFluidData();
 			if (!fluidNbt.isEmpty()) nbt.put(NBT_KEY_APIARY_FLUID, fluidNbt);
@@ -212,14 +226,33 @@ class ApiaryNbtSerializer {
 		if (nbt.contains(NBT_KEY_FEEDER_CONVERSION, Tag.TAG_BYTE)) {
 			tile.setFeederConversionEnabled(nbt.getBoolean(NBT_KEY_FEEDER_CONVERSION));
 		}
-		loadFluidData(nbt.get(NBT_KEY_APIARY_FLUID));
+		loadFluidData(nbt.get(NBT_KEY_APIARY_FLUID), nbt.get(NBTConstants.FLUID_TANKS));
 		// 完整快照缺少积压字段也要重置恢复进度，避免沿用同一实例上一次核验的结果。
 		tile.getOutputBuffer().loadRaw(provider, nbt.get(ApiaryOutputBuffer.nbtKey()));
 	}
 
-	private void loadFluidData(Tag raw) {
+	/** Mekanism 10.4 reads a byte index and accepts repeated entries. Validate the original even
+	 * when there is no legacy honey copy. A capacity change is recoverable and is handled separately. */
+	private boolean matchesNativeHoney(Tag physical, Tag raw) {
+		if (!(physical instanceof ListTag entries)) return false;
+		var tank = tile.getFluidTank();
+		if (entries.isEmpty()) {
+			return tank.isEmpty() && !(raw instanceof CompoundTag legacy && legacy.contains("Fluid"));
+		}
+		return entries.size() == 1 && !tank.isEmpty() && tank.isFluidValid(tank.getFluid())
+				&& MultiFluidTankNbtCodec.matchesNativeEntry(entries.getCompound(0), 0,
+					tank.getFluid().writeToNBT(new CompoundTag()));
+	}
+
+	private void loadFluidData(Tag raw, Tag physical) {
 		invalidFluidData = null;
+		invalidNativeTanks = null;
 		tile.setPendingHoneyFluid(0L, null);
+		if (physical != null && !matchesNativeHoney(physical, raw)) {
+			invalidNativeTanks = physical.copy();
+			invalidFluidData = raw == null ? null : raw.copy();
+			return;
+		}
 		if (raw == null) return;
 		try {
 			// 放置物品时 Mekanism 也会恢复储罐。等加载结束后再拆分同一份超容量库存。
@@ -309,11 +342,16 @@ class ApiaryNbtSerializer {
 
 	boolean hasInvalidFluidData() {
 		var tank = tile.getFluidTank();
-		return invalidFluidData != null || tank.getFluidAmount() > tank.getCapacity();
+		return invalidNativeTanks != null || invalidFluidData != null || tank.getFluidAmount() > tank.getCapacity();
+	}
+
+	boolean canUpgradeInventory() {
+		return invalidNativeTanks == null && !tile.machineInventory().blocked() && !upgradeRecovery.blocked();
 	}
 
 	boolean retryInvalidFluidData() {
-		if (!hasInvalidFluidData()) return false;
+		// A malformed native record requires an intact reload. Retrying the legacy side alone would discard it.
+		if (invalidNativeTanks != null || !hasInvalidFluidData()) return false;
 		try {
 			restoreFluidData(invalidFluidData, true);
 		} catch (RuntimeException | LinkageError failure) {
@@ -404,8 +442,8 @@ class ApiaryNbtSerializer {
 	 */
 	@NotNull
 	ApiaryUpgradeData buildUpgradeData(HolderLookup.Provider provider, boolean redstone, boolean sorting) {
-		if (tile.machineInventory().blocked() || upgradeRecovery.blocked()) {
-			throw new IllegalStateException("Previous apiary upgrade requires settlement");
+		if (!canUpgradeInventory()) {
+			throw new IllegalStateException("Apiary inventory or previous upgrade requires settlement");
 		}
 		CompoundTag sourceSnapshot = tile.saveWithFullMetadata();
 		sourceSnapshot.remove(ApiaryUpgradeRecovery.NBT_KEY);
@@ -551,8 +589,8 @@ class ApiaryNbtSerializer {
 				tile.getOutputBuffer().load(provider, data.outputBufferNbt);
 			}
 			upgradeRecovery.stage("fluid");
-			loadFluidData(data.fluidNbt);
-			if (data.invalidFluidData != null) loadFluidData(data.invalidFluidData);
+			loadFluidData(data.fluidNbt, null);
+			if (data.invalidFluidData != null) loadFluidData(data.invalidFluidData, null);
 			upgradeRecovery.stage("cage_and_restock");
 			// 恢复蜂笼输出槽
 			tile.getCageOutSlot().deserializeNBT(data.cageOutSlotNbt);
