@@ -59,6 +59,7 @@
     "DesignerRetiredBeeMixin",
     "BeeHelperMixin",
     "AbstractUpgradeItemMixin",
+    "PbUpgradeHandlerMixin",
     "RecipeJsonCaptureMixin",
     "mek.ResourceForgeCapabilityMixin",
     "beehive.ResourceArsSourceMixin",

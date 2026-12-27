@@ -14,6 +14,7 @@ import net.minecraftforge.fluids.FluidStack;
 
 import java.util.UUID;
 import java.util.Set;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.ArrayList;
@@ -95,6 +96,40 @@ public final class OutputCustody {
     public boolean localFluidBlocked(int tank) {
         OutputCustody record = local.get(-tank - 1);
         return record != null && record.localPositionBlocked();
+    }
+
+    /** 升级时已核销但尚未回填的余量也要保留原位置。只读查询不能为每个空槽分配记录。 */
+    public boolean hasLocalItemRequest(int slot) {
+        OutputCustody record = local.get(slot);
+        return record != null && record.ownBlocked();
+    }
+
+    public boolean hasLocalFluidRequest(int tank) {
+        OutputCustody record = local.get(-tank - 1);
+        return record != null && record.ownBlocked();
+    }
+
+    /** 空罐也可能有未核销的请求，不能只按非空流体列表判断目标槽位是否存在。 */
+    public boolean fluidRequestsFit(int tankCount) {
+        for (var entry : local.entrySet()) {
+            if (entry.getKey() < -tankCount && entry.getValue().ownBlocked()) return false;
+        }
+        return true;
+    }
+
+    /** 单罐模式只接手已经在原罐核对过的余量。每次移动一条记录，保留 UUID 和长整数数量。 */
+    void moveVerifiedRemainderToPrimary() {
+        if (localOutputBlocked() || hasLocalFluidRequest(0)) return;
+        var entries = local.entrySet().iterator();
+        while (entries.hasNext()) {
+            var entry = entries.next();
+            OutputCustody record = entry.getValue();
+            if (entry.getKey() >= -1 || !record.resolved || record.fluid.isEmpty() || record.localOutputBlocked()) continue;
+            entries.remove();
+            local.put(-1, record);
+            record.notifyState(true);
+            return;
+        }
     }
 
     private boolean localPositionBlocked() {
@@ -591,6 +626,7 @@ public final class OutputCustody {
         amount -= accepted;
         resolved = true;
         failure = "";
+        clearLocalEvidence();
         if (amount == 0) clear();
         notifyState(false);
     }
@@ -758,7 +794,7 @@ public final class OutputCustody {
             tag.putBoolean("receipt_known", receiptKnown);
         }
         if (!item.isEmpty()) tag.put("item", com.ayoshiko.productivebeesgenesis.port.ForgeNbt.save(item,provider));
-        if (!fluid.isEmpty()) tag.put("fluid", fluid.writeToNBT(new CompoundTag()));
+        if (!fluid.isEmpty()) tag.put("fluid", ForgeNbt.save(fluid, provider).copy());
         if (localEvidence) {
             tag.putLong("local_requested", localRequested);
             CompoundTag before = new CompoundTag();
@@ -766,7 +802,7 @@ public final class OutputCustody {
                 if (!localItemBefore.isEmpty()) before = ForgeNbt.save(localItemBefore.copyWithCount(1), provider);
                 tag.putInt("local_before_count", localItemBefore.getCount());
             }
-            if (!fluid.isEmpty() && !localFluidBefore.isEmpty()) before = ForgeNbt.save(localFluidBefore, provider);
+            if (!fluid.isEmpty() && !localFluidBefore.isEmpty()) before = ForgeNbt.save(localFluidBefore, provider).copy();
             tag.put("local_before", before);
         }
         return tag;
@@ -798,6 +834,8 @@ public final class OutputCustody {
                 }
                 loadRequest(provider, tag.getCompound("external"));
                 if (invalid != null) throw new IllegalArgumentException("Invalid external output request");
+                var requests = new HashSet<UUID>();
+                if (sequence != null) requests.add(sequence);
                 for (Tag value : entries) {
                     CompoundTag entry = (CompoundTag) value;
                     if (!entry.getAllKeys().equals(Set.of("location", "request"))
@@ -806,20 +844,30 @@ public final class OutputCustody {
                         throw new IllegalArgumentException("Invalid local output request");
                     }
                     String location = entry.getString("location");
-                    String[] parts = location.split(":");
+                    String[] parts = location.split(":", -1);
                     if (parts.length != 2 || !Set.of("item", "fluid").contains(parts[0])
                             || Integer.parseInt(parts[1]) < 0) {
                         throw new IllegalArgumentException("Invalid local output location");
                     }
                     int index = Integer.parseInt(parts[1]);
+                    if (!Integer.toString(index).equals(parts[1])) throw new IllegalArgumentException("Noncanonical output position");
                     int key = parts[0].equals("item") ? index : -index - 1;
                     if (local.containsKey(key)) throw new IllegalArgumentException("Duplicate local output position");
                     OutputCustody record = new OutputCustody(changed);
                     record.loadRequest(provider, entry.getCompound("request"));
                     if (!record.ownBlocked()) throw new IllegalArgumentException("Empty local output request");
+                    if (record.sequence != null && !requests.add(record.sequence)) {
+                        throw new IllegalArgumentException("Duplicate output request identity");
+                    }
+                    if (record.invalid == null && (key >= 0) != !record.item.isEmpty()) {
+                        throw new IllegalArgumentException("Output asset and position differ");
+                    }
                     local.put(key, record);
                 }
             } catch (RuntimeException | LinkageError error) {
+                // 整包保留时必须撤销前缀记录，否则 tick 会回填它们而存档仍写出未核销的旧包。
+                reset();
+                local.clear();
                 invalid = tag.copy();
                 failure = "Invalid output custody; original data preserved";
                 LogThrottle.error("output_custody_restore", "Output custody data could not be restored", error);
@@ -848,7 +896,7 @@ public final class OutputCustody {
                 throw new IllegalArgumentException("Invalid custody header");
             }
             var loadedItem = tag.contains("item") ? java.util.Optional.of(ItemStack.of(tag.getCompound("item"))).filter(parsedStack -> !parsedStack.isEmpty()).orElseThrow() : ItemStack.EMPTY;
-            var loadedFluid = tag.contains("fluid") ? FluidStack.loadFluidStackFromNBT(tag.getCompound("fluid")) : FluidStack.EMPTY;
+            var loadedFluid = tag.contains("fluid") ? ForgeNbt.readFluid(tag.get("fluid")).orElseThrow().copy() : FluidStack.EMPTY;
             if (loadedItem.isEmpty() == loadedFluid.isEmpty()) {
                 throw new IllegalArgumentException("Invalid custody asset");
             }
@@ -899,13 +947,14 @@ public final class OutputCustody {
                     }
                 } else {
                     if (tag.contains("local_before_count")) throw new IllegalArgumentException("Item inventory count in a fluid request");
-                    if (!before.isEmpty()) localFluidBefore = ForgeNbt.readFluid(before).orElseThrow();
+                    if (!before.isEmpty()) localFluidBefore = ForgeNbt.readFluid(before).orElseThrow().copy();
                 }
                 localEvidence = true;
             } else if (tag.contains("local_requested") || tag.contains("local_before") || tag.contains("local_before_count")) {
                 throw new IllegalArgumentException("Local inventory evidence in an older request");
             }
         } catch (RuntimeException | LinkageError exception) {
+            reset();
             invalid = tag.copy();
             failure = "Invalid output custody; original data preserved";
             LogThrottle.error("output_custody_restore", "Output custody data could not be restored", exception);

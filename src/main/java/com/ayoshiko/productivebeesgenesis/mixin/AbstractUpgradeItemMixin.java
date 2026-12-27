@@ -1,8 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.mixin;
 
+import com.ayoshiko.productivebeesgenesis.CollectValidUpgradesEventHandler;
 import com.ayoshiko.productivebeesgenesis.apiary.IPbUpgradeProvider;
 import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeInventorySlot;
 import com.ayoshiko.productivebeesgenesis.apiary.PbUpgradeType;
+import cy.jdkdigital.productivelib.common.block.entity.UpgradeableBlockEntity;
 import cy.jdkdigital.productivelib.common.item.AbstractUpgradeItem;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
@@ -35,15 +37,15 @@ public abstract class AbstractUpgradeItemMixin {
 		if (stack.isEmpty()) return;
 
 		BlockEntity blockEntity = level.getBlockEntity(context.getClickedPos());
-		if (!(blockEntity instanceof IPbUpgradeProvider provider)) return;
-
-		PbUpgradeType type = PbUpgradeInventorySlot.getUpgradeType(stack);
-		if (type == null) {
-			cir.setReturnValue(InteractionResult.PASS);
-			return;
-		}
-
-		int added = provider.installPbUpgradeBulk(type, stack.getCount());
+		int added;
+		if (blockEntity instanceof IPbUpgradeProvider provider) {
+			PbUpgradeType type = PbUpgradeInventorySlot.getUpgradeType(stack);
+			added = type == null ? 0 : provider.installPbUpgradeBulk(type, stack.getCount());
+		} else if (blockEntity instanceof UpgradeableBlockEntity machine) {
+			Boolean valid = CollectValidUpgradesEventHandler.nativeUpgradeValidity(blockEntity, stack);
+			if (valid == null) return;
+			added = valid ? CollectValidUpgradesEventHandler.installNative(machine, stack) : 0;
+		} else return;
 		if (added <= 0) {
 			// 已达上限或无法安装 — 必须取消原 useOn，防止 PB 上游 bug 无条件消耗物品
 			// PB 原版 useOn 调用 insertItem(false) 后无视返回值，无条件设置 hasInsertedUpgrade=true 并 shrink(1)

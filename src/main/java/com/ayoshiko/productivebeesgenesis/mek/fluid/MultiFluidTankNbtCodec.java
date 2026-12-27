@@ -51,11 +51,32 @@ public final class MultiFluidTankNbtCodec {
 		if (raw == null) return;
 		try {
 			List<FluidStack> saved = decode(raw, provider);
-			FluidStack[] layout = plan(saved, holder.getTanksInOrderForCodec());
+			List<Integer> positions = nbt.contains(NBTConstants.FLUID_TANKS)
+					? matchingPositions((CompoundTag) raw, nbt.get(NBTConstants.FLUID_TANKS), saved.size(), Integer.MAX_VALUE)
+					: List.of();
+			FluidStack[] layout = plan(saved, holder.getTanksInOrderForCodec(), positions);
 			holder.restoreLayout(layout);
 		} catch (RuntimeException invalid) {
 			holder.preserveUnresolvedSavedData(snapshot(nbt));
 		}
+	}
+
+	private static List<Integer> matchingPositions(CompoundTag raw, Tag nativeData, int expected, int maxTanks) {
+		if (!(nativeData instanceof ListTag entries) || entries.size() != expected) {
+			throw new IllegalArgumentException("Conflicting saved fluid inventories");
+		}
+		List<Integer> positions = new ArrayList<>(expected);
+		int previous = -1;
+		for (int i = 0; i < expected; i++) {
+			CompoundTag entry = entries.getCompound(i);
+			int index = MekSavedSlot.index(entry, NBTConstants.TANK);
+			if (index <= previous || index >= maxTanks || !matchesNativeEntry(entry, index, raw, i)) {
+				throw new IllegalArgumentException("Conflicting saved fluid at tank " + index);
+			}
+			positions.add(index);
+			previous = index;
+		}
+		return positions;
 	}
 
 	/** 存盘时保留 Mekanism 的原始槽号。单罐父类保存只写 0 号，不能据此丢掉其余罐。 */
@@ -89,41 +110,46 @@ public final class MultiFluidTankNbtCodec {
 	public static boolean restoreSingleTank(CompoundTag nbt, HolderLookup.Provider provider, IExtendedFluidTank tank,
 			OutputCustody custody, int maxTanks) {
 		Tag raw = nbt.get(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS);
-		if (raw == null || isEmptyInventory(raw)) return matchesNativeInventory(nbt.get(NBTConstants.FLUID_TANKS), List.of(tank));
+		if (raw == null || isEmptyInventory(raw)) {
+			if (!matchesNativeInventory(nbt.get(NBTConstants.FLUID_TANKS), List.of(tank))) return false;
+			if (raw == null || custody.fluidRequestsFit(1)) return true;
+			return verifyReceipts(custody, Math.min(maxTanks, ((CompoundTag) raw).getInt("count")), List.of(), List.of());
+		}
 		if (!(nbt.get(NBTConstants.FLUID_TANKS) instanceof ListTag nativeTanks) || nativeTanks.isEmpty()) return false;
 		List<FluidStack> saved;
+		List<Integer> positions;
 		try {
 			saved = decode(raw, provider);
-			if (saved.size() != nativeTanks.size()) return false;
-			int previous = -1;
-			for (int i = 0; i < saved.size(); i++) {
-				CompoundTag entry = nativeTanks.getCompound(i);
-				int index = MekSavedSlot.index(entry, NBTConstants.TANK);
-				if (index <= previous || index >= maxTanks || !matchesNativeEntry(entry, index, (CompoundTag) raw, i)) return false;
-				previous = index;
-			}
+			positions = matchingPositions((CompoundTag) raw, nativeTanks, saved.size(), maxTanks);
 		} catch (RuntimeException invalid) {
 			return false;
 		}
-		boolean hasPrimary = nativeTanks.getCompound(0).getInt(NBTConstants.TANK) == 0;
+		boolean hasPrimary = positions.get(0) == 0;
 		FluidStack first = saved.get(0);
 		if (!ForgeFluidStacks.matches(tank.getFluid(), hasPrimary ? first : FluidStack.EMPTY)) return false;
-		if (hasPrimary && saved.size() == 1 && first.getAmount() <= tank.getCapacity()) return true;
-		if (custody.localOutputBlocked() || !hasPrimary && custody.localFluidBlocked(0)) return false;
+		if (hasPrimary && saved.size() == 1 && first.getAmount() <= tank.getCapacity() && custody.fluidRequestsFit(1)) return true;
+		if (custody.localOutputBlocked()) return false;
 		long total = 0;
 		for (FluidStack fluid : saved) {
 			if (!ForgeFluidStacks.isSameFluid(first, fluid)) return false;
 			total += fluid.getAmount();
 			if (total > tank.getCapacity()) return false;
 		}
-		for (int i = 0; i < saved.size(); i++) {
-			int index = nativeTanks.getCompound(i).getInt(NBTConstants.TANK);
+		int sourceCount = raw instanceof CompoundTag root && root.contains("count") ? root.getInt("count") : 1;
+		if (!verifyReceipts(custody, Math.min(maxTanks, sourceCount), positions, saved)) return false;
+		tank.setStack(ForgeFluidStacks.copyWithAmount(first, (int) total));
+		return true;
+	}
+
+	private static boolean verifyReceipts(OutputCustody custody, int count, List<Integer> positions, List<FluidStack> saved) {
+		if (!custody.fluidRequestsFit(count)) return false;
+		for (int index = 0; index < count; index++) {
 			if (!custody.localFluidBlocked(index)) continue;
-			FluidStack before = saved.get(i);
+			int ordinal = positions.indexOf(index);
+			FluidStack before = ordinal < 0 ? FluidStack.EMPTY : saved.get(ordinal);
 			custody.localFluid(index).verifyLocalFluidReceipt(() -> before);
 			if (custody.localFluidBlocked(index)) return false;
 		}
-		tank.setStack(ForgeFluidStacks.copyWithAmount(first, (int) total));
 		return true;
 	}
 

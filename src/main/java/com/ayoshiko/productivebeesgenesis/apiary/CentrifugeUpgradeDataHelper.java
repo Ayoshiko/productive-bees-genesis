@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.ICentrifugePbUpgradeAccess;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeNbtKeys;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugePbUpgradeHandler;
@@ -9,6 +10,9 @@ import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2OutputStateHolder;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder;
 import com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankNbtCodec;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
+import com.ayoshiko.productivebeesgenesis.util.ForgeFluidStacks;
+import mekanism.api.DataHandlerUtils;
+import mekanism.api.NBTConstants;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.fluid.IExtendedFluidTank;
 import mekanism.api.inventory.IInventorySlot;
@@ -60,6 +64,11 @@ public final class CentrifugeUpgradeDataHelper {
 	/** 安装器已求出目标状态后调用；目标只构造容量，不挂世界或加载生命周期。 */
 	public static boolean canInstallTier(net.minecraft.world.level.block.entity.BlockEntity source,
 			net.minecraft.world.level.block.state.BlockState targetState) {
+		if (source instanceof TileEntityMekApiary apiary) {
+			return targetState.getBlock() instanceof net.minecraft.world.level.block.EntityBlock block
+					&& block.newBlockEntity(source.getBlockPos(), targetState) instanceof TileEntityMekApiary target
+					&& ApiaryUpgradeOutput.fits(apiary, target);
+		}
 		if (!(source instanceof com.ayoshiko.productivebeesgenesis.mek.IMekCentrifugeTile machine)) return true;
 		if (!machine.productivebeesgenesis$canUpgradeProduction()) return false;
 		if (!(source instanceof com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext sourceContext)
@@ -72,11 +81,20 @@ public final class CentrifugeUpgradeDataHelper {
 		List<IExtendedFluidTank> targetTanks = target instanceof com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost multi
 				? multi.getFluidTanks() : List.of(targetContext.fluidOutputTank());
 		List<FluidStack> fluids = new ArrayList<>(sourceTanks.size());
-		for (IExtendedFluidTank tank : sourceTanks) {
-			if (!tank.isEmpty()) fluids.add(tank.getFluid().copy());
+		List<Integer> positions = new ArrayList<>();
+		for (int i = 0; i < sourceTanks.size(); i++) {
+			IExtendedFluidTank tank = sourceTanks.get(i);
+			if (tank.isEmpty()) continue;
+			fluids.add(tank.getFluid().copy());
+			positions.add(i);
 		}
 		try {
-			MultiFluidTankNbtCodec.plan(fluids, targetTanks);
+			FluidStack[] layout = MultiFluidTankNbtCodec.plan(fluids, targetTanks, positions);
+			OutputCustody custody = OutputCustody.of(source);
+			for (int i = 0; i < sourceTanks.size(); i++) {
+				if (!custody.hasLocalFluidRequest(i) && !custody.localOutputBlocked()) continue;
+				if (i >= layout.length || !ForgeFluidStacks.matches(layout[i], sourceTanks.get(i).getFluid())) return false;
+			}
 			return true;
 		} catch (IllegalArgumentException insufficientCapacity) {
 			return false;
@@ -170,6 +188,10 @@ public final class CentrifugeUpgradeDataHelper {
 		if (fluidOutputHolder instanceof MultiFluidTankHolder multiHolder) {
 			CompoundTag nbtRoot = new CompoundTag();
 			multiHolder.writeToNBT(nbtRoot, provider);
+			// 自定义列表跳过空罐。原生快照保留物理罐号，回执必须在同一位置核销。
+			if (!multiHolder.hasUnresolvedSavedData()) {
+				nbtRoot.put(NBTConstants.FLUID_TANKS, DataHandlerUtils.writeContainers(multiHolder.getTanks()).copy());
+			}
 			multiFluidTanksNbt = nbtRoot;
 		} else if (fluidOutputHolder != null) {
 			// v13: 基础离心机单流体槽序列化 — 复用 multiFluidTanksNbt 字段
@@ -248,7 +270,7 @@ public final class CentrifugeUpgradeDataHelper {
 		multiRoot.putInt("count", 1);
 		ListTag tanksList = new ListTag();
 		CompoundTag entry = new CompoundTag();
-		entry.put("fluidStack", fluid.writeToNBT(new CompoundTag()));
+		entry.put("fluidStack", fluid.writeToNBT(new CompoundTag()).copy());
 		tanksList.add(entry);
 		multiRoot.put("tanks", tanksList);
 		root.put(MekCentrifugeNbtKeys.NBT_KEY_MULTI_FLUID_TANKS, multiRoot);

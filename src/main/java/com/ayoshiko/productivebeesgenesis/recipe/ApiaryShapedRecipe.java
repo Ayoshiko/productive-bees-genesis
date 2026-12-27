@@ -91,6 +91,7 @@ public final class ApiaryShapedRecipe extends MekanismShapedRecipe {
 				return ItemStack.EMPTY;
 			}
 			ApiaryCraftingDataTransfer.transferAllBlockEntityData(machineInputs, result, outputBlock, isApiary);
+			LegacyMachineInventory.removeTransferredDropSlots(result);
 			MachineCraftingFluidTransfer.transfer(machineInputs, result, registries);
 			if (machineInputs.size() == 1 && machineInputs.get(0).hasCustomHoverName()) {
 				result.setHoverName(machineInputs.get(0).getHoverName());

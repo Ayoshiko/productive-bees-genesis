@@ -1,7 +1,10 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
+import com.ayoshiko.productivebeesgenesis.apiary.ApiaryUpgradeOutput;
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
 import mekanism.api.inventory.IInventorySlot;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.List;
@@ -21,7 +24,22 @@ final class ApiaryCraftingInventoryTransfer {
 		if (slots == null) return false;
 		for (ItemStack input : inputs) {
 			List<IInventorySlot> source = LegacyMachineInventory.read(input);
-			if (source == null || !transferSlots(source.stream().map(IInventorySlot::getStack).toList(), slots)) return false;
+			if (source == null) return false;
+			List<ItemStack> items = source.stream().map(IInventorySlot::getStack).toList();
+			if (inputs.size() == 1 && source.size() > slots.size()) {
+				// 配方预览不写世界。缩页时和安装器共用计划，不能把尾槽填入正在核对的空位。
+				var custody = new OutputCustody(() -> {});
+				var data = input.getTagElement("BlockEntityTag");
+				if (data != null) custody.loadRaw(RegistryAccess.EMPTY, data.get("output_custody"));
+				var layout = ApiaryUpgradeOutput.plan(items.subList(OUTPUT_START, items.size() - TAIL_SLOTS),
+						slots.subList(OUTPUT_START, slots.size() - TAIL_SLOTS), custody);
+				if (layout == null) return false;
+				var resized = new java.util.ArrayList<>(items.subList(0, OUTPUT_START));
+				resized.addAll(layout);
+				resized.addAll(items.subList(items.size() - TAIL_SLOTS, items.size()));
+				items = resized;
+			}
+			if (!transferSlots(items, slots)) return false;
 		}
 		LegacyMachineInventory.write(result, slots);
 		return true;

@@ -456,7 +456,6 @@ class ApiaryNbtSerializer {
 
 		// 模块 3 Bug 2：深拷贝产物输出槽 ItemStack，独立于父类 outputSlots 引用列表
 		// 防止 setRemoved 清空槽位后引用指向空栈导致升级数据丢失
-		// O(N) 复杂度可接受（N=输出槽数，最多 18）
 		List<ItemStack> outputItems = new ArrayList<>(outputSlots.size());
 		for (mekanism.api.inventory.IInventorySlot slot : outputSlots) {
 			outputItems.add(slot.getStack().copy());
@@ -562,26 +561,20 @@ class ApiaryNbtSerializer {
 				// 旧版本升级数据回退
 				tile.getCageInSlot().deserializeNBT(data.inputSlots.get(0).serializeNBT());
 			}
-			upgradeRecovery.stage("output_slots");
-			List<BasicInventorySlot> currentOutputs = tile.getOutputSlots();
-			// 模块 3 Bug 2：优先从 outputItems 深拷贝列表恢复（防止旧方块 setRemoved 后 outputSlots 引用指向空栈）
-			// 向后兼容：outputItems 为 null 时（旧版本升级数据）回退到 data.outputSlots 路径
-			if (data.outputItems != null) {
-				for (int i = 0; i < data.outputItems.size() && i < currentOutputs.size(); i++) {
-					// outputItems 已是深拷贝，再次 copy 防止新方块状态联动旧方块残留引用（安全冗余）
-					currentOutputs.get(i).setStack(data.outputItems.get(i).copy());
-				}
-			} else {
-				for (int i = 0; i < data.outputSlots.size() && i < currentOutputs.size(); i++) {
-					// .copy() 防止共享 ItemStack 引用导致新旧方块状态联动
-					currentOutputs.get(i).setStack(data.outputSlots.get(i).getStack().copy());
-				}
-			}
 			int componentIndex = 0;
 			for (ITileComponent component : tile.getComponents()) {
 				upgradeRecovery.stage("component/" + componentIndex);
 				componentIndex++;
 				component.read(data.components);
+			}
+			upgradeRecovery.stage("output_slots");
+			List<BasicInventorySlot> currentOutputs = tile.getOutputSlots();
+			List<ItemStack> saved = data.outputItems != null ? data.outputItems
+					: data.outputSlots.stream().map(slot -> slot.getStack()).toList();
+			List<ItemStack> layout = ApiaryUpgradeOutput.plan(saved, currentOutputs, OutputCustody.of(tile));
+			if (layout == null) throw new IllegalStateException("Apiary output does not fit the upgraded machine");
+			for (int i = 0; i < layout.size(); i++) {
+				currentOutputs.get(i).setStack(layout.get(i));
 			}
 			upgradeRecovery.stage("bee_slots");
 			// 恢复蜂箱特有数据

@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
+import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeNbtKeys;
 import com.ayoshiko.productivebeesgenesis.mek.MekSavedSlot;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
@@ -27,25 +28,31 @@ final class MachineCraftingFluidTransfer {
 	static void transfer(List<ItemStack> inputs, ItemStack result, RegistryAccess registries) {
 		List<FluidStack> fluids = new ArrayList<>();
 		List<Integer> positions = new ArrayList<>();
-		boolean pending = false;
+		OutputCustody pending = null;
 		for (ItemStack input : inputs) {
 			CompoundTag data = input.getTagElement("BlockEntityTag");
 			if (data == null) continue;
 			Tag receipt = data.get("output_custody");
-			pending |= receipt != null && (!(receipt instanceof CompoundTag request) || !request.isEmpty());
+			if (receipt != null && (!(receipt instanceof CompoundTag request) || !request.isEmpty())) {
+				if (inputs.size() > 1) throw new IllegalArgumentException("Cannot merge pending output requests");
+				pending = new OutputCustody(() -> {});
+				pending.loadRaw(registries, receipt);
+			}
 			read(input, data, fluids, positions, registries);
 		}
-		if (fluids.isEmpty()) {
-			return;
-		}
+		if (fluids.isEmpty() && pending == null) return;
 		var tile = LegacyMachineInventory.tile(result);
 		if (tile == null) throw new IllegalArgumentException("Machine has no fluid receiver");
 		var tanks = tile.getFluidTanks(null);
+		if (pending != null && !pending.fluidRequestsFit(tanks.size())) {
+			throw new IllegalArgumentException("A pending output cannot lose its tank");
+		}
+		if (fluids.isEmpty()) return;
 		FluidStack[] layout = MultiFluidTankNbtCodec.plan(fluids, tanks, positions);
-		if (pending) {
+		if (pending != null) {
 			for (int i = 0; i < fluids.size(); i++) {
 				int index = positions.get(i);
-				if (inputs.size() > 1 || index < 0 || index >= layout.length || !fluids.get(i).isFluidStackIdentical(layout[index])) {
+				if (index < 0 || index >= layout.length || !fluids.get(i).isFluidStackIdentical(layout[index])) {
 					throw new IllegalArgumentException("A pending output cannot change tank positions");
 				}
 			}

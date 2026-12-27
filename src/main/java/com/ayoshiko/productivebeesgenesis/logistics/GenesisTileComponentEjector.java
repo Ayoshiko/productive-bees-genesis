@@ -4,6 +4,7 @@ import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
 import com.ayoshiko.productivebeesgenesis.inventory.OutputFluidTank;
 import com.ayoshiko.productivebeesgenesis.mek.IMekApiaryTile;
 import com.ayoshiko.productivebeesgenesis.mek.IMekCentrifugeTile;
+import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import mekanism.api.fluid.IExtendedFluidTank;
@@ -116,6 +117,11 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
 	public OutputCustody outputCustody() { return custody; }
 
 	private void recoverLocalPositions() {
+		if (custody.localRecords().isEmpty()) return;
+		if (tile instanceof IMultiFluidTankHost host && !host.isMultiFluidMode()
+				&& host.getOrphanedMultiFluidTanksNbt() == null) {
+			custody.moveVerifiedRemainderToPrimary();
+		}
 		for (var entry : custody.localRecords().entrySet()) {
 			if (entry.getValue().sequence() == null) continue;
 			try {
