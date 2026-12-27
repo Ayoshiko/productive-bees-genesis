@@ -103,16 +103,29 @@ class JdteResourceContractForgeTest {
         assertFalse(acceleration("(I)V", ACC_PUBLIC | ACC_STATIC));
     }
 
+    @Test
+    void coalescedMachinesRequireAnAccessibleAndCompleteInterface() {
+        assertTrue(acceleration("(I)V", ACC_PUBLIC), "public default flush method");
+        assertFalse(acceleration("(I)V", ACC_PUBLIC | ACC_ABSTRACT, 0, false), "package-private interface");
+        assertFalse(acceleration("(I)V", ACC_PRIVATE, ACC_PUBLIC, false), "private flush method");
+        assertFalse(acceleration("(I)V", ACC_PUBLIC | ACC_ABSTRACT, ACC_PUBLIC, true), "new required method");
+    }
+
     private static boolean acceleration(String ticks, int flushAccess) {
+        return acceleration(ticks, flushAccess, ACC_PUBLIC, false);
+    }
+
+    private static boolean acceleration(String ticks, int flushAccess, int visibility, boolean extraMethod) {
         var owner = "com/jdte/common/blockentities/CoalescedAcceleratedMachine";
         var writer = new ClassWriter(0);
-        writer.visit(V17, ACC_PUBLIC | ACC_ABSTRACT | ACC_INTERFACE, owner, null, "java/lang/Object", null);
+        writer.visit(V17, visibility | ACC_ABSTRACT | ACC_INTERFACE, owner, null, "java/lang/Object", null);
         writer.visitMethod(ACC_PUBLIC | ACC_ABSTRACT, "accumulateAcceleratedTicks", ticks, null, null).visitEnd();
+        if (extraMethod) writer.visitMethod(ACC_PUBLIC | ACC_ABSTRACT, "newRequiredStep", "()V", null, null).visitEnd();
         var flush = writer.visitMethod(flushAccess, "flushAcceleratedTicks", "()V", null, null);
-        if ((flushAccess & ACC_STATIC) != 0) {
+        if ((flushAccess & ACC_ABSTRACT) == 0) {
             flush.visitCode();
             flush.visitInsn(RETURN);
-            flush.visitMaxs(0, 0);
+            flush.visitMaxs(0, (flushAccess & ACC_STATIC) != 0 ? 0 : 1);
         }
         flush.visitEnd();
         writer.visitEnd();

@@ -8,6 +8,7 @@ import org.objectweb.asm.tree.MethodInsnNode;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -103,15 +104,19 @@ public final class JdteResourceMixinContract {
         }
     }
 
-    /** 合并加速不依赖生物工厂版本，但安装的 JDTE 必须真正声明这两个接口入口。 */
+    /** 合并加速不依赖生物工厂版本。跨包注入只接受公开接口和机器能够实现的必需方法。 */
     public static boolean accelerationSupported() {
         try {
             var api = read("com/jdte/common/blockentities/CoalescedAcceleratedMachine");
-            return api != null && (api.access & Opcodes.ACC_INTERFACE) != 0
-                    && api.methods.stream().anyMatch(method -> "accumulateAcceleratedTicks(I)V".equals(method.name + method.desc)
-                        && (method.access & Opcodes.ACC_STATIC) == 0)
-                    && api.methods.stream().anyMatch(method -> "flushAcceleratedTicks()V".equals(method.name + method.desc)
-                        && (method.access & Opcodes.ACC_STATIC) == 0);
+            int flags = Opcodes.ACC_PUBLIC | Opcodes.ACC_INTERFACE;
+            if (api == null || (api.access & flags) != flags) return false;
+            var missing = new HashSet<>(List.of("accumulateAcceleratedTicks(I)V", "flushAcceleratedTicks()V"));
+            for (var method : api.methods) {
+                if ((method.access & (Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC)) == Opcodes.ACC_PUBLIC
+                        && missing.remove(method.name + method.desc)) continue;
+                if ((method.access & Opcodes.ACC_ABSTRACT) != 0) return false;
+            }
+            return missing.isEmpty();
         } catch (IOException | RuntimeException failure) {
             System.err.println("[ProductiveBeesGenesis] Cannot inspect JDTE acceleration: " + failure);
             return false;
