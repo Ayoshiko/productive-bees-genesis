@@ -6,6 +6,8 @@ import com.ayoshiko.productivebeesgenesis.logistics.ExternalLogisticsSettings;
 import com.ayoshiko.productivebeesgenesis.mek.DevModeManager;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeFactoryHelper;
 import com.ayoshiko.productivebeesgenesis.util.BeeConfigApplier;
+import com.electronwill.nightconfig.core.CommentedConfig;
+import com.electronwill.nightconfig.core.file.CommentedFileConfig;
 import mekanism.common.CommonWorldTickHandler;
 import net.minecraft.network.Connection;
 import net.minecraft.server.MinecraftServer;
@@ -26,10 +28,6 @@ public final class ServerConfigRuntime {
 		synchronized (LOCK) {
 			current = session;
 			resetPublished();
-		}
-		// Forge 在 ServerAboutToStartEvent 前已加载 world/serverconfig；这些 ModConfigEvent 已早于会话创建。
-		if (ModConfig.areServerSpecsLoaded()) {
-			refreshSessionSnapshot(session, null, false, false);
 		}
 	}
 
@@ -60,6 +58,14 @@ public final class ServerConfigRuntime {
 			if (session == null || session.owner != server) {
 				return;
 			}
+		}
+		// 三份文件全部绑定且 Forge 启动监听器已返回，才能冻结本世界的容量。
+		if (!ModConfig.areServerSpecsLoaded()) {
+			throw new IllegalStateException("Forge 未完成 Genesis 服务端配置加载");
+		}
+		refreshSessionSnapshot(session, null, false, false);
+		synchronized (LOCK) {
+			if (current != session) return;
 			session.ready = true;
 			if (session.pending == null || session.scheduled) {
 				return;
@@ -99,22 +105,28 @@ public final class ServerConfigRuntime {
 
 	public static void onConfig(net.minecraftforge.fml.config.ModConfig config, boolean reloading) {
 		if (config == null || !ProductiveBeesGenesis.MOD_ID.equals(config.getModId())
-				|| config.getType() != Type.SERVER || !ModConfig.isServerSpec(config.getSpec())
-				|| config.getConfigData() == null) {
+				|| config.getType() != Type.SERVER || !ModConfig.isServerSpec(config.getSpec())) {
 			return;
 		}
+		onServerConfigData(config.getConfigData(), reloading);
+	}
+
+	/** Forge 的远端同步触发 Reloading，卸载后载入的内存默认值则触发 Loading。 */
+	static void onServerConfigData(CommentedConfig data, boolean reloading) {
 		Session session = current;
-		if (session == null || (!session.server && isFileConfig(config))) {
+		if (data == null || session == null || session.server != (data instanceof CommentedFileConfig)
+				|| (!session.server && !reloading)) {
 			return;
 		}
 		BalanceConfig.Update previous;
 		synchronized (LOCK) {
-			if (current != session) {
+			if (current != session || !session.ready) {
 				return;
 			}
 			previous = session.prepared;
 		}
-		refreshSessionSnapshot(session, previous, reloading, false);
+		// 远端 CUSTOM 已由服务端解析，不能再用本地看到的上一个预设覆盖它。
+		refreshSessionSnapshot(session, previous, session.server && reloading, false);
 	}
 
 	/**
@@ -160,7 +172,7 @@ public final class ServerConfigRuntime {
 			revision = ++session.revision;
 		}
 
-		// 初始加载早于会话创建；收到生命周期事件后统一读取完整配置并准备快照。
+		// 配置回调可能持有 FML 锁，在会话锁之外读取和校正整份快照。
 		boolean changed = session.server && ModConfig.validateAndFixCrossFields();
 		BalanceConfig.Update balance = BalanceConfig.prepare(previous, inheritNamedPreset, session.server);
 		changed |= balance.changed();
@@ -186,16 +198,6 @@ public final class ServerConfigRuntime {
 		}
 		if (changed && session.server && current == session) {
 			ModConfig.saveServerSpecs();
-		}
-	}
-
-	private static boolean isFileConfig(net.minecraftforge.fml.config.ModConfig config) {
-		try {
-			config.getFullPath();
-			return true;
-		} catch (IllegalStateException expected) {
-			// FML 对远端同步的内存配置没有文件路径；探测没有状态或资产副作用。
-			return false;
 		}
 	}
 

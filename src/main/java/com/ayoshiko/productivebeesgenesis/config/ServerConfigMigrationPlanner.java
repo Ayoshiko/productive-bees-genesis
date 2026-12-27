@@ -90,7 +90,9 @@ final class ServerConfigMigrationPlanner {
 		Counters counters = new Counters();
 
 		for (ServerConfigMigrationService.MigrationTarget target : targets) {
-			CommentedConfig migrated = CommentedConfig.copy(target.current());
+			CommentedConfig migrated = ConfigTraversal.detachedCopy(target.current());
+			// Forge 47 连同注释一并校验。补齐模板缺失的规格和注释，原文件保持不变。
+			target.spec().correct(migrated);
 			for (ForgeConfigSpec.ConfigValue<?> value : ConfigTraversal.configValues(target.spec())) {
 				String targetPath = ConfigTraversal.path(value.getPath());
 				String matrixPrefix = matrixPrefix(targetPath);
@@ -105,9 +107,13 @@ final class ServerConfigMigrationPlanner {
 					counters.preserved++;
 					continue;
 				}
+				ForgeConfigSpec.ValueSpec rule = target.spec().getSpec().get(value.getPath());
 				Object raw = legacy.get(targetPath);
-				if (((ForgeConfigSpec.ValueSpec) target.spec().getSpec().get(value.getPath())).test(raw)) {
-					migrated.set(value.getPath(), copyValue(raw));
+				if (rule.test(raw) && validNumber(value, raw)) {
+					// Forge 允许字符串形式的布尔值，但 BooleanValue#get 需要真正的 Boolean。
+					Object normalized = value instanceof ForgeConfigSpec.BooleanValue && raw instanceof String text
+							? Boolean.valueOf(text) : ConfigTraversal.detachedValue(raw);
+					migrated.set(value.getPath(), normalized);
 					counters.copied++;
 				} else {
 					counters.invalid++;
@@ -127,15 +133,31 @@ final class ServerConfigMigrationPlanner {
 
 		Set<String> unknownPaths = ConfigTraversal.leafPaths(legacy);
 		unknownPaths.removeAll(recognizedLegacyPaths);
-		// 停用键不算「未知」：它们只保留在备份文件中，不需要提醒服主，也不该让迁移回归测试报警
 		unknownPaths.removeAll(RETIRED_LEGACY_PATHS);
+		// 首次只迁移部分文件时，玩家保留的另一个领域依旧是已知配置。
+		if (targets.size() < 3) unknownPaths.removeIf(ServerConfigMigrationPlanner::knownLegacyPath);
 		if (!unknownPaths.isEmpty()) {
-			LOGGER.warn("旧配置包含 {} 个已停用或未知键；这些键保留在备份中：{}",
+			LOGGER.warn("旧配置包含 {} 个未知键；这些键保留在备份中：{}",
 					unknownPaths.size(), unknownPaths);
 		}
 		return new ServerConfigMigrationService.MigrationPlan(
 				List.copyOf(plannedTargets), counters.copied, counters.invalid,
 				counters.preserved, Set.copyOf(unknownPaths));
+	}
+
+	private static boolean knownLegacyPath(String path) {
+		if (ModConfig.GAMEPLAY_SERVER_SPEC.getSpec().get(path) instanceof ForgeConfigSpec.ValueSpec
+				|| ModConfig.MACHINES_SERVER_SPEC.getSpec().get(path) instanceof ForgeConfigSpec.ValueSpec
+				|| ModConfig.CAPACITIES_SERVER_SPEC.getSpec().get(path) instanceof ForgeConfigSpec.ValueSpec) {
+			return true;
+		}
+		String prefix = matrixPrefix(path);
+		if (prefix == null) return false;
+		String key = path.substring(prefix.length() + 1);
+		for (FactoryTierKey tier : FactoryTierKey.values()) {
+			if (tier.configKey().equals(key)) return true;
+		}
+		return false;
 	}
 
 	private static boolean guardFor(
@@ -155,15 +177,30 @@ final class ServerConfigMigrationPlanner {
 			Counters counters) {
 		String group = targetValue.getPath().get(targetValue.getPath().size() - 1);
 		List<FactoryTierKey> tiers = FactoryTierKey.groupTiers(group);
-		List<Integer> defaults = integerDefaults(targetValue.getDefault(), tiers.size());
-		List<Integer> migratedValues = new ArrayList<>(defaults);
-		boolean present = false;
+		String groupPath = ConfigTraversal.path(targetValue.getPath());
+		boolean present = legacy.contains(groupPath);
+		boolean grouped = false;
+		List<Integer> migratedValues = integerGroup(ConfigTraversal.readValue(targetValue, migrated), tiers.size());
+		if (migratedValues == null) throw new IllegalStateException("容量矩阵基线非法: " + groupPath);
 		int copied = 0;
 		int invalid = 0;
+		if (present) {
+			recognizedPaths.add(groupPath);
+			List<Integer> values = integerGroup(legacy.get(groupPath), tiers.size());
+			if (values == null) {
+				invalid++;
+			} else {
+				// 同时存在旧等级键时，完整的新分组数组优先。
+				migratedValues = values;
+				grouped = true;
+				copied++;
+			}
+		}
 		for (FactoryTierKey tier : tiers) {
 			String legacyPath = matrixPrefix + "." + tier.configKey();
 			if (!legacy.contains(legacyPath)) continue;
 			recognizedPaths.add(legacyPath);
+			if (grouped) continue;
 			present = true;
 			Object raw = legacy.get(legacyPath);
 			Integer value = positiveInteger(raw);
@@ -181,7 +218,7 @@ final class ServerConfigMigrationPlanner {
 		}
 		counters.copied += copied;
 		counters.invalid += invalid;
-		migrated.set(targetValue.getPath(), migratedValues);
+		if (copied > 0) migrated.set(targetValue.getPath(), migratedValues);
 	}
 
 	/**
@@ -245,9 +282,8 @@ final class ServerConfigMigrationPlanner {
 
 	private static int legacyInt(
 			CommentedConfig legacy, String path, int fallback, int minimum, int maximum) {
-		if (!legacy.contains(path) || !(legacy.get(path) instanceof Number number)) return fallback;
-		long value = number.longValue();
-		return value >= minimum && value <= maximum ? (int) value : fallback;
+		Integer value = positiveInteger(legacy.get(path));
+		return value != null && value >= minimum && value <= maximum ? value : fallback;
 	}
 
 	static String matrixPrefix(String targetPath) {
@@ -257,14 +293,12 @@ final class ServerConfigMigrationPlanner {
 		return null;
 	}
 
-	private static List<Integer> integerDefaults(Object rawDefaults, int expectedSize) {
-		if (!(rawDefaults instanceof List<?> values) || values.size() != expectedSize) {
-			throw new IllegalStateException("容量矩阵默认值长度错误");
-		}
+	private static List<Integer> integerGroup(Object raw, int expectedSize) {
+		if (!(raw instanceof List<?> values) || values.size() != expectedSize) return null;
 		List<Integer> result = new ArrayList<>(expectedSize);
 		for (Object value : values) {
 			Integer integer = positiveInteger(value);
-			if (integer == null) throw new IllegalStateException("容量矩阵默认值非法");
+			if (integer == null) return null;
 			result.add(integer);
 		}
 		return result;
@@ -280,8 +314,12 @@ final class ServerConfigMigrationPlanner {
 		return (int) candidate;
 	}
 
-	private static Object copyValue(Object value) {
-		return value instanceof List<?> list ? new ArrayList<>(list) : value;
+	private static boolean validNumber(ForgeConfigSpec.ConfigValue<?> setting, Object raw) {
+		// Range.test 以 double 比较且不检查整数，避免把小数静默截断或饱和到 Long.MAX_VALUE。
+		if (!(setting instanceof ForgeConfigSpec.IntValue || setting instanceof ForgeConfigSpec.LongValue)) {
+			return true;
+		}
+		return raw instanceof Number number && ConfigTraversal.sameValue(number, number.longValue());
 	}
 
 	private static final class Counters {

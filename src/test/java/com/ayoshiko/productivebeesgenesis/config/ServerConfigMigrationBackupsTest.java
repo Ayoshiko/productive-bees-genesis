@@ -1,7 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.config;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
-import net.neoforged.neoforge.common.ModConfigSpec;
+import net.minecraftforge.common.ForgeConfigSpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -132,14 +132,14 @@ class ServerConfigMigrationBackupsTest {
 	}
 
 	private List<ServerConfigMigrationService.MigrationTarget> targets(CurrentValues values) {
-		ModConfigSpec.Builder gameplayBuilder = new ModConfigSpec.Builder();
+		ForgeConfigSpec.Builder gameplayBuilder = new ForgeConfigSpec.Builder();
 		gameplayBuilder.defineEnum("balanceProfile", BalancePreset.BASIC);
 		gameplayBuilder.define("enabled", true);
-		ModConfigSpec gameplaySpec = gameplayBuilder.build();
+		ForgeConfigSpec gameplaySpec = gameplayBuilder.build();
 
-		ModConfigSpec.Builder machinesBuilder = new ModConfigSpec.Builder();
+		ForgeConfigSpec.Builder machinesBuilder = new ForgeConfigSpec.Builder();
 		machinesBuilder.defineInRange("limit", 4, 1, 64);
-		ModConfigSpec machinesSpec = machinesBuilder.build();
+		ForgeConfigSpec machinesSpec = machinesBuilder.build();
 
 		CommentedConfig gameplay = CommentedConfig.inMemory();
 		gameplaySpec.correct(gameplay);

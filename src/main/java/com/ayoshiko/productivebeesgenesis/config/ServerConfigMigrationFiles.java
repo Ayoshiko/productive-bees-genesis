@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
 
 /** 配置迁移的文件事务、回滚和崩溃恢复实现。 */
 final class ServerConfigMigrationFiles {
@@ -41,8 +45,10 @@ final class ServerConfigMigrationFiles {
 			ServerConfigMigrationService.MigrationPlan plan,
 			ReplacementObserver observer) throws IOException {
 		Path marker = directory.resolve(MARKER_FILE_NAME);
+		if (Files.exists(marker)) throw new IOException("上一轮配置迁移尚未完成恢复: " + marker);
 		Map<Path, RollbackState> rollbacks = new LinkedHashMap<>();
 		Map<Path, Path> stages = new LinkedHashMap<>();
+		boolean replacing = false;
 		try {
 			if (Files.exists(backupPath)) {
 				throw new IOException("迁移备份已存在，拒绝覆盖: " + backupPath);
@@ -50,18 +56,17 @@ final class ServerConfigMigrationFiles {
 			for (ServerConfigMigrationService.PlannedTarget target : plan.targets()) {
 				Path destination = target.target().path();
 				Path stage = stagePath(destination);
+				stages.put(destination, stage);
 				writeConfig(stage, target.content());
 				CommentedConfig staged = parse(stage);
-				if (!target.target().spec().isCorrect(staged)) {
+				if (!target.target().spec().isCorrect(staged) || !sameValues(target, staged)) {
 					throw new IOException("临时配置校验失败: " + stage);
 				}
-				stages.put(destination, stage);
 			}
-			Files.writeString(marker, "pending\n", StandardCharsets.US_ASCII,
-					StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
 			for (Path destination : stages.keySet()) {
 				if (Files.isRegularFile(destination)) {
 					Path rollback = rollbackPath(destination);
+					Files.deleteIfExists(absentPath(destination));
 					Files.copy(destination, rollback,
 							StandardCopyOption.REPLACE_EXISTING,
 							StandardCopyOption.COPY_ATTRIBUTES);
@@ -70,11 +75,14 @@ final class ServerConfigMigrationFiles {
 					throw new IOException("新配置目标不是常规文件: " + destination);
 				} else {
 					Path absentMarker = absentPath(destination);
-					Files.writeString(absentMarker, "absent\n", StandardCharsets.US_ASCII,
-							StandardOpenOption.CREATE_NEW);
+					Files.deleteIfExists(rollbackPath(destination));
+					Files.writeString(absentMarker, "absent\n", StandardCharsets.US_ASCII);
 					rollbacks.put(destination, new RollbackState(absentMarker, true));
 				}
 			}
+			// 所有副本写完后才发布标记，崩溃恢复不能把写了一半的副本当作原文件。
+			writeMarker(marker, legacyPath, backupPath, rollbacks);
+			replacing = true;
 			int index = 0;
 			for (Map.Entry<Path, Path> entry : stages.entrySet()) {
 				observer.beforeReplace(index++, entry.getKey());
@@ -83,15 +91,15 @@ final class ServerConfigMigrationFiles {
 			moveWithoutReplace(legacyPath, backupPath);
 		} catch (IOException | RuntimeException exception) {
 			try {
-				if (!Files.exists(backupPath) || Files.exists(legacyPath)) {
-					restoreRollbacks(rollbacks);
+				if (replacing) {
+					recoverInterruptedMigration(directory, List.copyOf(stages.keySet()), legacyPath, backupPath);
 				}
 			} catch (IOException | RuntimeException recoveryFailure) {
 				exception.addSuppressed(recoveryFailure);
 				// 回滚不完整时保留 marker 与原文件副本，下一次启动必须先完成恢复。
 				throw exception;
 			}
-			cleanup(marker, stages.values(), rollbackPaths(rollbacks));
+			if (!replacing) cleanup(marker, stages.values(), rollbackPaths(rollbacks));
 			throw exception;
 		}
 		cleanup(marker, stages.values(), rollbackPaths(rollbacks));
@@ -104,23 +112,94 @@ final class ServerConfigMigrationFiles {
 			Path backupPath) throws IOException {
 		Path marker = directory.resolve(MARKER_FILE_NAME);
 		if (!Files.exists(marker)) return;
+		Properties recorded = new Properties();
+		try (Reader reader = Files.newBufferedReader(marker, StandardCharsets.US_ASCII)) {
+			recorded.load(reader);
+		}
+		boolean legacyMarker = recorded.size() == 1 && "".equals(recorded.getProperty("pending"));
+		boolean committed = legacyMarker ? !Files.exists(legacyPath) && Files.isRegularFile(backupPath)
+				: hasCommittedBackup(directory, recorded);
 		List<Path> stages = new ArrayList<>();
 		Map<Path, RollbackState> rollbacks = new LinkedHashMap<>();
 		for (Path destination : destinations) {
+			String expected = recorded.getProperty(destination.getFileName().toString());
+			if (!legacyMarker && expected == null) continue;
 			stages.add(stagePath(destination));
 			Path rollback = rollbackPath(destination);
 			Path absentMarker = absentPath(destination);
-			if (Files.exists(rollback)) {
-				rollbacks.put(destination, new RollbackState(rollback, false));
-			} else if (Files.exists(absentMarker)) {
-				rollbacks.put(destination, new RollbackState(absentMarker, true));
+			if (legacyMarker && !Files.exists(rollback) && !Files.exists(absentMarker)) continue;
+			boolean absent = legacyMarker ? !Files.exists(rollback) : "absent".equals(expected);
+			RollbackState state = new RollbackState(absent ? absentMarker : rollback, absent);
+			if (!committed && (!Files.isRegularFile(state.path())
+					|| (!legacyMarker && !state.signature().equals(expected)))) {
+				throw new IOException("迁移恢复副本丢失或损坏: " + state.path());
 			}
+			rollbacks.put(destination, state);
 		}
-		if (!Files.exists(backupPath) || Files.exists(legacyPath)) {
+		if (!legacyMarker && (!Integer.toString(rollbacks.size()).equals(recorded.getProperty("count"))
+				|| recorded.size() != rollbacks.size() + 3)) {
+			throw new IOException("迁移恢复记录不完整: " + marker);
+		}
+		if (!committed) {
 			restoreRollbacks(rollbacks);
 			LOGGER.warn("检测到未完成的配置迁移，已恢复迁移前的新配置文件");
 		}
 		cleanup(marker, stages, rollbackPaths(rollbacks));
+	}
+
+	private static boolean hasCommittedBackup(Path directory, Properties recorded) throws IOException {
+		if (!recorded.containsKey("backup") || !recorded.containsKey("source")) {
+			throw new IOException("配置迁移标记损坏: " + directory);
+		}
+		// 备份落盘即为提交点。此后即使整合包再次放入旧文件，也不能撤销本次已提交的配置。
+		Path newest = ServerConfigMigrationBackups.newestBackup(directory);
+		if (newest == null || !newest.getFileName().toString().equals(recorded.getProperty("backup"))) {
+			return false;
+		}
+		if (!Files.isRegularFile(newest) || !checksum(newest).equals(recorded.getProperty("source"))) {
+			throw new IOException("配置迁移备份损坏: " + newest);
+		}
+		return true;
+	}
+
+	private static void writeMarker(Path marker, Path legacy, Path backup, Map<Path, RollbackState> rollbacks)
+			throws IOException {
+		Properties recorded = new Properties();
+		recorded.setProperty("backup", backup.getFileName().toString());
+		recorded.setProperty("source", checksum(legacy));
+		recorded.setProperty("count", Integer.toString(rollbacks.size()));
+		for (var entry : rollbacks.entrySet()) {
+			recorded.setProperty(entry.getKey().getFileName().toString(), entry.getValue().signature());
+		}
+		Path temporary = stagePath(marker);
+		try {
+			try (Writer writer = Files.newBufferedWriter(temporary, StandardCharsets.US_ASCII)) {
+				recorded.store(writer, null);
+			}
+			moveWithoutReplace(temporary, marker);
+		} finally {
+			Files.deleteIfExists(temporary);
+		}
+	}
+
+	private static boolean sameValues(ServerConfigMigrationService.PlannedTarget target, CommentedConfig staged) {
+		for (var setting : ConfigTraversal.configValues(target.target().spec())) {
+			if (!ConfigTraversal.sameValue(target.content().get(setting.getPath()), staged.get(setting.getPath()))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static void copyInitialConfig(Path source, Path destination) throws IOException {
+		Path stage = stagePath(destination);
+		try {
+			Files.copy(source, stage, StandardCopyOption.REPLACE_EXISTING);
+			parse(stage);
+			moveWithoutReplace(stage, destination);
+		} finally {
+			Files.deleteIfExists(stage);
+		}
 	}
 
 	static CommentedConfig parse(Path path) throws IOException {
@@ -180,6 +259,7 @@ final class ServerConfigMigrationFiles {
 
 	private static void cleanup(Path marker, Iterable<Path> stages, Iterable<Path> rollbacks) {
 		deleteQuietly(marker);
+		if (Files.exists(marker)) return;
 		for (Path stage : stages) deleteQuietly(stage);
 		for (Path rollback : rollbacks) deleteQuietly(rollback);
 	}
@@ -204,7 +284,18 @@ final class ServerConfigMigrationFiles {
 		return target.resolveSibling("." + target.getFileName() + ABSENT_SUFFIX);
 	}
 
+	private static String checksum(Path path) throws IOException {
+		CRC32 checksum = new CRC32();
+		try (var input = new CheckedInputStream(Files.newInputStream(path), checksum)) {
+			input.transferTo(OutputStream.nullOutputStream());
+		}
+		return Long.toHexString(checksum.getValue());
+	}
+
 	private record RollbackState(Path path, boolean wasAbsent) {
+		String signature() throws IOException {
+			return wasAbsent ? "absent" : checksum(path);
+		}
 	}
 
 	@FunctionalInterface

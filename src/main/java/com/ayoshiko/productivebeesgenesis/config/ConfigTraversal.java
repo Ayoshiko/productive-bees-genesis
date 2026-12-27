@@ -1,9 +1,11 @@
 package com.ayoshiko.productivebeesgenesis.config;
 
+import com.electronwill.nightconfig.core.CommentedConfig;
 import com.electronwill.nightconfig.core.Config;
 import com.electronwill.nightconfig.core.UnmodifiableConfig;
 import net.minecraftforge.common.ForgeConfigSpec;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -20,6 +22,23 @@ import java.util.Set;
 final class ConfigTraversal {
 
 	private ConfigTraversal() {
+	}
+
+	/** NightConfig 3.6 的 copy 共享子表和列表，迁移计划不能改写用于判定玩家修改的原值。 */
+	static CommentedConfig detachedCopy(CommentedConfig source) {
+		CommentedConfig copy = CommentedConfig.copy(source);
+		copy.valueMap().replaceAll((key, value) -> detachedValue(value));
+		return copy;
+	}
+
+	static Object detachedValue(Object value) {
+		if (value instanceof CommentedConfig child) return detachedCopy(child);
+		if (value instanceof List<?> list) {
+			List<Object> copy = new ArrayList<>(list.size());
+			for (Object element : list) copy.add(detachedValue(element));
+			return copy;
+		}
+		return value;
 	}
 
 	/** 收集配置中所有叶子键的点分路径，保持声明顺序。 */
@@ -44,9 +63,7 @@ final class ConfigTraversal {
 	}
 
 	/** 读取配置中某个 ConfigValue 的原始值，缺失时回退到默认值。 */
-	@SuppressWarnings({"rawtypes", "unchecked"})
 	static Object readValue(ForgeConfigSpec.ConfigValue<?> value, Config config) {
-		ForgeConfigSpec.ConfigValue raw = value;
 		return config.getOrElse(value.getPath(), value::getDefault);
 	}
 
@@ -66,9 +83,9 @@ final class ConfigTraversal {
 
 	private static Object normalizeValue(Object value) {
 		if (value instanceof Number number) {
-			double asDouble = number.doubleValue();
-			long asLong = number.longValue();
-			return asDouble == asLong ? Long.valueOf(asLong) : Double.valueOf(asDouble);
+			// 避免混合 Long/Double 的条件表达式把大于 2^53 的相邻整数判成相同。
+			if (!Double.isFinite(number.doubleValue())) return number.doubleValue();
+			return new BigDecimal(number.toString()).stripTrailingZeros();
 		}
 		if (value instanceof Enum<?> constant) return constant.name();
 		if (value instanceof List<?> list) {

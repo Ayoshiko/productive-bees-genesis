@@ -1,18 +1,20 @@
 package com.ayoshiko.productivebeesgenesis.config;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
+import com.electronwill.nightconfig.core.ConfigSpec.CorrectionAction;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
-import net.minecraftforge.fml.loading.FMLPaths;
 import net.minecraftforge.common.ForgeConfigSpec;
-import net.minecraftforge.server.ServerLifecycleHooks;
+import net.minecraftforge.fml.loading.FMLConfig;
+import net.minecraftforge.fml.loading.FMLPaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -23,85 +25,125 @@ public final class ServerConfigMigrationService {
 	private static final Logger LOGGER = LoggerFactory.getLogger(
 			"ProductiveBeesGenesis/ConfigMigration");
 	private static final LevelResource SERVER_CONFIG_DIRECTORY = new LevelResource("serverconfig");
-
-	private static final IdentityHashMap<ForgeConfigSpec, net.minecraftforge.fml.config.ModConfig> LOADED_CONFIGS =
-			new IdentityHashMap<>();
-	private static boolean attempted;
-	private static boolean reloadRequired;
+	private static final List<SplitFile> SPLIT_FILES = List.of(
+			new SplitFile(ModConfig.GAMEPLAY_SERVER_FILE_NAME, ModConfig.GAMEPLAY_SERVER_SPEC),
+			new SplitFile(ModConfig.MACHINES_SERVER_FILE_NAME, ModConfig.MACHINES_SERVER_SPEC),
+			new SplitFile(ModConfig.CAPACITIES_SERVER_FILE_NAME, ModConfig.CAPACITIES_SERVER_SPEC));
 
 	private ServerConfigMigrationService() {
 	}
 
-	/**
-	 * 记录一个已加载的服务端配置；三个规格均就绪后最多执行一次迁移。
-	 * 客户端同步配置没有文件路径，会自动跳过磁盘迁移。
-	 */
-	public static synchronized void onConfigLoading(net.minecraftforge.fml.config.ModConfig config) {
-		if (config == null || !(config.getSpec() instanceof ForgeConfigSpec spec)
-				|| !ModConfig.isServerSpec(spec)) {
-			return;
-		}
-		LOADED_CONFIGS.put(spec, config);
-		if (attempted || !ModConfig.areServerSpecsLoaded() || LOADED_CONFIGS.size() < 3) return;
-		attempted = true;
-
+	/** 在 Forge 选择并加载 SERVER 文件前迁移；失败由启动调用方中止本次世界。 */
+	public static void prepareForServer(MinecraftServer server) {
+		Path worldDirectory = server.getWorldPath(SERVER_CONFIG_DIRECTORY);
 		try {
-			List<MigrationTarget> loadedTargets = loadedMigrationTargets();
-			if (loadedTargets == null) return;
-			MigrationScope scope = findMigrationScope(
-					serverConfigDirectory(), FMLPaths.CONFIGDIR.get(), loadedTargets);
-			if (scope != null) migrate(scope);
+			prepare(worldDirectory, FMLPaths.CONFIGDIR.get(),
+					FMLPaths.GAMEDIR.get().resolve(FMLConfig.defaultConfigPath()));
 		} catch (IOException | RuntimeException exception) {
-			LOGGER.error("无法迁移旧服务端配置，未移动旧文件", exception);
+			throw new IllegalStateException("服务端配置迁移失败，已停止本次启动；请保留原配置及迁移恢复文件："
+					+ worldDirectory, exception);
 		}
 	}
 
-	/** 执行一次迁移：判定资格 → 生成计划 → 事务落盘 → 内存生效或请求重载。 */
+	static void prepare(Path worldDirectory, Path baseDirectory, Path defaultsDirectory) throws IOException {
+		// FileConfig 创建时即注册文件监听并开启自动保存。先恢复事务，再让 FML 一次性绑定最终文件。
+		recoverDirectory(worldDirectory);
+		recoverDirectory(baseDirectory);
+		Path worldLegacy = worldDirectory.resolve(ModConfig.LEGACY_SERVER_FILE_NAME);
+		Path baseLegacy = baseDirectory.resolve(ModConfig.LEGACY_SERVER_FILE_NAME);
+		Path defaultLegacy = defaultsDirectory.resolve(ModConfig.LEGACY_SERVER_FILE_NAME);
+		boolean worldScope = Files.isRegularFile(worldLegacy);
+		if (worldScope || Files.isRegularFile(baseLegacy)) {
+			Path directory = worldScope ? worldDirectory : baseDirectory;
+			List<MigrationTarget> targets = new ArrayList<>();
+			for (SplitFile file : SPLIT_FILES) {
+				Path source = directory.resolve(file.name());
+				if (!Files.exists(source)) source = baseDirectory.resolve(file.name());
+				targets.add(configuredTarget(file, source, defaultsDirectory));
+			}
+			MigrationScope scope = findMigrationScope(worldDirectory, baseDirectory, targets);
+			if (scope != null) migrate(scope);
+		} else if (Files.isRegularFile(defaultLegacy) && !Files.exists(worldLegacy) && !Files.exists(baseLegacy)) {
+			seedFromTemplate(worldDirectory, baseDirectory, defaultLegacy);
+		}
+		// Forge 47 只读 world/serverconfig。全局拆分配置用作新世界的初值，不覆盖存档已有文件。
+		for (SplitFile file : SPLIT_FILES) {
+			Path source = baseDirectory.resolve(file.name());
+			Path destination = worldDirectory.resolve(file.name());
+			if (Files.isRegularFile(source) && !Files.exists(destination)) {
+				Files.createDirectories(worldDirectory);
+				ServerConfigMigrationFiles.copyInitialConfig(source, destination);
+			}
+		}
+	}
+
+	private static void seedFromTemplate(Path world, Path base, Path template) throws IOException {
+		// 默认模板仅初始化没有配置来源的文件，不能把模板当成下一版旧配置覆盖已有存档。
+		List<MigrationTarget> missing = new ArrayList<>();
+		for (SplitFile file : SPLIT_FILES) {
+			Path destination = world.resolve(file.name());
+			if (Files.exists(destination) || Files.exists(base.resolve(file.name()))) continue;
+			if (missing.isEmpty() && (ServerConfigMigrationBackups.newestBackup(base) != null
+					|| ServerConfigMigrationBackups.newestBackup(world) != null)) return;
+			missing.add(configuredTarget(file, destination, template.getParent()));
+		}
+		if (missing.isEmpty()) return;
+		// 只移动本次的临时副本。解析失败时，玩家修复模板后可直接重启。
+		Files.createDirectories(world);
+		Path seed = Files.createTempFile(world, ".productivebeesgenesis-", ".migration.seed");
+		try {
+			Files.copy(template, seed, StandardCopyOption.REPLACE_EXISTING);
+			migrate(new MigrationScope(world, seed, missing, true));
+		} finally {
+			Files.deleteIfExists(seed);
+		}
+	}
+
+	private static void recoverDirectory(Path directory) throws IOException {
+		List<Path> destinations = SPLIT_FILES.stream().map(file -> directory.resolve(file.name())).toList();
+		ServerConfigMigrationFiles.recoverInterruptedMigration(directory, destinations,
+				directory.resolve(ModConfig.LEGACY_SERVER_FILE_NAME),
+				ServerConfigMigrationBackups.primaryBackup(directory));
+	}
+
+	private static MigrationTarget configuredTarget(SplitFile file, Path path, Path defaultsDirectory)
+			throws IOException {
+		CommentedConfig current;
+		if (Files.exists(path)) {
+			current = ServerConfigMigrationFiles.parse(path);
+		} else {
+			Path template = defaultsDirectory.resolve(file.name());
+			current = Files.isRegularFile(template)
+					? ServerConfigMigrationFiles.parse(template) : CommentedConfig.inMemory();
+			file.spec().correct(current);
+		}
+		return new MigrationTarget(file.name(), file.spec(), path, current);
+	}
+
+	/** 判定资格、生成计划并事务落盘，内存绑定完全交给随后正常执行的 Forge 加载。 */
 	private static void migrate(MigrationScope scope) throws IOException {
 		Path directory = scope.directory();
 		Path legacyPath = scope.legacyPath();
-		List<Path> destinations = scope.targets().stream().map(MigrationTarget::path).toList();
-		ServerConfigMigrationFiles.recoverInterruptedMigration(
-				directory, destinations, legacyPath,
-				ServerConfigMigrationBackups.primaryBackup(directory));
-		if (!Files.isRegularFile(legacyPath)) return;
-
 		Path previousBackup = ServerConfigMigrationBackups.newestBackup(directory);
 		if (ServerConfigMigrationBackups.sameContent(legacyPath, previousBackup)) {
 			LOGGER.info("旧配置与既有迁移备份内容一致（整合包重复分发同一份文件），保持现有拆分配置：{}",
 					legacyPath);
 			return;
 		}
-
 		Eligibility eligibility = eligibility(scope, previousBackup);
 		if (eligibility.targets().isEmpty()) {
 			LOGGER.warn("没有可迁移的拆分配置目标，保留现有配置并跳过旧文件迁移：{}", legacyPath);
 			return;
 		}
-
 		Path backupPath = ServerConfigMigrationBackups.nextFreeBackup(directory);
 		MigrationPlan plan = ServerConfigMigrationPlanner.createPlan(
-				ServerConfigMigrationFiles.parse(legacyPath),
-				eligibility.targets(),
-				eligibility.guard());
-		try {
-			ServerConfigMigrationFiles.commitFiles(
-					directory, legacyPath, backupPath, plan,
-					ServerConfigMigrationFiles.ReplacementObserver.NONE);
-			// 存档目录里此前没有拆分文件时，NeoForge 已把配置绑定到全局 config 目录，
-			// 只有这种情况才需要按存档覆盖规则重新加载；其余情况直接替换内存对象即可。
-			boolean needsReload = scope.isWorldScope() && loadedPathsDiverge(scope);
-			if (needsReload) reloadRequired = true;
-			else applyInMemory(plan, false);
-			LOGGER.info("服务端配置迁移完成（{}）：复制 {} 个旧值，保留 {} 个玩家改动，"
-							+ "{} 个无效值使用默认值，备份位于 {}",
-					eligibility.repeated() ? "整合包更新叠加" : "首次迁移",
-					plan.copiedValues(), plan.preservedValues(), plan.invalidValues(), backupPath);
-		} catch (IOException exception) {
-			applyInMemory(plan, scope.isWorldScope());
-			LOGGER.error("服务端配置磁盘迁移失败；本次会话仍使用旧配置值，旧文件保留供下次重试",
-					exception);
-		}
+				ServerConfigMigrationFiles.parse(legacyPath), eligibility.targets(), eligibility.guard());
+		ServerConfigMigrationFiles.commitFiles(directory, legacyPath, backupPath, plan,
+				ServerConfigMigrationFiles.ReplacementObserver.NONE);
+		LOGGER.info("服务端配置迁移完成（{}）：复制 {} 个旧值，保留 {} 个玩家改动，"
+					+ "{} 个无效值使用默认值，备份位于 {}",
+				eligibility.repeated() ? "整合包更新叠加" : "首次迁移",
+				plan.copiedValues(), plan.preservedValues(), plan.invalidValues(), backupPath);
 	}
 
 	/**
@@ -133,57 +175,6 @@ public final class ServerConfigMigrationService {
 		}
 		return new Eligibility(pristine, ServerConfigMigrationPlanner.OverwriteGuard.ALLOW_ALL,
 				false);
-	}
-
-	/** 服务端停止时清除世界级迁移状态，防止跨存档持有配置对象。 */
-	public static synchronized void reset() {
-		LOADED_CONFIGS.clear();
-		attempted = false;
-		reloadRequired = false;
-	}
-
-	/** 成功写入拆分文件后仅消费一次重载请求。 */
-	public static synchronized boolean consumeReloadRequired() {
-		boolean result = reloadRequired;
-		reloadRequired = false;
-		return result;
-	}
-
-	private static List<RuntimeTarget> runtimeTargets() {
-		return List.of(
-				new RuntimeTarget(
-						ModConfig.GAMEPLAY_SERVER_FILE_NAME,
-						ModConfig.GAMEPLAY_SERVER_SPEC,
-						LOADED_CONFIGS.get(ModConfig.GAMEPLAY_SERVER_SPEC)),
-				new RuntimeTarget(
-						ModConfig.MACHINES_SERVER_FILE_NAME,
-						ModConfig.MACHINES_SERVER_SPEC,
-						LOADED_CONFIGS.get(ModConfig.MACHINES_SERVER_SPEC)),
-				new RuntimeTarget(
-						ModConfig.CAPACITIES_SERVER_FILE_NAME,
-						ModConfig.CAPACITIES_SERVER_SPEC,
-						LOADED_CONFIGS.get(ModConfig.CAPACITIES_SERVER_SPEC)));
-	}
-
-	private static List<MigrationTarget> loadedMigrationTargets() {
-		try {
-			List<MigrationTarget> result = new ArrayList<>();
-			for (RuntimeTarget target : runtimeTargets()) {
-				if (target.config() == null) return null;
-				result.add(new MigrationTarget(
-						target.fileName(), target.spec(), target.config().getFullPath(),
-						target.config().getConfigData()));
-			}
-			return List.copyOf(result);
-		} catch (IllegalStateException exception) {
-			LOGGER.debug("客户端同步配置没有本地路径，跳过旧文件迁移");
-			return null;
-		}
-	}
-
-	private static Path serverConfigDirectory() {
-		var server = ServerLifecycleHooks.getCurrentServer();
-		return server == null ? null : server.getWorldPath(SERVER_CONFIG_DIRECTORY);
 	}
 
 	static MigrationScope findMigrationScope(
@@ -235,11 +226,17 @@ public final class ServerConfigMigrationService {
 
 	private static boolean isUsableTarget(MigrationTarget target) {
 		if (!Files.exists(target.path())) return true;
-		if (!Files.isRegularFile(target.path()) || !target.spec().isCorrect(target.current())) {
-			LOGGER.warn("新的拆分配置不是有效常规文件，将保留并跳过迁移：{}", target.path());
-			return false;
+		if (Files.isRegularFile(target.path())) {
+			// Forge 的 isCorrect 包含注释比较；缺少新版注释、追加新键都不代表用户数据损坏。
+			CommentedConfig probe = ConfigTraversal.detachedCopy(target.current());
+			boolean[] changedExisting = {false};
+			target.spec().correct(probe, (action, path, oldValue, newValue) -> {
+				if (action != CorrectionAction.ADD) changedExisting[0] = true;
+			});
+			if (!changedExisting[0]) return true;
 		}
-		return true;
+		LOGGER.warn("新的拆分配置不是有效常规文件，将保留并跳过迁移：{}", target.path());
+		return false;
 	}
 
 	private static boolean isPristine(MigrationTarget target) {
@@ -247,7 +244,7 @@ public final class ServerConfigMigrationService {
 		CommentedConfig current = target.current();
 		for (ForgeConfigSpec.ConfigValue<?> value : ConfigTraversal.configValues(target.spec())) {
 			Object configured = ConfigTraversal.readValue(value, current);
-			if (!Objects.deepEquals(configured, value.getDefault())) return false;
+			if (!ConfigTraversal.sameValue(configured, value.getDefault())) return false;
 		}
 		return true;
 	}
@@ -259,47 +256,8 @@ public final class ServerConfigMigrationService {
 				legacy, targets, ServerConfigMigrationPlanner.OverwriteGuard.ALLOW_ALL);
 	}
 
-	/** 已加载配置的实际路径与本次迁移目标是否不一致（NeoForge 绑定在全局 config 目录）。 */
-	private static boolean loadedPathsDiverge(MigrationScope scope) {
-		for (MigrationTarget target : scope.targets()) {
-			net.minecraftforge.fml.config.ModConfig config = LOADED_CONFIGS.get(target.spec());
-			if (config == null) return true;
-			try {
-				if (!samePath(config.getFullPath(), target.path())) return true;
-			} catch (IllegalStateException exception) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private static void applyInMemory(MigrationPlan plan, boolean force) {
-		for (PlannedTarget target : plan.targets()) {
-			net.minecraftforge.fml.config.ModConfig config = LOADED_CONFIGS.get(target.target().spec());
-			if (config == null) continue;
-			if (!force && !samePath(config.getFullPath(), target.target().path())) continue;
-			CommentedConfig loaded = config.getConfigData();
-			loaded.clear();
-			loaded.clearComments();
-			loaded.putAll(target.content());
-			loaded.putAllComments(target.content());
-			target.target().spec().afterReload();
-		}
-	}
-
 	private static boolean samePath(Path first, Path second) {
 		return first.toAbsolutePath().normalize().equals(second.toAbsolutePath().normalize());
-	}
-
-	record RuntimeTarget(
-			String fileName,
-			ForgeConfigSpec spec,
-			net.minecraftforge.fml.config.ModConfig config) {
-		RuntimeTarget {
-			Objects.requireNonNull(fileName, "fileName");
-			Objects.requireNonNull(spec, "spec");
-			Objects.requireNonNull(config, "config");
-		}
 	}
 
 	record MigrationTarget(
@@ -337,5 +295,8 @@ public final class ServerConfigMigrationService {
 			List<MigrationTarget> targets,
 			ServerConfigMigrationPlanner.OverwriteGuard guard,
 			boolean repeated) {
+	}
+
+	private record SplitFile(String name, ForgeConfigSpec spec) {
 	}
 }

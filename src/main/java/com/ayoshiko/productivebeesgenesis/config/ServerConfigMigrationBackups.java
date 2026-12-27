@@ -38,31 +38,28 @@ final class ServerConfigMigrationBackups {
 		return directory.resolve(ModConfig.LEGACY_SERVER_FILE_NAME + MIGRATED_BACKUP_SUFFIX);
 	}
 
-	/** 返回下一个空闲备份槽：{@code .migrated.bak}、{@code .migrated-2.bak}…… */
+	/** 只向最高编号之后追加，历史备份被手工清理后仍按真实顺序判定玩家改动。 */
 	static Path nextFreeBackup(Path directory) throws IOException {
-		Path primary = primaryBackup(directory);
-		if (!Files.exists(primary)) return primary;
-		for (int index = 2; index <= MAX_BACKUP_SLOTS; index++) {
-			Path candidate = numberedBackup(directory, index);
-			if (!Files.exists(candidate)) return candidate;
-		}
-		throw new IOException("旧配置备份槽位已用尽: " + directory);
+		int next = newestSlot(directory) + 1;
+		if (next > MAX_BACKUP_SLOTS) throw new IOException("旧配置备份槽位已用尽: " + directory);
+		return numberedBackup(directory, next);
 	}
 
 	/** 返回编号最大的既有备份（即上一次迁移使用的旧文件），没有备份时返回 null。 */
 	static Path newestBackup(Path directory) {
-		Path primary = primaryBackup(directory);
-		if (!Files.exists(primary)) return null;
-		Path newest = primary;
-		for (int index = 2; index <= MAX_BACKUP_SLOTS; index++) {
-			Path candidate = numberedBackup(directory, index);
-			if (!Files.exists(candidate)) break;
-			newest = candidate;
+		int index = newestSlot(directory);
+		return index == 0 ? null : numberedBackup(directory, index);
+	}
+
+	private static int newestSlot(Path directory) {
+		for (int index = MAX_BACKUP_SLOTS; index > 0; index--) {
+			if (Files.exists(numberedBackup(directory, index))) return index;
 		}
-		return newest;
+		return 0;
 	}
 
 	private static Path numberedBackup(Path directory, int index) {
+		if (index == 1) return primaryBackup(directory);
 		return directory.resolve(
 				ModConfig.LEGACY_SERVER_FILE_NAME + ".migrated-" + index + ".bak");
 	}
@@ -84,10 +81,11 @@ final class ServerConfigMigrationBackups {
 	static ServerConfigMigrationPlanner.OverwriteGuard playerEditGuard(
 			Path previousLegacy,
 			List<ServerConfigMigrationService.MigrationTarget> targets) {
-		if (previousLegacy == null || !Files.isRegularFile(previousLegacy)) {
+		if (previousLegacy == null || !Files.exists(previousLegacy)) {
 			return ServerConfigMigrationPlanner.OverwriteGuard.ALLOW_ALL;
 		}
 		try {
+			if (!Files.isRegularFile(previousLegacy)) throw new IOException("备份不是常规文件: " + previousLegacy);
 			CommentedConfig previous = ServerConfigMigrationFiles.parse(previousLegacy);
 			List<ServerConfigMigrationService.MigrationTarget> pristine = targets.stream()
 					.map(ServerConfigMigrationService::pristineTarget)

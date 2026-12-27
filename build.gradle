@@ -83,6 +83,7 @@ sourceSets {
                            'BeeProductivityGeneTest.java', 'ApiaryBatchUpgradeSnapshotTest.java',
                            'ConfigTranslationResourcesTest.java', 'ClientConfigMigrationServiceTest.java',
                            'ServerConfigMigrationServiceTest.java', 'ServerConfigMigrationBackupsTest.java',
+                           'FactoryTierConfigCompatibilityTest.java', 'FactoryTierConfigSnapshotTest.java',
                            'ModMetadataTest.java'] as Set
         java.srcDir sharedRoot.toFile()
         java.exclude { entry -> !entry.directory && entry.file.toPath().startsWith(sharedRoot)

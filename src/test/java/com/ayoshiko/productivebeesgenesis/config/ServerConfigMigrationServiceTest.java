@@ -1,7 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.config;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
-import net.neoforged.neoforge.common.ModConfigSpec;
+import net.minecraftforge.common.ForgeConfigSpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -371,21 +371,21 @@ class ServerConfigMigrationServiceTest {
 	}
 
 	private TestTargets createTargets() {
-		ModConfigSpec.Builder gameplayBuilder = new ModConfigSpec.Builder();
+		ForgeConfigSpec.Builder gameplayBuilder = new ForgeConfigSpec.Builder();
 		gameplayBuilder.defineEnum("balanceProfile", BalancePreset.BASIC);
 		gameplayBuilder.define("enabled", true);
 		gameplayBuilder.defineInRange("ratio", 0.5D, 0.0D, 1.0D);
 		gameplayBuilder.defineList(
-				"names", List.of("minecraft:bee"), () -> "", value -> value instanceof String);
+				"names", List.of("minecraft:bee"), value -> value instanceof String);
 		gameplayBuilder.push("balance");
 		gameplayBuilder.define("productivityUpgradeTiersExclusive", true);
 		gameplayBuilder.define("speedUpgradeTiersExclusive", true);
 		gameplayBuilder.define("centrifugeProductivityAffectsOutput", false);
 		gameplayBuilder.define("apiaryBeeGenesAffectWork", true);
 		gameplayBuilder.pop();
-		ModConfigSpec gameplaySpec = gameplayBuilder.build();
+		ForgeConfigSpec gameplaySpec = gameplayBuilder.build();
 
-		ModConfigSpec.Builder machinesBuilder = new ModConfigSpec.Builder();
+		ForgeConfigSpec.Builder machinesBuilder = new ForgeConfigSpec.Builder();
 		machinesBuilder.defineInRange("limit", 4, 1, 64);
 		machinesBuilder.defineInRange("energy", 100L, 1L, Long.MAX_VALUE);
 		defineLimit(machinesBuilder, "mek_apiary.pb_upgrade.productivityMaxCount", 4, 1, 64);
@@ -393,9 +393,9 @@ class ServerConfigMigrationServiceTest {
 		defineLimit(machinesBuilder, "mek_centrifuge.pb_upgrade.productivityMaxCount", 4, 1, 64);
 		defineLimit(machinesBuilder, "mek_centrifuge.pb_upgrade.timeMaxCount", 4, 1, 64);
 		defineLimit(machinesBuilder, "mek_centrifuge.me_upgrade.maxStackUpgrades", 8, 8, 32);
-		ModConfigSpec machinesSpec = machinesBuilder.build();
+		ForgeConfigSpec machinesSpec = machinesBuilder.build();
 
-		ModConfigSpec.Builder capacitiesBuilder = new ModConfigSpec.Builder();
+		ForgeConfigSpec.Builder capacitiesBuilder = new ForgeConfigSpec.Builder();
 		registerMatrix(capacitiesBuilder, "mek_centrifuge.stack_multiplier",
 				FactoryTierKey::centrifugeOutputStackDefault);
 		registerMatrix(capacitiesBuilder, "mek_centrifuge.input_stack_multiplier",
@@ -404,7 +404,7 @@ class ServerConfigMigrationServiceTest {
 				FactoryTierKey::centrifugeFluidTankDefault);
 		registerMatrix(capacitiesBuilder, "mek_apiary.stack_multiplier",
 				FactoryTierKey::apiaryOutputStackDefault);
-		ModConfigSpec capacitiesSpec = capacitiesBuilder.build();
+		ForgeConfigSpec capacitiesSpec = capacitiesBuilder.build();
 
 		List<ServerConfigMigrationService.MigrationTarget> targets = List.of(
 				target(ModConfig.GAMEPLAY_SERVER_FILE_NAME, gameplaySpec),
@@ -414,7 +414,7 @@ class ServerConfigMigrationServiceTest {
 	}
 
 	private ServerConfigMigrationService.MigrationTarget target(
-			String fileName, ModConfigSpec spec) {
+			String fileName, ForgeConfigSpec spec) {
 		CommentedConfig current = CommentedConfig.inMemory();
 		spec.correct(current);
 		return new ServerConfigMigrationService.MigrationTarget(
@@ -422,12 +422,12 @@ class ServerConfigMigrationServiceTest {
 	}
 
 	private static void defineLimit(
-			ModConfigSpec.Builder builder, String path, int value, int minimum, int maximum) {
+			ForgeConfigSpec.Builder builder, String path, int value, int minimum, int maximum) {
 		builder.defineInRange(List.of(path.split("\\.")), value, minimum, maximum);
 	}
 
 	private static void registerMatrix(
-			ModConfigSpec.Builder builder,
+			ForgeConfigSpec.Builder builder,
 			String path,
 			ToIntFunction<FactoryTierKey> defaults) {
 		String[] parts = path.split("\\.");
@@ -436,7 +436,7 @@ class ServerConfigMigrationServiceTest {
 		builder.pop(parts.length);
 	}
 
-	private static Set<String> configPaths(ModConfigSpec spec) {
+	private static Set<String> configPaths(ForgeConfigSpec spec) {
 		Set<String> paths = new LinkedHashSet<>();
 		collectConfigPaths(spec.getValues(), paths);
 		return paths;
@@ -447,7 +447,7 @@ class ServerConfigMigrationServiceTest {
 			Set<String> paths) {
 		for (com.electronwill.nightconfig.core.UnmodifiableConfig.Entry entry : config.entrySet()) {
 			Object value = entry.getValue();
-			if (value instanceof ModConfigSpec.ConfigValue<?> configValue) {
+			if (value instanceof ForgeConfigSpec.ConfigValue<?> configValue) {
 				paths.add(String.join(".", configValue.getPath()));
 			} else if (value instanceof com.electronwill.nightconfig.core.UnmodifiableConfig child) {
 				collectConfigPaths(child, paths);
