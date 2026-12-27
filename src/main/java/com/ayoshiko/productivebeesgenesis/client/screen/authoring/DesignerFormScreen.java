@@ -258,8 +258,8 @@ public abstract class DesignerFormScreen extends Screen {
 		return formLayout.creatingRows ? super.addWidget(widget) : super.addRenderableWidget(widget);
 	}
 
-	void slider(int x, int y, int w, double value, java.util.function.DoubleFunction<Component> label, java.util.function.DoubleConsumer changed) {
-		addRenderableWidget(new DesignerSlider(x, y, w, value, label, changed));
+	DesignerSlider slider(int x, int y, int w, double value, java.util.function.DoubleFunction<Component> label, java.util.function.DoubleConsumer changed) {
+		return addRenderableWidget(new DesignerSlider(x, y, w, value, label, changed));
 	}
 
 	protected Button primaryButton(int x, int y, int w, Component message, Runnable action) {

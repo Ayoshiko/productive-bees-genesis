@@ -31,6 +31,14 @@ final class DesignerSlider extends AbstractSliderButton {
 		changed.accept(value);
 	}
 
+	/** Update the knob and label after a drag on the entity, without firing the slider's edit callback. */
+	void syncValue(double next) {
+		if (value != next) {
+			value = next;
+			updateMessage();
+		}
+	}
+
 	@Override
 	public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
 		DesignerTheme.panel(graphics, "input", getX(), getY(), width, height);

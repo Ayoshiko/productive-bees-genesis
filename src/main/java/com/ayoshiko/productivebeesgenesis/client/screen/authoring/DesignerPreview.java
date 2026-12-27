@@ -36,6 +36,8 @@ final class DesignerPreview {
 	private String problem = "";
 	private float rotation = 140;
 	private float pitch = 18;
+	private DesignerSlider yawSlider;
+	private DesignerSlider pitchSlider;
 	private double sensitivity = DesignerPreferences.number("preview_sensitivity");
 
 	void update(JsonObject document) {
@@ -123,7 +125,18 @@ final class DesignerPreview {
 		}
 		if (bee == null || !problem.isBlank()) {
 			if (!problem.isBlank()) {
-				graphics.drawWordWrap(DesignerFonts.body(), DesignerFormScreen.statusMessage(problem), x + 8, y + 8, width - 16, DesignerTheme.colors().error());
+				Component message = DesignerFormScreen.statusMessage(problem);
+				int top = y + (compact ? 6 : 25);
+				DesignerTheme.scissor(graphics, x + 8, top, x + width - 8, y + height - 4);
+				try {
+					graphics.drawWordWrap(DesignerFonts.body(), message, x + 8, top, width - 16, DesignerTheme.colors().error());
+				} finally {
+					graphics.disableScissor();
+				}
+				if (mouseX >= x && mouseX < x + width && mouseY >= top && mouseY < y + height
+						&& DesignerFonts.body().wordWrapHeight(message, width - 16) > y + height - 4 - top) {
+					graphics.renderTooltip(DesignerFonts.body(), message, mouseX, mouseY);
+				}
 			}
 			return;
 		}
@@ -132,8 +145,9 @@ final class DesignerPreview {
 		if (displayHeight >= 16) {
 			DesignerTheme.scissor(graphics, x + 5, displayTop, x + width - 5, displayTop + displayHeight);
 			float size = bee instanceof ConfigurableBee configurable ? Math.max(0.01F, configurable.getSizeModifier()) : 1F;
-			float scale = compact ? Math.min(width - 12, displayHeight - 4) / size
-					: Math.min(width - 24, displayHeight - 12) * 0.72F / size;
+			// PB12 的翅膀和节日帽会超出实体碰撞箱，紧凑预览同样需要保留顶部空间。
+			float scale = Math.min(width - (compact ? 12 : 24), displayHeight - (compact ? 4 : 12)) * 0.70F / size;
+			float centerY = displayTop + displayHeight * (bee instanceof ConfigurableBee ? 0.59F : 0.54F);
 			float body = bee.yBodyRot;
 			float yaw = bee.getYRot();
 			float oldPitch = bee.getXRot();
@@ -147,7 +161,7 @@ final class DesignerPreview {
 				bee.yHeadRotO = rotation;
 				Quaternionf camera = new Quaternionf().rotateX(pitch * (float) Math.PI / 180);
 				Quaternionf orientation = new Quaternionf().rotateZ((float) Math.PI).mul(camera);
-				renderEntity(graphics, x + width / 2F, displayTop + displayHeight / 2F, scale, orientation, camera);
+				renderEntity(graphics, x + width / 2F, centerY, scale, orientation, camera);
 			} catch (RuntimeException failure) {
 				problem = "designer.error.preview_resource|" + beeId;
 				ProductiveBeesGenesis.LOGGER.warn("Bee preview {} failed in resource generation {}", beeId, resources, failure);
@@ -218,17 +232,19 @@ final class DesignerPreview {
 	}
 
 	void rotate(double dx, double dy) {
-		rotation = (rotation - (float) (dx * sensitivity) + 360) % 360;
+		rotation = net.minecraft.util.Mth.positiveModulo(rotation - (float) (dx * sensitivity), 360F);
 		pitch = Math.max(-65, Math.min(65, pitch - (float) (dy * sensitivity)));
+		if (yawSlider != null) yawSlider.syncValue(rotation / 360.0);
+		if (pitchSlider != null) pitchSlider.syncValue((pitch + 65) / 130.0);
 	}
 
 	void controls(DesignerFormScreen screen, int x, int y, int width, boolean horizontal) {
 		int cell = horizontal ? (width - 8) / 3 : width;
 		int stepX = horizontal ? cell + 4 : 0;
 		int stepY = horizontal ? 0 : 22;
-		screen.slider(x, y, cell, rotation / 360.0,
+		yawSlider = screen.slider(x, y, cell, rotation / 360.0,
 				value -> Component.translatable("designer.preview_yaw", Math.round(value * 360)), value -> rotation = (float) (value * 360));
-		screen.slider(x + stepX, y + stepY, cell, (pitch + 65) / 130.0,
+		pitchSlider = screen.slider(x + stepX, y + stepY, cell, (pitch + 65) / 130.0,
 				value -> Component.translatable("designer.preview_pitch", Math.round(value * 130 - 65)), value -> pitch = (float) (value * 130 - 65));
 		screen.slider(x + stepX * 2, y + stepY * 2, horizontal ? width - (cell + 4) * 2 : width, (sensitivity - 0.15) / 1.35,
 				value -> Component.translatable("designer.preview_sensitivity", Math.round((0.15 + value * 1.35) * 100)),
@@ -236,6 +252,8 @@ final class DesignerPreview {
 	}
 
 	void clear() {
+		yawSlider = null;
+		pitchSlider = null;
 		bee = null;
 		level = null;
 		resources = -1;

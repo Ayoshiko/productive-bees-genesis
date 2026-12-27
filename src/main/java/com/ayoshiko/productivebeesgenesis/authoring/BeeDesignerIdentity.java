@@ -171,31 +171,64 @@ public final class BeeDesignerIdentity {
 	}
 
 	public static CustomData migrateCustomData(CustomData value) {
-		if (!hasMigrations()) {
-			return value;
-		}
-		CompoundTag data = value.copyTag();
-		return migrateTags(data) ? CustomData.of(data) : value;
+		Map<String, String> current = index();
+		if (current.isEmpty() || !migrateTags(value.getUnsafe(), current, false)) return value;
+		CompoundTag copy = value.copyTag();
+		migrateTags(copy, current, true);
+		return new CustomData(copy);
 	}
 
-	private static boolean migrateTags(Tag value) {
+	/** Forge 物品读取时保留调用方的原始 NBT，写出时只修改 ItemStack.save 已经创建的副本。 */
+	public static CompoundTag migrateItemNbt(CompoundTag stack, boolean detached) {
+		if (!(stack.get("tag") instanceof CompoundTag data)) return stack;
+		Map<String, String> current = index();
+		if (current.isEmpty()) return stack;
+		String item = stack.getString("id");
+		if (!detached) {
+			if (!migrateItemData(item, data, current, false)) return stack;
+			stack = stack.copy();
+			data = stack.getCompound("tag");
+		}
+		migrateItemData(item, data, current, true);
+		return stack;
+	}
+
+	private static boolean migrateItemData(String item, CompoundTag data, Map<String, String> current, boolean update) {
+		// PB12 蜜脾和蜜脾块只写 EntityTag.type。其他模组同名的字段没有这项语义。
+		boolean changed = false;
+		if (data.get("EntityTag") instanceof CompoundTag entity && !entity.contains("id")
+				&& (item.equals("productivebees:configurable_honeycomb") || item.equals("productivebees:configurable_comb")
+				|| item.equals("productivebees:spawn_egg_configurable_bee"))) {
+			changed = migrateType(entity, current, update);
+		}
+		return migrateTags(data, current, update) || changed;
+	}
+
+	private static boolean migrateType(CompoundTag data, Map<String, String> current, boolean update) {
+		String next = current.get(data.getString("type"));
+		if (next == null) return false;
+		if (update) data.putString("type", next);
+		return true;
+	}
+
+	private static boolean migrateTags(Tag value, Map<String, String> current, boolean update) {
 		boolean changed = false;
 		if (value instanceof CompoundTag data) {
-			if (data.getString("id").equals("productivebees:configurable_bee")
-					|| data.getString("entity").equals("productivebees:configurable_bee")) {
-				String previous = data.getString("type");
-				String next = migrate(previous);
-				if (!previous.equals(next)) {
-					data.putString("type", next);
-					changed = true;
+			String id = data.getString("id");
+			if (id.equals("productivebees:configurable_bee") || data.getString("entity").equals("productivebees:configurable_bee")) {
+				changed = migrateType(data, current, update);
+			}
+			for (String key : data.getAllKeys()) {
+				Tag child = data.get(key);
+				if (child instanceof CompoundTag nested && key.equals("tag") && !id.isEmpty()) {
+					changed |= migrateItemData(id, nested, current, update);
+				} else if (child instanceof CompoundTag || child instanceof ListTag) {
+					changed |= migrateTags(child, current, update);
 				}
 			}
-			for (String key : Set.copyOf(data.getAllKeys())) {
-				changed |= migrateTags(data.get(key));
-			}
-		} else if (value instanceof ListTag list) {
+		} else if (value instanceof ListTag list && (list.getElementType() == Tag.TAG_COMPOUND || list.getElementType() == Tag.TAG_LIST)) {
 			for (Tag child : list) {
-				changed |= migrateTags(child);
+				changed |= migrateTags(child, current, update);
 			}
 		}
 		return changed;

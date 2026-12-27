@@ -2475,6 +2475,7 @@
   "designer.error.field_boolean": "%s doit valoir true ou false.",
   "designer.error.field_reference": "%s référence une ressource inconnue ou indisponible : %s.",
   "designer.error.invalid_bee_id": "ID d’abeille invalide. Utilisez espace_de_noms:id_abeille.",
+  "designer.error.invalid_project": "Projet de création d’abeilles invalide. Vérifiez la définition de l’abeille et les recettes, puis réessayez.",
   "designer.located": "Localisé : %s. Modifiez le champ surligné.",
   "designer.location_missing": "Ce problème concerne la déclaration avancée. Ouvrez son JSON pour l’examiner.",
   "designer.edit_bee_id": "Modifier l’ID exact de l’abeille",

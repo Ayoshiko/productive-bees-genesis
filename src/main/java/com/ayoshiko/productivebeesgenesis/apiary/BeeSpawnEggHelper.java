@@ -1,5 +1,6 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
+import com.ayoshiko.productivebeesgenesis.authoring.BeeDesignerIdentity;
 import cy.jdkdigital.productivebees.common.item.SpawnEgg;
 import cy.jdkdigital.productivebees.init.ModItems;
 import net.minecraft.nbt.CompoundTag;
@@ -7,7 +8,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.nbt.CompoundTag;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -66,7 +66,7 @@ public final class BeeSpawnEggHelper {
 			if (entityData == null) return null;
 			if (!tag.contains("type")) return null;
 
-			ResourceLocation configurableType = ResourceLocation.tryParse(tag.getString("type"));
+			ResourceLocation configurableType = BeeDesignerIdentity.migrate(ResourceLocation.tryParse(tag.getString("type")));
 			return configurableType == null
 					? null
 					: new BeeSpawnEggData(entityType, configurableType, configurableType);

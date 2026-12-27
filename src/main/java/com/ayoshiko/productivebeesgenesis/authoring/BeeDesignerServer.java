@@ -440,7 +440,9 @@ public final class BeeDesignerServer {
 			throw new IllegalStateException("Filter settings require the server thread");
 		}
 		State state = STATES.computeIfAbsent(server, State::new);
-		if (state.busy || state.stopped || state.publication.running()) {
+		// 第一次保存会创建 State 并启动发布日志核对。核对不读取过滤配置，
+		// 两者共用单线程文件队列，仍需排斥用户提交的发布、核对和其它配置写入。
+		if (state.busy || state.stopped || (state.publication.running() && !state.publication.initializing())) {
 			throw new IllegalStateException("designer.error.busy");
 		}
 		ModConfig.SERVER.myriadCreationsFilteredBeeTypes.set(List.copyOf(types));
@@ -453,6 +455,8 @@ public final class BeeDesignerServer {
 					if (state.stopped || STATES.get(server) != state) {
 						return;
 					}
+					// 启动核对可能先于保存结束，恢复在核对时排队的详情请求和界面状态。
+					publicationChanged(server, state);
 					if (failure != null) {
 						ProductiveBeesGenesis.LOGGER.error("Filter settings persistence needs inspection", failure);
 						completed.accept("designer.filter_save_unknown");

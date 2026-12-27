@@ -113,6 +113,9 @@ class ForgeConfigEditor extends Screen {
                 rebuildWidgets();
             }).bounds(leftX, y, leftWidth, 20).build();
             button.active = canEdit(SPECS[i]);
+            if (SPECS[i] == ModConfig.GAMEPLAY_SERVER_SPEC) {
+                button.setTooltip(tooltip(PREFIX + "gameplay.other"));
+            }
             addRenderableWidget(button);
             y += TAB_SPACING;
         }

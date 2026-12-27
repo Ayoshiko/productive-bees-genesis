@@ -89,6 +89,7 @@ final class PbIdentityPortSmoke {
             var repaired = new HashMap<>(broken);
             repaired.put(NEXT, original.get(OLD).copy());
             BeeReloadListener.INSTANCE.setData(repaired);
+            DesignerItemIdentityPortSmoke.verify(packed, OLD, NEXT, checks);
             tick(level, hive);
             verifyResident(hive, 0, MYRIAD, 17 + 2 * PERIOD);
             verifyResident(hive, 1, NEXT, 37 + PERIOD);

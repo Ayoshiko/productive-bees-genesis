@@ -2316,6 +2316,7 @@
   "designer.error.field_boolean": "%s 需要是“是／否”。",
   "designer.error.field_reference": "%s 引用了不存在或不可用的资源：%s。",
   "designer.error.invalid_bee_id": "蜂种 ID 格式无效，请使用 模组ID:蜂种ID。",
+  "designer.error.invalid_project": "蜜蜂设计器项目无效。请检查蜂种定义和配方后重试。",
   "designer.located": "已定位：%s。高亮区域可直接修改。",
   "designer.location_missing": "此问题属于高级声明，请打开相应 JSON 查看。",
   "designer.edit_bee_id": "精确编辑蜂种 ID",

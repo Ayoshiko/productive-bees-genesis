@@ -2316,6 +2316,7 @@
   "designer.error.field_boolean": "%s must be true or false.",
   "designer.error.field_reference": "%s references an unknown or unavailable resource: %s.",
   "designer.error.invalid_bee_id": "Invalid bee ID. Use namespace:bee_id.",
+  "designer.error.invalid_project": "Invalid Bee Designer project. Check the bee definition and recipes, then try again.",
   "designer.located": "Located: %s. Edit the highlighted field.",
   "designer.location_missing": "This issue belongs to the advanced declaration. Open its JSON to inspect it.",
   "designer.edit_bee_id": "Edit exact bee ID",
