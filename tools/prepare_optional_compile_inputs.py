@@ -3,9 +3,21 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+
+def check_compile_inputs(build, inputs):
+    # Only normal compilation must be reproducible on an empty CI runner. Local
+    # runtimeOnly smoke profiles deliberately use separate, opt-in dependencies.
+    required = set(re.findall(r'''(?m)^\s*compileOnly\s+fg\.deobf\(\s*['"]local:([^:'"]+):([^'"]+)['"]''', build))
+    provided = {(entry['artifact'], entry['version']) for entry in inputs}
+    if len(provided) != len(inputs) or len({entry['sha256'] for entry in inputs}) != len(inputs):
+        raise ValueError('Duplicate optional Forge compile input')
+    missing = required - provided
+    if missing:
+        raise ValueError('Missing pinned compile coordinates: ' + ', '.join(':'.join(pair) for pair in sorted(missing)))
 
 def stage(entry, data):
     artifact, version = entry["artifact"], entry["version"]
@@ -21,6 +33,7 @@ def stage(entry, data):
 
 def prepare(directories=(), download_missing=False):
     inputs = json.loads((ROOT / "tools/forge_optional_compile_inputs.json").read_text("utf-8"))
+    check_compile_inputs((ROOT / 'build.gradle').read_text('utf-8'), inputs)
     remaining = {entry["sha256"]: entry for entry in inputs}
     for directory in directories:
         for jar in directory.glob("*.jar"):
