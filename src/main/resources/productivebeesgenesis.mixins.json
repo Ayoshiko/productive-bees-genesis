@@ -61,6 +61,8 @@
     "AbstractUpgradeItemMixin",
     "PbUpgradeHandlerMixin",
     "RecipeJsonCaptureMixin",
+    "recipe.KubeJsRecipeSourceMixin",
+    "recipe.MbdRecipeTypeMixin",
     "mek.ResourceForgeCapabilityMixin",
     "beehive.ResourceArsSourceMixin",
     "beehive.ResourceChunkSaveMixin",

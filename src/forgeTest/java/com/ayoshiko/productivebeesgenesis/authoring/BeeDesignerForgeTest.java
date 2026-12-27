@@ -290,6 +290,77 @@ class BeeDesignerForgeTest {
 	}
 
 	@Test
+	void mbdSizedEggKeepsEntityIdentityAndAmountWithoutChangingInputMatching() {
+		var raw = json("""
+				{"type":"mbd2:press", "duration":20,
+				 "inputs":{"item":[{"content":{"type":"mbd2:sized","count":1,"ingredient":{
+				   "type":"forge:partial_nbt","item":"productivebees:configurable_honeycomb","nbt":"{EntityTag:{type:'review:amber'}}"}}}]},
+				 "outputs":{"item":[{"content":{"type":"mbd2:sized","count":2,"ingredient":{
+				   "type":"forge:nbt","item":"productivebees:spawn_egg_configurable_bee",
+				   "nbt":"{EntityTag:{type:'review:amber',id:'productivebees:configurable_bee',age:42L},note:1b}"}}}]}}
+				""");
+		var before = raw.deepCopy();
+		var project = BeeDesignerForgeData.portableRecipe(raw);
+		var entries = BeeDesignerMachineRecipes.entries(project);
+		var input = entries.get(0).value();
+		assertFalse(input.get("strict").getAsBoolean());
+		assertEquals(BEE, input.getAsJsonObject("components").get("productivebees:bee_type").getAsString());
+		var identity = BeeDesignerEggs.normalize(BeeDesignerMachineRecipes.itemIdentity(entries.get(1)));
+		assertEquals(BEE, identity.getAsJsonObject("components").getAsJsonObject("minecraft:entity_data").get("type").getAsString());
+		var output = BeeDesignerForgeData.nativeRecipe(project).getAsJsonObject("outputs").getAsJsonArray("item")
+				.get(0).getAsJsonObject().getAsJsonObject("content");
+		assertEquals(2, output.get("count").getAsInt());
+		var original = raw.getAsJsonObject("outputs").getAsJsonArray("item").get(0).getAsJsonObject().getAsJsonObject("content");
+		assertEquals(ForgeItemStackCodec.tag(original.getAsJsonObject("ingredient").get("nbt")),
+				ForgeItemStackCodec.tag(output.getAsJsonObject("ingredient").get("nbt")));
+		assertEquals(before, raw);
+	}
+
+	@Test
+	void mbdOutputCombKeepsThePortableBeeTypeMatcher() {
+		var raw = json("""
+				{"type":"mbd2:press","duration":20,"outputs":{"item":[{"content":{"type":"mbd2:sized","count":3,
+				 "ingredient":{"type":"forge:nbt","item":"productivebees:configurable_honeycomb",
+				 "nbt":"{EntityTag:{type:'review:amber'},foreign:9L}"}}}]}}
+				""");
+		var portable = BeeDesignerForgeData.portableRecipe(raw);
+		var components = BeeDesignerMachineRecipes.entries(portable).get(0).value().getAsJsonObject("components");
+		assertTrue(components.has("productivebees:bee_type"));
+		assertFalse(components.has("minecraft:entity_data"));
+		assertEquals(BEE, components.get("productivebees:bee_type").getAsString());
+		var restored = BeeDesignerForgeData.nativeRecipe(portable).getAsJsonObject("outputs").getAsJsonArray("item")
+				.get(0).getAsJsonObject().getAsJsonObject("content");
+		assertEquals(3, restored.get("count").getAsInt());
+		assertEquals(9L, ForgeItemStackCodec.tag(restored.getAsJsonObject("ingredient").get("nbt")).getLong("foreign"));
+	}
+
+	@Test
+	void mbdChemicalFamiliesRoundTripSeparatelyWhileOrderAndQuantitiesWithinEachFamilyRemainStrict() {
+		var recipe = json("""
+				{"type":"mbd2:press","duration":20,"inputs":{"mek_chemical":[
+				 {"content":{"gas":"mekanism:hydrogen","amount":4000000000}},
+				 {"content":{"slurry":"mekanism:dirty_iron","amount":9}},
+				 {"content":{"pigment":"mekanism:red","amount":17}},
+				 {"content":{"infuse_type":"mekanism:carbon","amount":23}},
+				 {"content":{"gas":"mekanism:oxygen","amount":2}}]}}
+				""");
+		var exported = BeeDesignerForgeData.nativeRecipe(recipe);
+		var inputs = exported.getAsJsonObject("inputs");
+		assertEquals(Set.of("mek_gas", "mek_slurry", "mek_infuse", "mek_pigment"), inputs.keySet());
+		var gas = inputs.getAsJsonArray("mek_gas");
+		assertEquals(4000000000L, gas.get(0).getAsJsonObject().getAsJsonObject("content").get("amount").getAsLong());
+		var portable = BeeDesignerForgeData.portableRecipe(exported);
+		BeeDesignerMachineRuntime.validateRoundTrip(recipe, portable, null);
+		gas.add(gas.remove(0));
+		assertThrows(IllegalArgumentException.class, () -> BeeDesignerMachineRuntime.validateRoundTrip(recipe,
+				BeeDesignerForgeData.portableRecipe(exported), null));
+		gas.add(gas.remove(0));
+		gas.get(0).getAsJsonObject().getAsJsonObject("content").addProperty("amount", 1);
+		assertThrows(IllegalArgumentException.class, () -> BeeDesignerMachineRuntime.validateRoundTrip(recipe,
+				BeeDesignerForgeData.portableRecipe(exported), null));
+	}
+
+	@Test
 	void installationIsReadOnlyUntilCommitAndRefusesChangedTargets() throws IOException {
 		String path = "kubejs/" + LANGUAGE;
 		write(root.resolve(path), "{\"unrelated\":\"keep\"}");

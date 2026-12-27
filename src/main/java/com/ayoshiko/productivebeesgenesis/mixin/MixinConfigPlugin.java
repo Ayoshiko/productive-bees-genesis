@@ -317,6 +317,8 @@ public class MixinConfigPlugin implements IMixinConfigPlugin {
 		String simpleName = simpleClassName(mixinClassName);
         if (simpleName.equals("BlockTypeDescriptionAccessor")) return isModLoaded("mekanism");
         if(simpleName.equals("UselessPbRecipeAdapterMixin"))return isModLoaded("useless_mod");
+		if (simpleName.equals("KubeJsRecipeSourceMixin")) return isModLoaded("kubejs");
+		if (simpleName.equals("MbdRecipeTypeMixin")) return isModLoaded("mbd2");
 		if (simpleName.equals("DesignerRecipeUnificationMixin")) {
 			return isModLoaded("almostunified");
 		}

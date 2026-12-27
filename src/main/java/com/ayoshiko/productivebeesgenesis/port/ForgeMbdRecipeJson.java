@@ -10,8 +10,9 @@ import java.util.Map;
 /** JSON boundary for the Multiblocked2 1.20.1 recipe serializer. */
 final class ForgeMbdRecipeJson {
     private static final String SIZED = "mbd2:sized";
-    private static final Map<String, String> CHEMICAL_FIELDS = Map.of(
-            "mek_gas", "gas", "mek_infuse", "infuse_type", "mek_pigment", "pigment", "mek_slurry", "slurry");
+    private static final List<Map.Entry<String, String>> CHEMICAL_FIELDS = List.of(
+            Map.entry("mek_gas", "gas"), Map.entry("mek_infuse", "infuse_type"),
+            Map.entry("mek_pigment", "pigment"), Map.entry("mek_slurry", "slurry"));
 
     private ForgeMbdRecipeJson() {
     }
@@ -22,7 +23,9 @@ final class ForgeMbdRecipeJson {
             for (JsonElement value : entries(groups, "item")) {
                 JsonObject entry = value.getAsJsonObject();
                 if (entry.get("content") instanceof JsonObject content) {
-                    entry.add("content", item(content, toNative));
+                    var converted = item(content, toNative);
+                    if (!toNative && direction.equals("outputs")) restoreOutputEntity(converted);
+                    entry.add("content", converted);
                 }
             }
             for (JsonElement value : entries(groups, "fluid")) {
@@ -35,25 +38,39 @@ final class ForgeMbdRecipeJson {
                 for (JsonElement value : entries(groups, "mek_chemical")) {
                     JsonObject entry = value.getAsJsonObject();
                     JsonObject content = entry.getAsJsonObject("content");
-                    String capability = CHEMICAL_FIELDS.entrySet().stream()
-                            .filter(pair -> content.has(pair.getValue())).map(Map.Entry::getKey).findFirst()
-                            .orElseThrow(() -> new IllegalArgumentException("Unsupported MBD2 chemical"));
-                    content.add("type", content.remove(CHEMICAL_FIELDS.get(capability)));
-                    append(groups, capability, entry);
+                    var matches = CHEMICAL_FIELDS.stream().filter(pair -> content.has(pair.getValue())).toList();
+                    if (matches.size() != 1) throw new IllegalArgumentException("Expected one MBD2 chemical family");
+                    var pair = matches.get(0);
+                    content.add("type", content.remove(pair.getValue()));
+                    append(groups, pair.getKey(), entry);
                 }
                 groups.remove("mek_chemical");
             } else {
-                for (String capability : CHEMICAL_FIELDS.keySet()) {
-                    for (JsonElement value : entries(groups, capability)) {
+                for (var pair : CHEMICAL_FIELDS) {
+                    for (JsonElement value : entries(groups, pair.getKey())) {
                         JsonObject entry = value.getAsJsonObject();
                         JsonObject content = entry.getAsJsonObject("content");
-                        content.add(CHEMICAL_FIELDS.get(capability), content.remove("type"));
+                        content.add(pair.getValue(), content.remove("type"));
                         append(groups, "mek_chemical", entry);
                     }
-                    groups.remove(capability);
+                    groups.remove(pair.getKey());
                 }
             }
         }
+    }
+
+    // MBD2 serializes both sides as ingredients. An egg output needs the complete EntityTag,
+    // while an input comb still uses the portable bee_type matcher. Keep numeric NBT types via SNBT.
+    private static void restoreOutputEntity(JsonObject material) {
+        JsonElement item = material.has("items") ? material.get("items") : material.get("item");
+        if (item == null || !item.isJsonPrimitive() || !"productivebees:spawn_egg_configurable_bee".equals(item.getAsString())) return;
+        if (!(material.get("components") instanceof JsonObject components) || !components.has("productivebees:bee_type")) return;
+        var nbt = ForgeItemStackCodec.components(components);
+        components.remove("productivebees:bee_type");
+        components.remove("minecraft:custom_data");
+        components.addProperty("minecraft:entity_data", nbt.getCompound("EntityTag").toString());
+        nbt.remove("EntityTag");
+        if (!nbt.isEmpty()) components.addProperty("minecraft:custom_data", nbt.toString());
     }
 
     private static JsonObject item(JsonObject content, boolean toNative) {

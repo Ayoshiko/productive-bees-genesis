@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.latvian.mods.kubejs.event.EventJS;
+import dev.latvian.mods.rhino.util.HideFromJS;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.List;
@@ -12,20 +13,19 @@ import java.util.Map;
 /**
 	 * 蜜蜂配方注册事件
 	 * <br/>
-	 * 在 KubeJS 配方加载阶段（beforeRecipeLoading）触发，允许整合包作者通过脚本
+	 * 在 KubeJS 6 服务端数据包准备阶段触发，允许整合包作者通过脚本
 	 * 动态添加 ProductiveBees 的蜜蜂相关配方：
 	 * <ul>
 	 *   <li>繁殖配方（bee_breeding）— 两只亲代蜜蜂繁殖出子代</li>
 	 *   <li>钓鱼配方（bee_fishing）— 在特定群系钓鱼获得蜜蜂</li>
 	 *   <li>转化配方（bee_conversion）— 用物品将源蜜蜂转化为目标蜜蜂</li>
 	 *   <li>生成配方（bee_spawning）— 在特定群系的蜂巢中生成蜜蜂</li>
-	 *   <li>离心机配方（centrifuge）— 离心蜂蜜comb获得产物</li>
-	 *   <li>蜂箱产出配方（advanced_beehive）— 蜜蜂在蜂箱中产出comb</li>
+	 *   <li>离心机配方（centrifuge）— 离心蜜脾获得产物</li>
+	 *   <li>蜂箱产出配方（advanced_beehive）— 蜜蜂在蜂箱中产出蜜脾</li>
 	 *   <li>mek_data 合成配方（mekanism:mek_data）— Mekanism 数据合成</li>
 	 * </ul>
 	 * <p>
-	 * 原理：通过 {@link KubeJSPlugin#beforeRecipeLoading} 钩子获取原版配方 JSON 映射，
-	 * 将脚本构建的配方 JSON 直接注入该映射，由 RecipeManager 统一解析。
+	 * 显式群系列表先生成原生标签，配方在当前代际的 Forge 条件与标签可用后解析。
 	 * <p>
 	 * 用法示例（server_scripts）：
 	 * <pre>{@code
@@ -34,7 +34,7 @@ import java.util.Map;
 	 * // Bee Designer's managed custom entries retain their own parameters; the Myriad master switch still applies.
 	 * MyriadBeeEvents.register(event => {
 	 *     // 繁殖配方
-	 *     event.addBreeding('mymod:custom_breeding', 'productivebees:iron_bee', 'productivebees:gold_bee',
+	 *     event.addBreeding('mymod:custom_breeding', 'productivebees:iron', 'productivebees:gold',
 	 * 'productivebees:myriadcreations')
 	 *
 	 *     // 钓鱼配方（群系列表或标签）
@@ -61,8 +61,8 @@ import java.util.Map;
 	 * ['productivebees:configurable_honeycomb|1.0'])
 	 *
 	 *     // mek_data 合成配方
-	 *     event.addMekData('mymod:custom_mek_data', ['ABC', 'DEF', 'GHI'], {A: 'minecraft:iron_ingot', B:
-	 * 'minecraft:gold_ingot'}, 'mymod:custom_item')
+	 *     event.addMekData('mymod:custom_mek_data', ['AB'], {A: 'minecraft:iron_ingot', B:
+	 * 'minecraft:gold_ingot'}, 'minecraft:gold_nugget')
 	 * })
 	 * }</pre>
 	 */
@@ -72,7 +72,7 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	private final java.util.Set<ResourceLocation> removed;
 
 	/**
-	 * @param recipeJsons 原版配方 JSON 映射（来自 beforeRecipeLoading 钩子）
+	 * @param recipeJsons 当前重载的待添加配方
 	 */
 	public MyriadBeeRegisterEventJS(Map<ResourceLocation, JsonElement> recipeJsons) {
 		this(recipeJsons, new java.util.HashSet<>());
@@ -90,7 +90,7 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	 * 添加蜜蜂繁殖配方（默认死亡概率 0）
 	 *
 	 * @param id       配方 ID（如 "mymod:custom_breeding"）
-	 * @param parent1  亲代 1 蜜蜂类型（如 "productivebees:iron_bee"）
+	 * @param parent1  亲代 1 蜜蜂类型（如 "productivebees:iron"）
 	 * @param parent2  亲代 2 蜜蜂类型
 	 * @param offspring 子代蜜蜂类型
 	 */
@@ -99,20 +99,22 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	}
 
 	/**
-	 * 添加蜜蜂繁殖配方（指定死亡概率）
+	 * 保留旧脚本的带死亡概率重载
 	 *
-	 * @param deathChance 繁殖后亲代死亡概率（0~1）
+	 * @param deathChance PB12 没有亲代死亡字段，仅接受 0
 	 */
 	public void addBreeding(String id, String parent1, String parent2, String offspring, float deathChance) {
 		requireNonEmpty(parent1, "parent1");
 		requireNonEmpty(parent2, "parent2");
 		requireNonEmpty(offspring, "offspring");
+		if (deathChance != 0) throw new IllegalArgumentException("Productive Bees 12 does not support parentDeathChance");
 		JsonObject json = new JsonObject();
 		json.addProperty("type", "productivebees:bee_breeding");
 		json.addProperty("parent1", parent1);
 		json.addProperty("parent2", parent2);
-		json.addProperty("offspring", offspring);
-		json.addProperty("parentDeathChance", deathChance);
+		JsonArray children = new JsonArray();
+		children.add(offspring);
+		json.add("offspring", children);
 		putRecipe(id, json);
 	}
 
@@ -131,7 +133,8 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 		JsonObject json = new JsonObject();
 		json.addProperty("type", "productivebees:bee_fishing");
 		json.addProperty("bee", bee);
-		json.add("biomes", MyriadBeeJsonSerializer.toJsonElement(biomes));
+		json.add("biomes", MyriadBeeJsonSerializer.biomeNames(biomes));
+		MyriadBeeJsonSerializer.validateProbability(chance);
 		json.addProperty("chance", chance);
 		putRecipe(id, json);
 	}
@@ -155,7 +158,7 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 		json.addProperty("type", "productivebees:bee_conversion");
 		json.addProperty("source", source);
 		json.addProperty("result", result);
-		json.addProperty("chance", chance);
+		json.addProperty("chance", MyriadBeeJsonSerializer.percentage(chance));
 		JsonObject itemJson = new JsonObject();
 		itemJson.addProperty("item", item);
 		json.add("item", itemJson);
@@ -163,6 +166,22 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	}
 
 	// ==================== 生成配方 ====================
+
+	/** Rhino 2001 会将字符串同时视作 String 和 List 的候选，脚本端只暴露一个明确的入口。 */
+	public void addSpawning(String id, String nest, Object output, Object biomes) {
+		if (output instanceof CharSequence text) {
+			addSpawning(id, nest, text.toString(), biomes);
+		} else if (output instanceof List<?> list) {
+			var bees = new java.util.ArrayList<String>(list.size());
+			for (Object value : list) {
+				if (!(value instanceof CharSequence text)) throw new IllegalArgumentException("Expected a bee ID: " + value);
+				bees.add(text.toString());
+			}
+			addSpawning(id, nest, bees, biomes);
+		} else {
+			throw new IllegalArgumentException("Expected a bee ID or a list of bee IDs");
+		}
+	}
 
 	/**
 	 * 添加蜜蜂生成配方（单个产物蜜蜂）
@@ -172,19 +191,10 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	 * @param output   生成的蜜蜂类型
 	 * @param biomes   群系规格，支持 String（标签或单个群系）或 List&lt;String&gt;
 	 */
+	@HideFromJS
 	public void addSpawning(String id, String nest, String output, Object biomes) {
-		requireNonEmpty(nest, "nest");
 		requireNonEmpty(output, "output");
-		JsonObject json = new JsonObject();
-		json.addProperty("type", "productivebees:bee_spawning");
-		JsonObject ingredient = new JsonObject();
-		ingredient.addProperty("item", nest);
-		json.add("ingredient", ingredient);
-		JsonArray results = new JsonArray();
-		results.add(output);
-		json.add("results", results);
-		json.add("biomes", MyriadBeeJsonSerializer.toJsonElement(biomes));
-		putRecipe(id, json);
+		addSpawning(id, nest, List.of(output), biomes);
 	}
 
 	/**
@@ -192,8 +202,10 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	 *
 	 * @param outputs  生成的蜜蜂类型列表
 	 */
+	@HideFromJS
 	public void addSpawning(String id, String nest, List<String> outputs, Object biomes) {
 		requireNonEmpty(nest, "nest");
+		if (outputs.isEmpty()) throw new IllegalArgumentException("Expected at least one spawning result");
 		JsonObject json = new JsonObject();
 		json.addProperty("type", "productivebees:bee_spawning");
 		JsonObject ingredient = new JsonObject();
@@ -201,10 +213,20 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 		json.add("ingredient", ingredient);
 		JsonArray results = new JsonArray();
 		for (String output : outputs) {
-			results.add(output);
+			requireNonEmpty(output, "output");
+			var bee = new JsonObject();
+			bee.addProperty("bee", output);
+			results.add(bee);
 		}
 		json.add("results", results);
-		json.add("biomes", MyriadBeeJsonSerializer.toJsonElement(biomes));
+		if (!"any".equals(biomes)) {
+			var names = MyriadBeeJsonSerializer.biomeNames(biomes);
+			if (names.size() == 1 && names.get(0).getAsString().startsWith("#")) {
+				json.add("biomes", names.get(0));
+			} else if (!names.isEmpty()) {
+				json.add("biomes", names);
+			}
+		}
 		putRecipe(id, json);
 	}
 
@@ -238,10 +260,8 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 		JsonObject json = new JsonObject();
 		json.addProperty("type", "productivebees:centrifuge");
 
-		// ingredient 使用 PB 的 component 类型，绑定蜜蜂类型到 configurable_honeycomb
-		JsonObject ingredient = new JsonObject();
-		ingredient = MyriadBeeJsonSerializer.beeTypeIngredient("productivebees:configurable_honeycomb", input);
-		json.add("ingredient", ingredient);
+		// Forge 1.20.1 使用严格 NBT 匹配蜜脾上的 EntityTag.type。
+		json.add("ingredient", MyriadBeeJsonSerializer.beeTypeIngredient("productivebees:configurable_honeycomb", input));
 
 		// outputs 数组，每个产出根据 # 前缀决定 tag 或 item
 		JsonArray outputsArr = new JsonArray();
@@ -272,7 +292,7 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	 * @param id      配方 ID
 	 * @param beeType 蜜蜂类型 ID（如 "productivebees:myriadcreations"）
 	 * @param results 产出列表，每个格式 "item|chance"，chance 可省略默认 1.0。
-	 *                若产出物品名包含 "configurable_honeycomb" 则自动附加 bee_type 组件
+	 *                PB 可配置蜜脾自动附加 EntityTag.type
 	 */
 	public void addBeeProduce(String id, String beeType, List<String> results) {
 		requireNonEmpty(beeType, "beeType");
@@ -321,7 +341,7 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 			JsonObject ingredient = new JsonObject();
 			String val = entry.getValue();
 			if (val.startsWith("#")) {
-				ingredient.addProperty("tag", val.substring(1));
+				ingredient.addProperty("tag", MyriadBeeJsonSerializer.tagId(val));
 			} else {
 				ingredient.addProperty("item", val);
 			}
@@ -349,7 +369,7 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 		if (id == null || id.isBlank()) {
 			throw new IllegalArgumentException("配方 ID 不能为空");
 		}
-		ResourceLocation key = new ResourceLocation(id);
+		ResourceLocation key = ResourceLocation.parse(id);
 		recipeJsons.remove(key);
 		removed.add(key);
 	}
@@ -360,17 +380,17 @@ public class MyriadBeeRegisterEventJS extends EventJS {
 	 * 将配方 JSON 放入配方映射
 	 */
 	private void putRecipe(String id, JsonObject json) {
-		// v9-Problem3 修复：KubeJS 公共方法输入验证 — id 非空检查
+		// 所有配方都要求有效 ID
 		if (id == null || id.isBlank()) {
 			throw new IllegalArgumentException("配方 ID 不能为空");
 		}
-		ResourceLocation key = new ResourceLocation(id);
+		ResourceLocation key = ResourceLocation.parse(id);
 		removed.remove(key);
 		recipeJsons.put(key, json);
 	}
 
 	/**
-	 * v9-Problem3 修复：验证字符串参数非空非空白
+	 * 拒绝空参数
 	 */
 	private static void requireNonEmpty(String value, String paramName) {
 		if (value == null || value.isBlank()) {

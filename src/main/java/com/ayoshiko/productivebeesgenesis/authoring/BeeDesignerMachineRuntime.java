@@ -246,6 +246,12 @@ public final class BeeDesignerMachineRuntime {
 			for (boolean input : List.of(true, false)) {
 				var originals = before.stream().filter(entry -> entry.kind().equals(kind) && entry.input() == input).toList();
 				var restored = after.stream().filter(entry -> entry.kind().equals(kind) && entry.input() == input).toList();
+				if (host == Host.MBD2 && kind.equals("chemical")) {
+					// MBD2 1.20.1 将四个注册表拆入独立能力。仅同一能力内的顺序具有实际含义。
+					var byFamily = java.util.Comparator.comparing(BeeDesignerMachineRuntime::chemicalFamily);
+					originals = originals.stream().sorted(byFamily).toList();
+					restored = restored.stream().sorted(byFamily).toList();
+				}
 				if (originals.size() != restored.size()) {
 					throw new IllegalArgumentException("Machine codec changed " + kind + " direction or count");
 				}
@@ -296,6 +302,11 @@ public final class BeeDesignerMachineRuntime {
 				}
 			}
 		}
+	}
+
+	private static String chemicalFamily(BeeDesignerMachineRecipes.Entry entry) {
+		return List.of("gas", "infuse_type", "pigment", "slurry").stream().filter(entry.value()::has).findFirst()
+				.orElseThrow(() -> new IllegalArgumentException("Unknown MBD2 chemical family"));
 	}
 
 	private static long amount(BeeDesignerMachineRecipes.Entry entry) {

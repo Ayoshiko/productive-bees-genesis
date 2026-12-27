@@ -47,4 +47,11 @@ public abstract class RecipeJsonCaptureMixin implements ForgeRecipeCodecs.Source
         JsonObject source = genesis$recipeSources.get(recipe);
         return source == null ? null : source.deepCopy();
     }
+
+    @Override
+    public void productivebeesgenesis$replaceRecipeSources(Map<Recipe<?>, JsonObject> sources) {
+        // KubeJS cancels apply at HEAD. Clear the old generation even if its injection ran first.
+        genesis$recipeSources.clear();
+        sources.forEach((recipe, json) -> genesis$recipeSources.put(recipe, json.deepCopy()));
+    }
 }

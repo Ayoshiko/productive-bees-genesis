@@ -1,37 +1,22 @@
 package com.ayoshiko.productivebeesgenesis.compat.kubejs;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
-import com.ayoshiko.productivebeesgenesis.util.PBConstants;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import net.minecraft.resources.ResourceLocation;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.function.Function;
 
-/**
-	 * KubeJS 蜜蜂配方注册事件的 JSON 序列化工具类
-	 * <br/>
-	 * 负责将脚本传入的字符串/列表参数转换为 Productive Bees 配方 JSON 结构：
-	 * <ul>
-	 *   <li>{@link #parseChancedOutput(String)} — 离心机产出（item|chance 或 #tag|chance）</li>
-	 *   <li>{@link #parseBeeProduceResult(String, String)} — 蜂箱产出（item|chance，configurable_honeycomb 自动附加
-	 * bee_type 组件）</li>
-	 *   <li>{@link #toJsonElement(Object)} — 群系规格转 JSON（字符串或列表）</li>
-	 * </ul>
-	 * <p>
-	 * <b>异常处理</b>：解析概率值失败时捕获 {@link NumberFormatException}，使用默认值 1.0 并记录 WARN 日志，
-	 * 避免单个错误概率值导致整体配方解析崩溃（v5 M-13 修复）。
-	 * <p>
-	 * <b>线程语义</b>：所有方法为纯函数式工具方法，无共享可变状态，线程安全。
-	 */
+/** KubeJS 6 脚本与 Productive Bees 12 的配方 JSON 转换。 */
 public final class MyriadBeeJsonSerializer {
 
-	/**
-	 * 私有构造函数，工具类不允许实例化
-	 */
 	private MyriadBeeJsonSerializer() {
 	}
+
 	public static JsonObject beeTypeIngredient(String itemId, String beeType) {
 		JsonObject item = new JsonObject();
 		item.addProperty("type", "forge:nbt");
@@ -43,8 +28,59 @@ public final class MyriadBeeJsonSerializer {
 		item.add("nbt", nbt);
 		return item;
 	}
-	private static int percentage(double probability) {
-		return Double.isFinite(probability) ? (int) Math.round(Math.max(0, Math.min(1, probability)) * 100) : 100;
+
+	static void validateProbability(double probability) {
+		if (!Double.isFinite(probability) || probability < 0 || probability > 1) {
+			throw new IllegalArgumentException("Probability must be a finite value in [0, 1]");
+		}
+	}
+
+	static int percentage(double probability) {
+		validateProbability(probability);
+		return (int) Math.round(probability * 100);
+	}
+
+	static JsonArray biomeNames(Object biomes) {
+		if (biomes == null) throw new IllegalArgumentException("Expected a biome ID, tag or list");
+		var values = biomes instanceof List<?> list ? list : List.of(biomes);
+		var names = new LinkedHashSet<String>();
+		for (Object value : values) names.add(biomeName(value));
+		JsonArray result = new JsonArray();
+		names.forEach(result::add);
+		return result;
+	}
+
+	/** PB12 比较的是完整群系 ID。标签从本轮 Forge 重载读取，不使用上一次发布的注册表。 */
+	static JsonArray fishingBiomes(JsonArray biomes, Function<ResourceLocation, List<String>> tagMembers) {
+		var names = new LinkedHashSet<String>();
+		for (JsonElement value : biomes) {
+			String text = value.getAsString();
+			if (text.startsWith("#")) {
+				var members = tagMembers.apply(ResourceLocation.parse(text.substring(1)));
+				if (members.isEmpty()) throw new IllegalArgumentException("Empty or missing fishing biome tag " + text);
+				names.addAll(members);
+			} else {
+				names.add(text);
+			}
+		}
+		JsonArray result = new JsonArray();
+		names.forEach(result::add);
+		return result;
+	}
+
+	static String biomeName(Object value) {
+		if (!(value instanceof CharSequence sequence) || sequence.toString().isBlank()) {
+			throw new IllegalArgumentException("Expected a biome ID or tag: " + value);
+		}
+		String text = sequence.toString();
+		if (!text.startsWith("#")) return ResourceLocation.parse(text).toString();
+		return "#" + tagId(text);
+	}
+
+	static String tagId(String text) {
+		if (text.length() == 1) throw new IllegalArgumentException("Empty tag");
+		String id = text.startsWith("#c:") ? "forge:" + text.substring(3) : text.substring(1);
+		return ResourceLocation.parse(id).toString();
 	}
 
 	/**
@@ -55,7 +91,7 @@ public final class MyriadBeeJsonSerializer {
 	 *   <li>String — 标签（"#minecraft:is_ocean"）或单个群系 ID（"minecraft:ocean"）</li>
 	 *   <li>List&lt;?&gt; — 群系 ID 列表，转为 JSON 数组</li>
 	 * </ul>
-	 * Biome.LIST_CODEC 接受字符串（标签）或数组（群系列表）两种格式。
+	 * 保留此通用转换供已有调用者使用。注册事件另按 PB12 各种配方的不同格式转换。
 	 *
 	 * @param biomes 群系规格，支持 String 或 List&lt;?&gt;
 	 * @return 转换后的 JSON 元素（JsonPrimitive 或 JsonArray）
@@ -75,85 +111,42 @@ public final class MyriadBeeJsonSerializer {
 		return new JsonPrimitive(String.valueOf(biomes));
 	}
 
-	/**
-	 * 解析离心机产出字符串为 ChancedOutput JSON
-	 * <br/>
-	 * 格式："item|chance" 或 "#tag|chance"，chance 可省略默认 1.0。
-	 * 以 # 开头解析为 tag，否则解析为 item。
-	 * <p>
-	 * v5 M-13 修复：当 chance 解析失败时捕获 {@link NumberFormatException}，
-	 * 使用默认值 1.0 并记录 WARN 日志，避免整体解析崩溃。
-	 *
-	 * @param output 产出字符串，格式 "item|chance" 或 "#tag|chance"
-	 * @return ChancedOutput JSON 对象，包含 item 和 chance 字段
-	 */
+	/** 离心机物品产出，支持 item|chance 和 #tag|chance。 */
 	public static JsonObject parseChancedOutput(String output) {
-		String[] parts = output.split("\\|");
-		String itemId = parts[0].trim();
-		double chance;
-		if (parts.length > 1) {
-			try {
-				chance = Double.parseDouble(parts[1].trim());
-			} catch (NumberFormatException e) {
-				// 使用模组专属 logger 记录 WARN，避免错误概率值导致整体解析崩溃
-				ProductiveBeesGenesis.LOGGER.warn("无效的概率值: {}，使用默认值 1.0", parts[1], e);
-				chance = 1.0;
-			}
-		} else {
-			chance = 1.0;
-		}
-
-		JsonObject outputJson = new JsonObject();
-		JsonObject itemJson = new JsonObject();
-		if (itemId.startsWith("#")) {
-			itemJson.addProperty("tag", itemId.substring(1));
-		} else {
-			itemJson.addProperty("item", itemId);
-		}
-		outputJson.add("item", itemJson);
-		outputJson.addProperty("chance", percentage(chance));
-		return outputJson;
+		return itemOutput(output, null);
 	}
 
-	/**
-	 * 解析蜂箱产出字符串为 result JSON
-	 * <br/>
-	 * 格式："item|chance"，chance 可省略默认 1.0。
-	 * 若物品名包含 "configurable_honeycomb" 则自动附加 bee_type 组件，
-	 * 因为 configurable_honeycomb 需要蜜蜂类型组件才能正确识别。
-	 * <p>
-	 * v5 M-13 修复：当 chance 解析失败时捕获 {@link NumberFormatException}，
-	 * 使用默认值 1.0 并记录 WARN 日志，避免整体解析崩溃。
-	 *
-	 * @param result  产出字符串，格式 "item|chance"
-	 * @param beeType 蜜蜂类型 ID（用于 configurable_honeycomb 的 bee_type 组件）
-	 * @return result JSON 对象，包含 item 和 chance 字段
-	 */
+	/** 蜂箱产出。仅 PB 可配置蜜脾使用 EntityTag.type 区分不同蜂种。 */
 	public static JsonObject parseBeeProduceResult(String result, String beeType) {
-		String[] parts = result.split("\\|");
+		return itemOutput(result, beeType);
+	}
+
+	private static JsonObject itemOutput(String output, String beeType) {
+		String[] parts = output.split("\\|", -1);
 		String itemId = parts[0].trim();
-		double chance;
-		if (parts.length > 1) {
+		if (itemId.isEmpty() || parts.length > 2) throw new IllegalArgumentException("Expected item|chance: " + output);
+		double chance = 1.0;
+		if (parts.length == 2 && !parts[1].isBlank()) {
 			try {
 				chance = Double.parseDouble(parts[1].trim());
 			} catch (NumberFormatException e) {
-				// 使用模组专属 logger 记录 WARN，避免错误概率值导致整体解析崩溃
-				ProductiveBeesGenesis.LOGGER.warn("无效的概率值: {}，使用默认值 1.0", parts[1], e);
-				chance = 1.0;
+				// 保留已有脚本对非数字文本的警告和默认值。数值越界仍明确拒绝。
+				ProductiveBeesGenesis.LOGGER.warn("无效的概率值 {}，使用默认值 1.0", parts[1]);
 			}
-		} else {
-			chance = 1.0;
 		}
 
 		JsonObject resultJson = new JsonObject();
 		JsonObject itemJson = new JsonObject();
-		itemJson.addProperty("item", itemId);
-		// configurable_honeycomb 需要 bee_type 组件才能正确关联蜜蜂类型
-		if (itemId.contains("configurable_honeycomb")) {
+		if (itemId.startsWith("#")) {
+			itemJson.addProperty("tag", tagId(itemId));
+		} else if (beeType != null && itemId.equals("productivebees:configurable_honeycomb")) {
 			itemJson = beeTypeIngredient(itemId, beeType);
+		} else {
+			itemJson.addProperty("item", itemId);
 		}
 		resultJson.add("item", itemJson);
-		resultJson.addProperty("chance", percentage(chance));
+		// PB12 对离心和蜂箱物品采用 nextInt(100) <= chance，0% 的原生阈值为 -1。
+		resultJson.addProperty("chance", percentage(chance) - 1);
 		return resultJson;
 	}
 }

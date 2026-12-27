@@ -10,6 +10,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeManager;
 
+import java.util.Map;
+
 /** Forge 1.20 recipe JSON captured from the serializer that produced the active instance. */
 public final class ForgeRecipeCodecs {
     private static final ResourceLocation VALIDATION_ID = new ResourceLocation(ProductiveBeesGenesis.MOD_ID, "designer_validation");
@@ -19,6 +21,12 @@ public final class ForgeRecipeCodecs {
 
     public interface Sources {
         JsonObject productivebeesgenesis$recipeSource(Recipe<?> recipe);
+        void productivebeesgenesis$replaceRecipeSources(Map<Recipe<?>, JsonObject> sources);
+    }
+
+    /** Implemented only on KubeJS 6's RecipeJS when that optional integration is installed. */
+    public interface CreatedRecipe {
+        Recipe<?> productivebeesgenesis$createdRecipe();
     }
 
     public static JsonObject source(RecipeManager manager, Recipe<?> recipe) {
