@@ -60,8 +60,13 @@ public final class MekCentrifugeFactoryHelper {
 
 	/** 父构造已装配库存，处理器赋值后只绑定一次，槽准入直接复用稳定所有者。 */
 	public static void bindSettlements(PbRecipeContext context, PbRecipeProcessor processor) {
+		if (context instanceof MachineInventoryNbt.Owner owner && context instanceof TileEntityMekanism tile) {
+			for (IInventorySlot slot : tile.getInventorySlots(null)) {
+				if (slot instanceof EnergyInventorySlot) MachineInventoryNbt.guardSlot(owner, slot);
+			}
+		}
 		for (int lane = 0; lane < context.processes(); lane++) {
-			bindInputSettlement(lane, context.inputSlot(lane), processor);
+			bindInputSettlement(context, lane, context.inputSlot(lane), processor);
 			bindOutputSettlement(context, lane, 0, context.primaryOutputSlot(lane), processor);
 			IInventorySlot secondary = context.secondaryOutputSlot(lane);
 			if (secondary != null) bindOutputSettlement(context, lane, 1, secondary, processor);
@@ -74,19 +79,19 @@ public final class MekCentrifugeFactoryHelper {
 			PbRecipeProcessor processor) {
 		TieredInputSlot tiered = (TieredInputSlot) slot;
 		tiered.productivebeesgenesis$setOutputExtractionAllowed(() ->
-				!OutputCustody.of(context).localOutputBlocked()
+				!MachineInventoryNbt.blocked(context) && !OutputCustody.of(context).localOutputBlocked()
 						&& !OutputCustody.of(context).localItemBlocked(lane * 3 + slotIndex)
 						&& !Ae2OutputLedger.blocks(context, lane, slotIndex)
 						&& (slotIndex != 0 || !processor.smeltingOutputLocked(lane)));
 		tiered.productivebeesgenesis$setOutputInsertionAllowed(() ->
-				!Ae2OutputLedger.blocks(context, lane, slotIndex)
+				!MachineInventoryNbt.blocked(context) && !Ae2OutputLedger.blocks(context, lane, slotIndex)
 						&& (slotIndex != 0 || !processor.smeltingOutputLocked(lane)));
 	}
 
 	/** 已付熔炼余量仍拥有原输入；普通菜单及自动化仅隔离这一车道。 */
-	private static void bindInputSettlement(int lane, IInventorySlot slot, PbRecipeProcessor processor) {
+	private static void bindInputSettlement(PbRecipeContext context, int lane, IInventorySlot slot, PbRecipeProcessor processor) {
 		TieredInputSlot tiered = (TieredInputSlot) slot;
-		BooleanSupplier allowed = () -> !processor.smeltingInputLocked(lane);
+		BooleanSupplier allowed = () -> !MachineInventoryNbt.blocked(context) && !processor.smeltingInputLocked(lane);
 		tiered.productivebeesgenesis$setOutputInsertionAllowed(allowed);
 		tiered.productivebeesgenesis$setOutputExtractionAllowed(allowed);
 	}

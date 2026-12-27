@@ -1526,6 +1526,7 @@
   "block.productivebeesgenesis.infinitycreation_comb_block": "Bloc de rayon Infinity Creation",
   "command.productivebeesgenesis.output.failed": "Récupération impossible : %s",
   "command.productivebeesgenesis.output.input": "Entrée en attente de vérification : requête %s, phase/emplacement %s, reste connu %s, offre non résolue %s, objet %s",
+  "command.productivebeesgenesis.output.inventory": "Inventaire invérifiable. Le traitement est suspendu et les données d’origine sont conservées. Rétablissez les mods manquants et rechargez le monde. En cas de conflit, sauvegardez le monde et vérifiez hors ligne les entrées Items et les anciens emplacements drop_*.",
   "command.productivebeesgenesis.output.input_filter": "Impossible de lire la configuration du filtre d’entrée. Les données d’origine sont conservées et les nouveaux prélèvements sont suspendus. Restaurez les dépendances, puis utilisez /pbgoutput <pos> retry-data ; la configuration endommagée doit d’abord être réparée.",
   "command.productivebeesgenesis.output.production": "Production en attente de vérification : requête %s, phase %s, motif %s",
   "command.productivebeesgenesis.output.status": "Rétention de sortie : requête %s, quantité non résolue %s, cible %s, motif %s",

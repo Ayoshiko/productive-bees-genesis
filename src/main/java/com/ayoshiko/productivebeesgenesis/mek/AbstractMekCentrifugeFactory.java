@@ -62,8 +62,15 @@ import java.util.function.BooleanSupplier;
 public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemFactory<ItemStackToItemStackRecipe>
 		implements ItemRecipeLookupHandler<ItemStackToItemStackRecipe>, IFactoryPbDelegateAccess,
 		IAe2InputHost, IAe2OutputHostBase, IPbUpgradeProvider, UpgradeableBlockEntity, IMekCentrifugePbUpgradeHost,
-		com.ayoshiko.productivebeesgenesis.ICustomDataPersistable, IMultiFluidTankHost {
-	@Override public boolean canFunction() { return mekanism.common.util.MekanismUtils.canFunction(this); }
+		MachineInventoryNbt.Owner, com.ayoshiko.productivebeesgenesis.ICustomDataPersistable, IMultiFluidTankHost {
+	private final MachineInventoryNbt machineInventory = new MachineInventoryNbt();
+
+	@Override
+	public MachineInventoryNbt machineInventory() {
+		return machineInventory;
+	}
+
+	@Override public boolean canFunction() { return !MachineInventoryNbt.blocked(this) && mekanism.common.util.MekanismUtils.canFunction(this); }
 
 
 	@Override
@@ -172,6 +179,7 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 
 	/** 同时查找SMELTING和PB CentrifugeRecipe，带缓存避免高频探测重复查配方 */
 	public boolean isItemValidForSlot(@NotNull ItemStack stack) {
+		if (MachineInventoryNbt.blocked(this)) return false;
 		return CentrifugeFactoryCommonLogic.isItemValidForSlot(level, stack, validInputCache, pbProcessor, getRecipeType(),
 			MekCentrifugeFactoryHelper.isSmeltingCompatEnabled(this));
 	}
@@ -179,6 +187,7 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 	/** 同isItemValidForSlot，带缓存 */
 	@Override
 	public boolean isValidInputItem(@NotNull ItemStack stack) {
+		if (MachineInventoryNbt.blocked(this)) return false;
 		return CentrifugeFactoryCommonLogic.isItemValidForSlot(level, stack, validInputCache, pbProcessor, getRecipeType(),
 			MekCentrifugeFactoryHelper.isSmeltingCompatEnabled(this));
 	}
@@ -304,16 +313,19 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 
 	/** JDTE 累计钩子（委托 AbstractMekCentrifugeFactoryJdteSupport） */
 	public void productivebeesgenesis$accumulateAcceleratedTicks(int ticks) {
+		if (machineInventory.blocked()) return;
 		AbstractMekCentrifugeFactoryJdteSupport.accumulateAcceleratedTicks(this, ticks);
 	}
 
 	/** JDTE flush (implementation moved to {@link AbstractMekCentrifugeFactoryJdteSupport#flushAcceleratedTicks}). */
 	public void productivebeesgenesis$flushAcceleratedTicks() {
+		if (machineInventory.blocked()) return;
 		AbstractMekCentrifugeFactoryJdteSupport.flushAcceleratedTicks(this, inputSlots, () -> portSuperOnUpdateServer());
 	}
 
 	@Override protected void onUpdateServer() { portOnUpdateServer(); }
 	protected boolean portOnUpdateServer() {
+		if (machineInventory.blocked()) return false;
 		boolean sendUpdatePacket = FactoryUpgradeStateHelper.onUpdateServer(this, inputSlots, this::portSuperOnUpdateServer);
 
         soundHandler.maybePlayWorkSound(getActive());
@@ -388,7 +400,7 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 	public void loadAdditional(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
 		CentrifugeFactoryCommonLogic.loadAdditional(nbt,
 			provider, pbProcessor, pbUpgradeDelegate, productivebeesgenesis$ae2LifecycleHandler, this, fluidOutputHolder,
-			() -> super.load(nbt));
+			() -> machineInventory.load(this, nbt, super::load));
 	}
 
 	// ===== AE2 网格节点生命周期 =====
@@ -470,7 +482,7 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 
 	@Override
 	public boolean productivebeesgenesis$canUpgradeProduction() {
-		return !pbProcessor.hasUnresolvedWork() && !pbUpgradeDelegate.hasUnresolvedData()
+		return !machineInventory.blocked() && !pbProcessor.hasUnresolvedWork() && !pbUpgradeDelegate.hasUnresolvedData()
 				&& getOrphanedMultiFluidTanksNbt() == null
 				&& !(fluidOutputHolder instanceof com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder multi
 				&& multi.hasUnresolvedSavedData());
@@ -478,7 +490,7 @@ public abstract class AbstractMekCentrifugeFactory extends TileEntityItemToItemF
 
 	@Override
 	public boolean hasUnresolvedInput() {
-		return productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
+		return machineInventory.blocked() || productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
 				|| pbUpgradeDelegate.hasUnresolvedData() || getOrphanedMultiFluidTanksNbt() != null
 				|| fluidOutputHolder instanceof com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder multi
 				&& multi.hasUnresolvedSavedData();

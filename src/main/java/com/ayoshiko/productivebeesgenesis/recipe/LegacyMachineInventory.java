@@ -1,39 +1,23 @@
 package com.ayoshiko.productivebeesgenesis.recipe;
 
-import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
-import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeNbtKeys;
-import com.ayoshiko.productivebeesgenesis.mek.MekSavedSlot;
+import com.ayoshiko.productivebeesgenesis.mek.MachineInventoryNbt;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
-import com.ayoshiko.productivebeesgenesis.mek.TileEntityMekCentrifuge;
-import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
-import mekanism.api.DataHandlerUtils;
 import mekanism.api.NBTConstants;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.inventory.slot.EnergyInventorySlot;
 import mekanism.common.tile.base.TileEntityMekanism;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.EntityBlock;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.function.IntFunction;
 
 /** Uses each target tile's real slot layout without attaching it to a level. */
 final class LegacyMachineInventory {
-    private static final String OUTPUTS = MekCentrifugeNbtKeys.NBT_KEY_DROP_OUTPUT_SLOTS;
-    private static final String ENERGY = MekCentrifugeNbtKeys.NBT_KEY_DROP_ENERGY_SLOT;
-    private static final String INPUT = MekCentrifugeNbtKeys.NBT_KEY_DROP_INPUT_SLOT;
-    private static final String CAGE_IN = "productivebeesgenesis_drop_cage_in_slot";
-    private static final String CAGE_OUT = "productivebeesgenesis_drop_cage_out_slot";
-    private static final String GENE_TREAT = "productivebeesgenesis_drop_gene_treat_slot";
-    private static final Set<String> DROP_KEYS = Set.of(OUTPUTS, ENERGY, INPUT, CAGE_IN, CAGE_OUT, GENE_TREAT);
-
     private LegacyMachineInventory() {
     }
 
@@ -50,72 +34,15 @@ final class LegacyMachineInventory {
             return item.getTag() != null && item.getTag().contains("BlockEntityTag") ? null : tile;
         }
         if (tile == null) return null;
-        boolean nativeInventory = data.contains(NBTConstants.ITEMS);
-        if (nativeInventory && !readNative(tile, data)) return null;
-        if (DROP_KEYS.stream().anyMatch(data::contains) && !readDropSlots(tile, data, nativeInventory)) return null;
+        ItemStack[] inventory = MachineInventoryNbt.decode(tile, data);
+        if (inventory == null) return null;
+        MachineInventoryNbt.apply(tile, inventory);
         return tile;
     }
 
-    private static boolean readNative(TileEntityMekanism tile, CompoundTag data) {
-        if (!(data.get(NBTConstants.ITEMS) instanceof ListTag entries)
-                || !entries.isEmpty() && entries.getElementType() != Tag.TAG_COMPOUND) return false;
-
-        // MEK silently skips out-of-range slots and overwrites duplicate indices on world load.
-        // A crafting preview must reject either case before the original item can be consumed.
-        var slots = tile.getInventorySlots(null);
-        boolean[] occupied = new boolean[slots.size()];
-        for (Tag entry : entries) {
-            CompoundTag record = (CompoundTag) entry;
-            int index = MekSavedSlot.index(record);
-            if (index < 0 || index >= slots.size() || occupied[index]) return false;
-            occupied[index] = true;
-            ItemStack stack = MekSavedSlot.readItem(record);
-            if (stack == null) return false;
-            ((BasicInventorySlotAccessor) slots.get(index)).productivebeesgenesis$setStackUnchecked(stack);
-        }
-        return true;
-    }
-
-    /** Older saveCustomDataForItem snapshots used purpose-specific slots, sometimes alongside Mekanism Items. */
-    private static boolean readDropSlots(TileEntityMekanism tile, CompoundTag data, boolean nativeInventory) {
-        List<? extends IInventorySlot> outputs;
-        if (tile instanceof TileEntityMekApiary hive) {
-            if (data.contains(INPUT) || !readDrop(data.get(CAGE_IN), hive.getCageInSlot(), nativeInventory)
-                    || !readDrop(data.get(CAGE_OUT), hive.getCageOutSlot(), nativeInventory)
-                    || !readDrop(data.get(GENE_TREAT), hive.getGeneTreatSlot(), nativeInventory)
-                    || !readDrop(data.get(ENERGY), hive.getEnergySlot(), nativeInventory)) return false;
-            outputs = hive.getOutputSlots();
-        } else if (tile instanceof TileEntityMekCentrifuge centrifuge) {
-            if (data.contains(CAGE_IN) || data.contains(CAGE_OUT) || data.contains(GENE_TREAT)
-                    || !readDrop(data.get(INPUT), centrifuge.inputSlot(0), nativeInventory)) return false;
-            var energy = tile.getInventorySlots(null).stream().filter(EnergyInventorySlot.class::isInstance).findFirst();
-            if (energy.isEmpty() || !readDrop(data.get(ENERGY), energy.get(), nativeInventory)) return false;
-            outputs = List.of(centrifuge.primaryOutputSlot(0), centrifuge.secondaryOutputSlot(0), centrifuge.tertiaryOutputSlot(0));
-        } else {
-            return false;
-        }
-        if (!data.contains(OUTPUTS)) return true;
-        if (!(data.get(OUTPUTS) instanceof ListTag saved) || saved.size() > outputs.size()) return false;
-        for (int index = 0; index < saved.size(); index++) {
-            if (!readDrop(saved.get(index), outputs.get(index), nativeInventory)) return false;
-        }
-        return true;
-    }
-
-    private static boolean readDrop(Tag raw, IInventorySlot destination, boolean nativeInventory) {
-        if (raw == null) return true;
-        if (!(raw instanceof CompoundTag saved)) return false;
-        var stack = saved.isEmpty() ? ItemStack.EMPTY : MekSavedSlot.readItem(saved);
-        if (stack == null) return false;
-        if (nativeInventory) return ItemStack.matches(destination.getStack(), stack);
-        ((BasicInventorySlotAccessor) destination).productivebeesgenesis$setStackUnchecked(stack);
-        return true;
-    }
-
-    /** The new slot layout is now authoritative. An old positional copy would overwrite it on placement. */
     static void removeTransferredDropSlots(ItemStack result) {
         CompoundTag data = result.getTagElement("BlockEntityTag");
-        if (data != null) DROP_KEYS.forEach(data::remove);
+        if (data != null) MachineInventoryNbt.removeDrops(data);
     }
 
     static List<IInventorySlot> read(ItemStack item) {
@@ -129,7 +56,7 @@ final class LegacyMachineInventory {
     }
 
     static void write(ItemStack item, List<IInventorySlot> slots) {
-        item.getOrCreateTagElement("BlockEntityTag").put(NBTConstants.ITEMS, DataHandlerUtils.writeContainers(slots));
+        item.getOrCreateTagElement("BlockEntityTag").put(NBTConstants.ITEMS, MachineInventoryNbt.encode(slots));
     }
 
     static boolean transferCentrifuge(List<ItemStack> inputs, ItemStack result) {

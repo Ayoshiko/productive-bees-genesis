@@ -3,6 +3,7 @@ package com.ayoshiko.productivebeesgenesis.logistics;
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
 import com.ayoshiko.productivebeesgenesis.apiary.ApiaryOutputDiagnostics;
 import com.ayoshiko.productivebeesgenesis.apiary.TileEntityMekApiary;
+import com.ayoshiko.productivebeesgenesis.mek.MachineInventoryNbt;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.IAe2InputHost;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost;
 import com.ayoshiko.productivebeesgenesis.resource.ResourceOutputStatus;
@@ -131,6 +132,9 @@ public final class OutputRecoveryCommands {
                     host.productivebeesgenesis$getAe2StateHolder().getOutputLedger().retryDecode();
                     tile.setChanged();
                 }
+            }
+            if (MachineInventoryNbt.blocked(tile)) {
+                source.sendSuccess(() -> Component.translatable("command.productivebeesgenesis.output.inventory"), false);
             }
             for (OutputCustody record : custody.requests()) {
                 source.sendSuccess(() -> Component.translatable("command.productivebeesgenesis.output.status",

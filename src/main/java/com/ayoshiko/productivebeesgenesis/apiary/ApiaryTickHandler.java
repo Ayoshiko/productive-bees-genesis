@@ -196,7 +196,7 @@ class ApiaryTickHandler {
 	}
 
 	private boolean recoveryBlocksTick() {
-		if (tile.upgradeRecovery().blocked()) return true;
+		if (tile.machineInventory().blocked() || tile.upgradeRecovery().blocked()) return true;
 		// 本代已核验过的冲突只隔离蜂蜜，允许物品交付和不产蜜的蜂槽继续工作。
 		if (!tile.hasInvalidFluidData() || !tile.getOutputBuffer().fluidRecoveryDue()) return false;
 		// 共用主刻和加速入口的门控。只恢复原文，不领取生产额度或触发新的交接。

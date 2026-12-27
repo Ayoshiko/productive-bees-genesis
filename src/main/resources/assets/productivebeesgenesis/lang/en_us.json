@@ -1013,6 +1013,7 @@
   "command.productivebeesgenesis.output.resources": "Extended resources: %s; binding state %s, ME state %s, reference %s",
   "command.productivebeesgenesis.output.failed": "Cannot recover: %s",
   "command.productivebeesgenesis.output.input": "Input awaiting review: request %s, phase/slot %s, known remainder %s, unresolved offer %s, item %s",
+  "command.productivebeesgenesis.output.inventory": "Machine inventory could not be verified. Processing is paused and the original data is preserved. Restore missing mods and reload the world. If copies conflict, back up the world and reconcile Items and the legacy drop_* slots offline.",
   "command.productivebeesgenesis.output.input_filter": "Input filter configuration could not be read. Original data is retained and new input pulls are paused. Restore dependencies, then use /pbgoutput <pos> retry-data; damaged configuration must be repaired first.",
   "command.productivebeesgenesis.resource.retired": "Empty account safely retired; old references are invalid.",
   "command.productivebeesgenesis.resource.capacity": "World accounts: %s/%s; removed accounts with no assets may be safely retired.",

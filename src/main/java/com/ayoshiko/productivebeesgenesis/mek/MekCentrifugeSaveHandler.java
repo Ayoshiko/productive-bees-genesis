@@ -13,7 +13,6 @@ import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.capabilities.holder.fluid.IFluidTankHolder;
 import mekanism.common.inventory.container.MekanismContainer;
 import mekanism.common.inventory.container.sync.SyncableInt;
-import mekanism.common.inventory.slot.BasicInventorySlot;
 import mekanism.common.tile.component.ITileComponent;
 import mekanism.common.tile.interfaces.IRedstoneControl.RedstoneControl;
 import mekanism.common.upgrade.IUpgradeData;
@@ -143,8 +142,6 @@ class MekCentrifugeSaveHandler {
 		ae2Handler.getStateHolder().loadPendingItems(nbt);
 		// 修复 v14：反序列化基础离心机单流体槽（DRY：复用 deserializeFluidTank）
 		deserializeFluidTank(nbt);
-		// 模块 3 Bug 1：反序列化输出槽/输入槽/能量槽（冗余备份，向后兼容：旧存档无此键时跳过）
-		deserializeDropSlots(nbt, provider);
 		load(nbt, provider);
 		MekCentrifugeEnergyScaling.normalizeCapacity(tile);
 	}
@@ -171,7 +168,9 @@ class MekCentrifugeSaveHandler {
 		}
 		writeHeldFluid(nbt);
 		// 模块 3 Bug 1：序列化输出槽/输入槽/能量槽到自定义 NBT 键（冗余备份）
+		for (var component : tile.getComponents()) component.write(nbt);
 		serializeDropSlots(nbt, provider);
+		tile.machineInventory().save(tile, nbt);
 		BlockEntity.addEntityType(nbt, tile.getType());
 		return nbt;
 	}
@@ -209,44 +208,6 @@ class MekCentrifugeSaveHandler {
 		// 能量槽
 		nbt.put(MekCentrifugeNbtKeys.NBT_KEY_DROP_ENERGY_SLOT,
 				tile.accessor().productivebeesgenesis$getEnergySlot().serializeNBT());
-	}
-
-	/**
-	 * 反序列化输出槽/输入槽/能量槽从自定义 NBT 键
-	 * <br/>
-	 * 模块 3 Bug 1：从冗余备份 NBT 恢复槽位内容。
-	 * 向后兼容：旧存档（无此键）时跳过，不抛 NPE。
-	 * <p>
-	 * 注意：此方法会覆盖 MEK 标准 loadAdditional 已恢复的槽位内容。
-	 * 由于冗余备份与 BLOCK_ENTITY_DATA 在同一时刻写入（saveCustomDataForItem），
-	 * 数据源一致，覆盖不会导致状态不一致。
-	 *
-	 * @param nbt      源 NBT
-	 * @param provider 注册表访问器
-	 */
-	private void deserializeDropSlots(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
-		// 输出槽列表（主+副1+副2）
-		if (nbt.contains(MekCentrifugeNbtKeys.NBT_KEY_DROP_OUTPUT_SLOTS, Tag.TAG_LIST)) {
-			ListTag outputList = nbt.getList(MekCentrifugeNbtKeys.NBT_KEY_DROP_OUTPUT_SLOTS, Tag.TAG_COMPOUND);
-			BasicInventorySlot[] outputSlots = {
-					tile.accessor().productivebeesgenesis$getOutputSlot(),
-					tile.slotManager().getSecondaryOutputSlot(),
-					tile.slotManager().getTertiaryOutputSlot()
-			};
-			for (int i = 0; i < outputList.size() && i < outputSlots.length; i++) {
-				outputSlots[i].deserializeNBT(outputList.getCompound(i));
-			}
-		}
-		// 输入槽
-		if (nbt.contains(MekCentrifugeNbtKeys.NBT_KEY_DROP_INPUT_SLOT, Tag.TAG_COMPOUND)) {
-			tile.accessor().productivebeesgenesis$getInputSlot().deserializeNBT(
-					nbt.getCompound(MekCentrifugeNbtKeys.NBT_KEY_DROP_INPUT_SLOT));
-		}
-		// 能量槽
-		if (nbt.contains(MekCentrifugeNbtKeys.NBT_KEY_DROP_ENERGY_SLOT, Tag.TAG_COMPOUND)) {
-			tile.accessor().productivebeesgenesis$getEnergySlot().deserializeNBT(
-					nbt.getCompound(MekCentrifugeNbtKeys.NBT_KEY_DROP_ENERGY_SLOT));
-		}
 	}
 
 	// ===== 单流体槽序列化（DRY） =====

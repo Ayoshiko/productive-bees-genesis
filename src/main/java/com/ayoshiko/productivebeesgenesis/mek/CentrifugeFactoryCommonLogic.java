@@ -23,6 +23,7 @@ import com.ayoshiko.productivebeesgenesis.util.InputOutputCompatibilityCache;
 import com.ayoshiko.productivebeesgenesis.util.InputValidationCache;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
+import mekanism.api.NBTConstants;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
@@ -206,6 +207,9 @@ public final class CentrifugeFactoryCommonLogic {
 			@NotNull MekAe2LifecycleHandler ae2LifecycleHandler, @NotNull IAe2OutputHostBase factory,
 			@Nullable IFluidTankHolder fluidOutputHolder, @NotNull Runnable superSave) {
 		superSave.run();
+		if (factory instanceof MachineInventoryNbt.Owner owner && factory instanceof TileEntityMekanism tile) {
+			owner.machineInventory().save(tile, nbt);
+		}
 		pbProcessor.saveAdditional(nbt, provider);
 		pbUpgradeDelegate.save(nbt, provider);
 		ae2LifecycleHandler.saveNodeNBT(factory, nbt);
@@ -235,6 +239,11 @@ public final class CentrifugeFactoryCommonLogic {
 		ae2StateHolder.savePerTileState(nbt);
 		ae2StateHolder.savePendingItems(nbt);
 		writeFluidInventory(nbt, provider, factory, fluidOutputHolder);
+		if (factory instanceof MachineInventoryNbt.Owner owner && factory instanceof TileEntityMekanism tile) {
+			for (var component : tile.getComponents()) component.write(nbt);
+			nbt.put(NBTConstants.ITEMS, MachineInventoryNbt.encode(tile.getInventorySlots(null)));
+			owner.machineInventory().save(tile, nbt);
+		}
 		BlockEntity.addEntityType(nbt, typeSupplier.get());
 		return nbt;
 	}

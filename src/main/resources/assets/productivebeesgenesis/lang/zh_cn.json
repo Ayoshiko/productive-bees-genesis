@@ -1013,6 +1013,7 @@
   "command.productivebeesgenesis.output.resources": "扩展资源：%s；绑定状态 %s，ME 状态 %s，引用 %s",
   "command.productivebeesgenesis.output.failed": "无法恢复：%s",
   "command.productivebeesgenesis.output.input": "输入待核验：请求 %s，阶段／槽位 %s，已知余量 %s，未知交接 %s，物品 %s",
+  "command.productivebeesgenesis.output.inventory": "机器库存无法核实，已保留原始数据并暂停处理。请恢复缺失的模组并重新加载世界。若库存副本冲突，请先备份存档，再离线核对 Items 和旧版 drop_* 槽位。",
   "command.productivebeesgenesis.output.input_filter": "输入过滤配置未能读取，原数据已保留并暂停新取料。恢复依赖后可用 /pbgoutput <坐标> retry-data 重读；损坏配置需先修复。",
   "command.productivebeesgenesis.resource.retired": "空账户已安全退役，旧引用已失效。",
   "command.productivebeesgenesis.resource.capacity": "世界账户占用：%s/%s；无资产的已拆除账户可安全退役。",

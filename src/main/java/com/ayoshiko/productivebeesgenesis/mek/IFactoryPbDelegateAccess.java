@@ -119,7 +119,7 @@ public interface IFactoryPbDelegateAccess extends IAe2OutputHostBase, IMekCentri
 	/** 输入槽数量 = processes()（每进程1个输入槽） */
 	@Override
 	default int productivebeesgenesis$getInputSlotCount() {
-		return processes();
+		return MachineInventoryNbt.blocked(this) ? 0 : processes();
 	}
 
 	/**
@@ -129,7 +129,7 @@ public interface IFactoryPbDelegateAccess extends IAe2OutputHostBase, IMekCentri
 	 */
 	@Override
 	default mekanism.api.inventory.IInventorySlot productivebeesgenesis$getInputSlot(int index) {
-		if (index < 0 || index >= processes()) return null;
+		if (index < 0 || index >= processes() || MachineInventoryNbt.blocked(this)) return null;
 		return inputSlot(index);
 	}
 
@@ -155,6 +155,7 @@ public interface IFactoryPbDelegateAccess extends IAe2OutputHostBase, IMekCentri
 	 */
 	@Override
 	default boolean productivebeesgenesis$isValidInput(net.minecraft.world.item.ItemStack stack) {
+		if (MachineInventoryNbt.blocked(this)) return false;
 		var resourceProcessor = productivebeesgenesis$getPbProcessor();
 		if (resourceProcessor != null && resourceProcessor.acceptsResourceInput(stack)) {
 			return resourceProcessor.allowsNewResourceInput(stack) || resourceProcessor.hasRetainedInput(stack);

@@ -62,7 +62,14 @@ import java.util.function.BooleanSupplier;
 	 */
 public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 		implements IAe2InputHost, IAe2OutputHostBase, IMekCentrifugeTile, IPbUpgradeProvider, UpgradeableBlockEntity,
-		IMekCentrifugePbUpgradeHost, com.ayoshiko.productivebeesgenesis.ICustomDataPersistable {
+		IMekCentrifugePbUpgradeHost, MachineInventoryNbt.Owner, com.ayoshiko.productivebeesgenesis.ICustomDataPersistable {
+	private final MachineInventoryNbt machineInventory = new MachineInventoryNbt();
+
+	@Override
+	public MachineInventoryNbt machineInventory() {
+		return machineInventory;
+	}
+
 
 	@Override
 	public void productivebeesgenesis$onSmeltingCompatChanged() {
@@ -187,11 +194,13 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	 * accumulate：仅入账虚拟 tick 银行；flush：强制执行一次完整批量（super + PB 配方 + AE2 推送）。
 	 */
 	public void productivebeesgenesis$accumulateAcceleratedTicks(int ticks) {
+		if (machineInventory.blocked()) return;
 		tickHandler.accumulateAcceleratedTicks(ticks);
 	}
 
 	/** JDTE 合并接口 flush 委托（见 {@link #productivebeesgenesis$accumulateAcceleratedTicks}） */
 	public void productivebeesgenesis$flushAcceleratedTicks() {
+		if (machineInventory.blocked()) return;
 		tickHandler.flushAcceleratedTicks();
 	}
 
@@ -226,6 +235,7 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	 */
 	@Override
 	public boolean containsRecipe(@NotNull ItemStack input) {
+		if (MachineInventoryNbt.blocked(this)) return false;
 		if (pbProcessor.acceptsResourceInput(input)) {
 			return pbProcessor.allowsNewResourceInput(input) || pbProcessor.hasRetainedInput(input);
 		}
@@ -349,6 +359,7 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	/** 服务端tick — 全权委托 {@link MekCentrifugeTickHandler#onUpdateServer}（含 AE2 连接/PB升级输入/AE2输出推送） */
 	@Override protected void onUpdateServer() { portOnUpdateServer(); }
 	protected boolean portOnUpdateServer() {
+		if (machineInventory.blocked()) return false;
 		return tickHandler.onUpdateServer();
 	}
 
@@ -363,10 +374,10 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@Override
 	public boolean productivebeesgenesis$outputSlotsFull() { return slotManager.outputSlotsFull(); }
 	@Override
-	public int productivebeesgenesis$getInputSlotCount() { return 1; }
+	public int productivebeesgenesis$getInputSlotCount() { return machineInventory.blocked() ? 0 : 1; }
 	@Override
 	public IInventorySlot productivebeesgenesis$getInputSlot(int index) {
-		return index == 0 ? accessor().productivebeesgenesis$getInputSlot() : null;
+		return index == 0 && !machineInventory.blocked() ? accessor().productivebeesgenesis$getInputSlot() : null;
 	}
 	@Override
 	public boolean productivebeesgenesis$isValidInput(ItemStack stack) { return containsRecipe(stack); }
@@ -394,7 +405,7 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@Override
 	public int baseTicksRequired() { return BASE_TICKS_REQUIRED; }
 	@Override
-	public boolean canFunction() { return mekanism.common.util.MekanismUtils.canFunction(this); }
+	public boolean canFunction() { return !MachineInventoryNbt.blocked(this) && mekanism.common.util.MekanismUtils.canFunction(this); }
 	/** 设置 PB 进程激活状态 — 基础机器为 no-op（active 由 onUpdateServer 管理） */
 	@Override
 	public void setPbActiveState(boolean active, int process) { /* no-op */ }
@@ -499,13 +510,13 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 
 	@Override
 	public boolean productivebeesgenesis$canUpgradeProduction() {
-		return !pbProcessor.hasUnresolvedWork() && !pbUpgradeHandler.hasUnresolvedData()
+		return !machineInventory.blocked() && !pbProcessor.hasUnresolvedWork() && !pbUpgradeHandler.hasUnresolvedData()
 				&& !hasUnresolvedFluidState();
 	}
 
 	@Override
 	public boolean hasUnresolvedInput() {
-		return productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
+		return machineInventory.blocked() || productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
 				|| hasUnresolvedFluidState() || pbUpgradeHandler.hasUnresolvedData();
 	}
 
@@ -525,6 +536,7 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	@Override public void saveAdditional(CompoundTag data) { saveAdditional(data, portRegistryAccess()); }
 	public void saveAdditional(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
 		super.saveAdditional(nbt);
+		machineInventory.save(this, nbt);
 		saveHandler.saveAdditional(nbt, provider);
 	}
 	/** 保存自定义数据为 NBT — 供扳手拆卸持久化（AE2 节点不保存，per-tile 开关保存） */
@@ -536,7 +548,7 @@ public class TileEntityMekCentrifuge extends TileEntityElectricMachine
 	/** 加载完整状态 — 委托 {@link MekCentrifugeSaveHandler#loadAdditional} */
 	@Override public void load(CompoundTag data) { loadAdditional(data, portRegistryAccess()); }
 	public void loadAdditional(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
-		super.load(nbt);
+		machineInventory.load(this, nbt, super::load);
 		saveHandler.loadAdditional(nbt, provider);
 	}
 

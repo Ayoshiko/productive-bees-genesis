@@ -215,9 +215,6 @@ class ApiaryNbtSerializer {
 		loadFluidData(nbt.get(NBT_KEY_APIARY_FLUID));
 		// 完整快照缺少积压字段也要重置恢复进度，避免沿用同一实例上一次核验的结果。
 		tile.getOutputBuffer().loadRaw(provider, nbt.get(ApiaryOutputBuffer.nbtKey()));
-		// 模块 3 Bug 1：反序列化镐子破坏/扳手拆卸冗余保存的槽位（向后兼容：旧存档无此键时跳过）
-		// 这些键仅由 saveCustomData 写入，存档加载时通常不存在，由 MEK ITEM_CONTAINER 接管恢复
-		loadDropSlotsFromNbt(nbt, provider);
 	}
 
 	private void loadFluidData(Tag raw) {
@@ -328,45 +325,6 @@ class ApiaryNbtSerializer {
 		return true;
 	}
 
-	/**
-	 * 反序列化镐子破坏/扳手拆卸冗余保存的槽位 — 供 {@link #loadApiaryState} 调用
-	 * <br/>
-	 * 模块 3 Bug 1：与 {@link #writeDropSlotsToNbt} 配对，从自定义 NBT 键恢复产物输出槽/
-	 * 蜂笼输入槽/蜂笼输出槽/能量槽内容。向后兼容旧存档：缺失任一键时跳过对应槽位恢复，
-	 * 不抛 NPE 或 NoSuchFieldError。
-	 * <p>
-	 * 调用时机：放置机器方块时通过 BLOCK_ENTITY_DATA 组件自动调用 loadAdditional，
-	 * 此时 nbt 中包含 saveCustomData 写入的全部键。
-	 *
-	 * @param nbt      源 NBT 标签
-	 * @param provider 注册表访问器
-	 */
-	private void loadDropSlotsFromNbt(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
-		// 产物输出槽列表
-		if (nbt.contains(NBT_KEY_DROP_OUTPUT_SLOTS, Tag.TAG_LIST)) {
-			ListTag outputList = nbt.getList(NBT_KEY_DROP_OUTPUT_SLOTS, Tag.TAG_COMPOUND);
-			List<BasicInventorySlot> currentOutputs = tile.getOutputSlots();
-			for (int i = 0; i < outputList.size() && i < currentOutputs.size(); i++) {
-				currentOutputs.get(i).deserializeNBT(outputList.getCompound(i));
-			}
-		}
-		// 蜂笼输入槽
-		if (nbt.contains(NBT_KEY_DROP_CAGE_IN_SLOT, Tag.TAG_COMPOUND)) {
-			tile.getCageInSlot().deserializeNBT(nbt.getCompound(NBT_KEY_DROP_CAGE_IN_SLOT));
-		}
-		// 蜂笼输出槽
-		if (nbt.contains(NBT_KEY_DROP_CAGE_OUT_SLOT, Tag.TAG_COMPOUND)) {
-			tile.getCageOutSlot().deserializeNBT(nbt.getCompound(NBT_KEY_DROP_CAGE_OUT_SLOT));
-		}
-		if (nbt.contains(NBT_KEY_DROP_GENE_TREAT_SLOT, Tag.TAG_COMPOUND)) {
-			tile.getGeneTreatSlot().deserializeNBT(nbt.getCompound(NBT_KEY_DROP_GENE_TREAT_SLOT));
-		}
-		// 能量槽
-		if (nbt.contains(NBT_KEY_DROP_ENERGY_SLOT, Tag.TAG_COMPOUND)) {
-			tile.getEnergySlot().deserializeNBT(nbt.getCompound(NBT_KEY_DROP_ENERGY_SLOT));
-		}
-	}
-
 	// ===== 扳手拆卸持久化 =====
 
 	/**
@@ -395,6 +353,7 @@ class ApiaryNbtSerializer {
 		for (var component : tile.getComponents()) component.write(nbt);
 		// 模块 3 Bug 1：冗余序列化 4 类槽位到自定义 NBT，作为 ITEM_CONTAINER 备份
 		writeDropSlotsToNbt(nbt, provider);
+		tile.machineInventory().save(tile, nbt);
 		// Bug 4修复：在NBT顶层添加方块实体类型注册键id字段，通过CODEC_WITH_ID验证
 		BlockEntity.addEntityType(nbt, tile.getType());
 		return nbt;
@@ -445,7 +404,7 @@ class ApiaryNbtSerializer {
 	 */
 	@NotNull
 	ApiaryUpgradeData buildUpgradeData(HolderLookup.Provider provider, boolean redstone, boolean sorting) {
-		if (upgradeRecovery.blocked()) {
+		if (tile.machineInventory().blocked() || upgradeRecovery.blocked()) {
 			throw new IllegalStateException("Previous apiary upgrade requires settlement");
 		}
 		CompoundTag sourceSnapshot = tile.saveWithFullMetadata();

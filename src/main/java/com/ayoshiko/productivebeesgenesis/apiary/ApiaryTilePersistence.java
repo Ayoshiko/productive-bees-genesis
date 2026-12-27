@@ -61,7 +61,7 @@ final class ApiaryTilePersistence {
 	/** 构建升级数据（构建后立即清空旧方块所有槽位，防止 setRemoved 重复掉落） */
 	@NotNull
 	static ApiaryUpgradeData getUpgradeData(TileEntityMekApiary tile, HolderLookup.Provider provider) {
-		if (tile.upgradeRecovery().blocked()
+		if (tile.machineInventory().blocked() || tile.upgradeRecovery().blocked()
 				|| !com.ayoshiko.productivebeesgenesis.resource.ResourceHiveHost.canUpgrade(tile)) return null;
 		ApiaryUpgradeData data;
 		try {

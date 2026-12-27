@@ -8,7 +8,6 @@ import com.ayoshiko.productivebeesgenesis.port.ForgeNbt;
 import com.ayoshiko.productivebeesgenesis.util.ForgeEnergyUnits;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import cy.jdkdigital.productivebees.common.recipe.CentrifugeRecipe;
-import mekanism.api.NBTConstants;
 import mekanism.api.inventory.IInventorySlot;
 import mekanism.common.inventory.container.MekanismContainer;
 import mekanism.common.tile.base.TileEntityMekanism;
@@ -555,9 +554,9 @@ public class PbRecipeProcessor {
 		if (saved.contains(NBT_PAID_WORK)
 				|| !saved.contains("productivebeesgenesis_pb_progress", Tag.TAG_INT_ARRAY)) return;
 		int[] progress = saved.getIntArray("productivebeesgenesis_pb_progress");
-		var savedInventory = saved.getList(NBTConstants.ITEMS, Tag.TAG_COMPOUND);
+		var savedInventory = MachineInventoryNbt.decode(tile, saved);
 		var restoredInventory = tile.getInventorySlots(null);
-		if (savedInventory.isEmpty()) return;
+		if (savedInventory == null || MachineInventoryNbt.blocked(tile)) return;
 		boolean changed = false;
 		for (int process = 0; process < restoredLegacyProgress.length && process < progress.length; process++) {
 			if (!restoredLegacyProgress[process] || !legacyInputs[process].isEmpty() || paidWork[process] != null
@@ -565,18 +564,8 @@ public class PbRecipeProcessor {
 			IInventorySlot input = context.inputSlot(process);
 			int savedIndex = restoredInventory.indexOf(input);
 			if (savedIndex < 0) continue;
-			CompoundTag matchingSlot = null;
-			for (Tag entry : savedInventory) {
-				if (!(entry instanceof CompoundTag slot) || MekSavedSlot.index(slot) != savedIndex) continue;
-				if (matchingSlot != null) {
-					matchingSlot = null;
-					break;
-				}
-				matchingSlot = slot;
-			}
-			if (matchingSlot == null) continue;
-			ItemStack savedInput = MekSavedSlot.readItem(matchingSlot);
-			if (savedInput == null || !ItemStack.matches(savedInput, input.getStack())) continue;
+			ItemStack savedInput = savedInventory[savedIndex];
+			if (savedInput.isEmpty() || !ItemStack.matches(savedInput, input.getStack())) continue;
 			legacyInputs[process] = savedInput.copyWithCount(1);
 			pausedWork.restoreReservation(process, null, legacyInputs[process], tile.getLevel().registryAccess());
 			changed = true;

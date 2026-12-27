@@ -15,7 +15,7 @@ public final class ApiaryUpgradeOutput {
 	}
 
 	static boolean fits(TileEntityMekApiary source, TileEntityMekApiary target) {
-		return !source.upgradeRecovery().blocked()
+		return !source.machineInventory().blocked() && !source.upgradeRecovery().blocked()
 				&& source.getBeeSlotCount() <= target.getBeeSlotCount()
 				&& source.getFeederSlots().size() <= target.getFeederSlots().size()
 				&& source.getFluidTank().getFluidAmount() <= target.getFluidTank().getCapacity()

@@ -1,6 +1,7 @@
 package com.ayoshiko.productivebeesgenesis.apiary;
 
 import com.ayoshiko.productivebeesgenesis.ProductiveBeesGenesis;
+import com.ayoshiko.productivebeesgenesis.mek.MachineBlockItem;
 import com.ayoshiko.productivebeesgenesis.util.BeeInfoHelper;
 import com.ayoshiko.productivebeesgenesis.util.ItemStackBlockEntityDataHelper;
 import com.ayoshiko.productivebeesgenesis.util.NumberFormatter;
@@ -8,7 +9,6 @@ import com.ayoshiko.productivebeesgenesis.util.SaturatingMath;
 import mekanism.api.Upgrade;
 import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.attribute.AttributeUpgradeSupport;
-import mekanism.common.item.block.ItemBlockTooltip;
 import mekanism.common.util.StorageUtils;
 import mekanism.common.util.text.UpgradeDisplay;
 import net.minecraft.ChatFormatting;
@@ -57,11 +57,11 @@ import java.util.Map;
 	 * 蜜蜂种类详情：Shift 时按 bee_type 分组统计内部蜜蜂数量，通过 BeeNbtHelper 解析类型键、
 	 * BeeInfoHelper 获取本地化名称，按数量降序显示"蜜蜂种类名称: 数量"。
 	 */
-public class ItemBlockMekApiary extends ItemBlockTooltip<MekApiaryBlock<?, ?>> {
+public class ItemBlockMekApiary extends MachineBlockItem<MekApiaryBlock<?, ?>> {
 
 	public ItemBlockMekApiary(MekApiaryBlock<?, ?> block, Item.Properties properties) {
 		// hasDescription=true，启用Shift+N描述显示
-		super(block, true, properties);
+		super(block, properties);
 	}
 
 	/**

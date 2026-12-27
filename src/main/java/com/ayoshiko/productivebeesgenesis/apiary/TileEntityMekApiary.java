@@ -5,6 +5,7 @@ import com.ayoshiko.productivebeesgenesis.mek.IMekApiaryTile;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeEnergyScaling;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
 import com.ayoshiko.productivebeesgenesis.mek.MekCreativeEnergyHelper;
+import com.ayoshiko.productivebeesgenesis.mek.MachineInventoryNbt;
 import com.ayoshiko.productivebeesgenesis.mek.MekUpgradeSupport;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2FluidPusher;
 import com.ayoshiko.productivebeesgenesis.mek.ae2.Ae2GridNodeManager;
@@ -62,7 +63,14 @@ import java.util.function.LongConsumer;
 	 */
 public class TileEntityMekApiary extends TileEntityElectricMachine implements IAe2OutputHostBase,
 		UpgradeableBlockEntity, IMekApiaryTile, IPbUpgradeProvider,
-		com.ayoshiko.productivebeesgenesis.ICustomDataPersistable {
+		MachineInventoryNbt.Owner, com.ayoshiko.productivebeesgenesis.ICustomDataPersistable {
+	private final MachineInventoryNbt machineInventory = new MachineInventoryNbt();
+
+	@Override
+	public MachineInventoryNbt machineInventory() {
+		return machineInventory;
+	}
+
 
 	/** 生产周期：1200 ticks = 60秒（MEK原版标准） */
 	public static final int APIARY_TICKS_REQUIRED = 1200;
@@ -400,7 +408,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 
 	/** Runs apiary post-production routing once for the selected real game tick. */
 	private void productivebeesgenesis$runPostProductionAe2() {
-		if (upgradeRecovery().blocked()) return;
+		if (machineInventory.blocked() || upgradeRecovery().blocked()) return;
 		try {
 			if (directEjectHandler.tryDirectEject()) {
 				ApiaryFailureLog.recovered(getBlockPos(), routingFailures[2]);
@@ -652,6 +660,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 		upgradeRecovery().save(nbt);
 		try {
 			super.saveAdditional(nbt);
+			machineInventory.save(this, nbt);
 			ApiaryTilePersistence.saveAdditional(this, nbt, provider);
 		} catch (RuntimeException | LinkageError failure) {
 			if (!upgradeRecovery().blocked()) {
@@ -672,7 +681,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	public void loadAdditional(@NotNull CompoundTag nbt, @NotNull HolderLookup.Provider provider) {
 		upgradeRecovery().load(nbt);
 		try {
-			super.load(nbt);
+			machineInventory.load(this, nbt, super::load);
 			ApiaryTilePersistence.loadAdditional(this, nbt, provider);
 		} catch (RuntimeException | LinkageError failure) {
 			if (!upgradeRecovery().blocked()) {
@@ -1001,7 +1010,8 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	@Override public IExtendedFluidTank fluidOutputTank() { return ae2HostAdapter.getPbRecipeAdapter().fluidOutputTank(); }
 	@Override public int baseTicksRequired() { return ae2HostAdapter.getPbRecipeAdapter().baseTicksRequired(); }
 	@Override public boolean canFunction() {
-		return (nbtSerializer == null || !upgradeRecovery().blocked()) && ae2HostAdapter.getPbRecipeAdapter().canFunction();
+		return !MachineInventoryNbt.blocked(this) && (nbtSerializer == null || !upgradeRecovery().blocked())
+				&& ae2HostAdapter.getPbRecipeAdapter().canFunction();
 	}
 	@Override public void setPbActiveState(boolean active, int process) {
 		ae2HostAdapter.getPbRecipeAdapter().setPbActiveState(active, process);
@@ -1040,6 +1050,7 @@ public class TileEntityMekApiary extends TileEntityElectricMachine implements IA
 	 * accumulate：仅入账虚拟 tick 银行；flush：强制执行一次完整批量（能量 + super + 蜜蜂生产）。
 	 */
 	public void productivebeesgenesis$accumulateAcceleratedTicks(int ticks) {
+		if (machineInventory.blocked()) return;
 		tickHandler.accumulateAcceleratedTicks(ticks);
 	}
 

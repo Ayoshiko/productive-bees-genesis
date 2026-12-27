@@ -5,6 +5,7 @@ import com.ayoshiko.productivebeesgenesis.inventory.TieredInputSlot;
 import com.ayoshiko.productivebeesgenesis.inventory.TieredOutputInventorySlot;
 import com.ayoshiko.productivebeesgenesis.logistics.IndexedOutputSlots;
 import com.ayoshiko.productivebeesgenesis.logistics.OutputCustody;
+import com.ayoshiko.productivebeesgenesis.mek.MachineInventoryNbt;
 import com.ayoshiko.productivebeesgenesis.mixin.accessor.BasicInventorySlotAccessor;
 import cy.jdkdigital.productivebees.common.item.HoneyTreat;
 import cy.jdkdigital.productivebees.init.ModFluids;
@@ -263,7 +264,9 @@ public class ApiarySlotManager {
 					stackMultiplier, outputListener,
 					outputX + col * SLOT_PITCH, outputY + row * SLOT_PITCH);
 			((TieredInputSlot) outputSlot).productivebeesgenesis$setOutputExtractionAllowed(() ->
-					!OutputCustody.of(tile).localOutputBlocked() && !OutputCustody.of(tile).localItemBlocked(physicalSlot));
+					!MachineInventoryNbt.blocked(tile) && !OutputCustody.of(tile).localOutputBlocked()
+							&& !OutputCustody.of(tile).localItemBlocked(physicalSlot));
+			((TieredInputSlot) outputSlot).productivebeesgenesis$setOutputInsertionAllowed(() -> !MachineInventoryNbt.blocked(tile));
 			outputSlots.add(outputSlot);
 			builder.addSlot(outputSlot)
 					.tracksWarnings(slot -> slot.warning(WarningType.NO_SPACE_IN_OUTPUT,
@@ -280,6 +283,10 @@ public class ApiarySlotManager {
 		geneTreatSlot = InputInventorySlot.at(ApiarySlotManager::isGeneTreat, listener,
 				ApiaryGuiLayoutHelper.GENE_TREAT_X, ApiaryGuiLayoutHelper.GENE_TREAT_Y);
 		builder.addSlot(geneTreatSlot);
+		MachineInventoryNbt.guardSlot(tile, cageInSlot);
+		MachineInventoryNbt.guardSlot(tile, cageOutSlot);
+		MachineInventoryNbt.guardSlot(tile, energySlot);
+		MachineInventoryNbt.guardSlot(tile, geneTreatSlot);
 
 		// 通过 accessor 设置父类的包私有字段
 		// inputSlot = cageInSlot, outputSlot = cageOutSlot（产物输出槽为 TieredOutputInventorySlot

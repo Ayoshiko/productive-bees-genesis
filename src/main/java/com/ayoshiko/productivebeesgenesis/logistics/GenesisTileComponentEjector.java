@@ -5,6 +5,7 @@ import com.ayoshiko.productivebeesgenesis.inventory.OutputFluidTank;
 import com.ayoshiko.productivebeesgenesis.mek.IMekApiaryTile;
 import com.ayoshiko.productivebeesgenesis.mek.IMekCentrifugeTile;
 import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
+import com.ayoshiko.productivebeesgenesis.mek.MachineInventoryNbt;
 import com.ayoshiko.productivebeesgenesis.mek.PbRecipeContext;
 import com.ayoshiko.productivebeesgenesis.util.LogThrottle;
 import mekanism.api.fluid.IExtendedFluidTank;
@@ -95,6 +96,7 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
 
 	@Override
 	public void tickServer() {
+		if (MachineInventoryNbt.blocked(tile)) return;
 		recoverLocalPositions();
 		recoverKnownExternalRemainder();
 		if (custody.externalOutputBlocked()) return;
@@ -247,7 +249,7 @@ public final class GenesisTileComponentEjector extends TileComponentEjector impl
 
 	@Override
 	public int productivebeesgenesis$pushGeneratedItem(ItemStack stack, int amount) {
-		if (stack.isEmpty() || amount <= 0) return 0;
+		if (stack.isEmpty() || amount <= 0 || MachineInventoryNbt.blocked(tile)) return 0;
 		Level level = tile.getLevel();
 		if (level == null || level.isClientSide
 				|| !ExternalLogisticsSettings.directContainerOutput(level.getGameTime())

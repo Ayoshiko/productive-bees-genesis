@@ -12,7 +12,6 @@ import mekanism.common.block.attribute.Attribute;
 import mekanism.common.block.attribute.AttributeFactoryType;
 import mekanism.common.block.attribute.AttributeUpgradeSupport;
 import mekanism.common.block.attribute.Attributes.AttributeInventory;
-import mekanism.common.item.block.ItemBlockTooltip;
 import mekanism.common.tier.FactoryTier;
 import mekanism.common.util.text.BooleanStateDisplay.YesNo;
 import mekanism.common.util.text.UpgradeDisplay;
@@ -41,10 +40,10 @@ import java.util.Map;
 	 * </ul>
 	 * 工厂版额外添加SORTING DataComponent和配方类型显示。
 	 */
-public class ItemBlockMekCentrifuge extends ItemBlockTooltip<MekCentrifugeBlock<?, ?>> {
+public class ItemBlockMekCentrifuge extends MachineBlockItem<MekCentrifugeBlock<?, ?>> {
 
 	public ItemBlockMekCentrifuge(MekCentrifugeBlock<?, ?> block, Item.Properties properties) {
-		super(block, true, addFactoryComponents(block, properties));
+		super(block, addFactoryComponents(block, properties));
 	}
 
 	/**

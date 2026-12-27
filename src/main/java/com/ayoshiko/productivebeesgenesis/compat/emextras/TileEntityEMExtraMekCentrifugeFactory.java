@@ -18,6 +18,7 @@ import com.ayoshiko.productivebeesgenesis.mek.IMultiFluidTankHost;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeEnergyScaling;
 import com.ayoshiko.productivebeesgenesis.mek.MekCentrifugeFactoryHelper;
 import com.ayoshiko.productivebeesgenesis.mek.MekCompatHooks;
+import com.ayoshiko.productivebeesgenesis.mek.MachineInventoryNbt;
 import com.ayoshiko.productivebeesgenesis.mek.MekUpgradeSupport;
 import com.ayoshiko.productivebeesgenesis.mek.MultiFluidTankHostDelegate;
 import com.ayoshiko.productivebeesgenesis.mek.OperationsPerTickCache;
@@ -84,9 +85,16 @@ import java.util.function.IntSupplier;
 public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackToItemStackEMExtraFactory
 		implements ItemRecipeLookupHandler<ItemStackToItemStackRecipe>, IFactoryPbDelegateAccess,
 		IAe2OutputHostBase, IPbUpgradeProvider, UpgradeableBlockEntity, IMekCentrifugePbUpgradeHost,
-		com.ayoshiko.productivebeesgenesis.ICustomDataPersistable, IMultiFluidTankHost,
+		MachineInventoryNbt.Owner, com.ayoshiko.productivebeesgenesis.ICustomDataPersistable, IMultiFluidTankHost,
 		IJdteCentrifugeFactory {
-	@Override public boolean canFunction() { return mekanism.common.util.MekanismUtils.canFunction(this); }
+	private final MachineInventoryNbt machineInventory = new MachineInventoryNbt();
+
+	@Override
+	public MachineInventoryNbt machineInventory() {
+		return machineInventory;
+	}
+
+	@Override public boolean canFunction() { return !MachineInventoryNbt.blocked(this) && mekanism.common.util.MekanismUtils.canFunction(this); }
 
 
 	@Override public void productivebeesgenesis$onSmeltingCompatChanged(
@@ -269,11 +277,13 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackTo
 
 	/** 同时查找SMELTING和PB配方，带缓存避免高频探测重复查配方 */
 	public boolean isItemValidForSlot(@NotNull ItemStack stack) {
+		if (MachineInventoryNbt.blocked(this)) return false;
 		return CentrifugeFactoryCommonLogic.isItemValidForSlot(level, stack, validInputCache, pbProcessor, getRecipeType(),
 			MekCentrifugeFactoryHelper.isSmeltingCompatEnabled(this));
 	}
 	/** 同isItemValidForSlot，带缓存 */
 	@Override public boolean isValidInputItem(@NotNull ItemStack stack) {
+		if (MachineInventoryNbt.blocked(this)) return false;
 		return CentrifugeFactoryCommonLogic.isItemValidForSlot(level, stack, validInputCache, pbProcessor, getRecipeType(),
 			MekCentrifugeFactoryHelper.isSmeltingCompatEnabled(this));
 	}
@@ -391,6 +401,7 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackTo
 	 */
 	@Override protected void onUpdateServer() { portOnUpdateServer(); }
 	protected boolean portOnUpdateServer() {
+		if (machineInventory.blocked()) return false;
 		// Spark 优化：走基类懒缓存 getter（原每 tick 3 层接口链分发是模组最大热点）
 		TickAccelTracker tracker = productivebeesgenesis$getTickAccelTracker();
 		Level level = getLevel();
@@ -405,6 +416,7 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackTo
 	/** JDTE coalesced path: credit virtual ticks without entering the expensive factory ticker. */
 	@Override
 	public void productivebeesgenesis$accumulateAcceleratedTicks(int ticks) {
+		if (machineInventory.blocked()) return;
 		TickAccelTracker tracker = productivebeesgenesis$getTickAccelTracker();
 		if (tracker != null) {
 			tracker.addVirtualTicks(ticks);
@@ -414,6 +426,7 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackTo
 	/** JDTE coalesced path: execute the full factory pipeline once for this real game tick. */
 	@Override
 	public void productivebeesgenesis$flushAcceleratedTicks() {
+		if (machineInventory.blocked()) return;
 		Level level = getLevel();
 		if (level == null || level.isClientSide) {
 			return;
@@ -498,7 +511,7 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackTo
 		CentrifugeFactoryCommonLogic.loadAdditional(nbt, provider,
 			pbProcessor, pbUpgradeDelegate, productivebeesgenesis$ae2LifecycleHandler,
 				this, multiFluidDelegate.getFluidOutputHolder(),
-			() -> super.load(nbt));
+			() -> machineInventory.load(this, nbt, super::load));
 	}
 	/** 切换per-tile AE2物品输出开关（供网络包handler调用） */
 	public void toggleAeItemOutput() {
@@ -565,7 +578,7 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackTo
 
 	@Override
 	public boolean productivebeesgenesis$canUpgradeProduction() {
-		return !pbProcessor.hasUnresolvedWork() && !pbUpgradeDelegate.hasUnresolvedData()
+		return !machineInventory.blocked() && !pbProcessor.hasUnresolvedWork() && !pbUpgradeDelegate.hasUnresolvedData()
 				&& getOrphanedMultiFluidTanksNbt() == null
 				&& !(multiFluidDelegate.getFluidOutputHolder() instanceof com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder multi
 				&& multi.hasUnresolvedSavedData());
@@ -573,7 +586,7 @@ public class TileEntityEMExtraMekCentrifugeFactory extends TileEntityItemStackTo
 
 	@Override
 	public boolean hasUnresolvedInput() {
-		return productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
+		return machineInventory.blocked() || productivebeesgenesis$getAe2StateHolder().getPendingItemBuffer().isBlocked()
 				|| pbUpgradeDelegate.hasUnresolvedData() || getOrphanedMultiFluidTanksNbt() != null
 				|| multiFluidDelegate.getFluidOutputHolder() instanceof com.ayoshiko.productivebeesgenesis.mek.fluid.MultiFluidTankHolder multi
 				&& multi.hasUnresolvedSavedData();
